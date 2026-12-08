@@ -457,15 +457,16 @@ def _worker_loop() -> None:
         if waited:
             _pass_seam("after_wait")
         _pass_seam("after_take")
+        outcome = "done"
         try:
             outcome = run_pass(batch)
         except Exception:
             log.exception("library pass raised")
-            outcome = "done"
+        with _cond:
+            _busy = False
         if outcome == "deferred":
             with _cond:
                 _merge_back(batch)
-                _busy = False
                 _cond.wait(timeout=ORGANIZER_WAIT_SEC)
         _pass_seam("after_pass_before_recheck")
 
@@ -487,6 +488,13 @@ def ensure_worker() -> None:
         except Exception:
             _worker = None
             log.exception("could not start the library pass worker; will retry")
+
+
+def pass_in_progress() -> bool:
+    """True while a library pass is running or the worker has taken a batch and
+    is about to run it. The organizer endpoints refuse (409 scan_running) then,
+    because the pass holds the organizer lock for its whole length."""
+    return _exec_lock.locked() or _busy
 
 
 def stop_worker() -> None:
@@ -1169,6 +1177,22 @@ def queue_bulk_action(action: str, kind: str, ids: list, params: Optional[dict] 
     return True
 
 
+def _record_preview_abort(db, library_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """A preview that lost the race to a library pass leaves a visible failed
+    journal (no items) instead of vanishing after its 202."""
+    try:
+        from app.models.organizer import OrganizerJournal
+        db.add(OrganizerJournal(
+            library_id=library_id, state="failed", item_count=0, created_by=user_id,
+            error="Preview not started: a library scan was running. Nothing was changed. "
+                  "Start it again when the scan has finished.",
+        ))
+        db.commit()
+    except Exception:
+        log.exception("could not record the aborted organizer preview")
+        db.rollback()
+
+
 def _run_organizer_preview(library_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Scheduler-invoked preview pass for a library. Writes a journal with
     proposed changes. Does not touch any file on disk."""
@@ -1176,8 +1200,9 @@ def _run_organizer_preview(library_id: uuid.UUID, user_id: uuid.UUID) -> None:
         db = SessionLocal()
         try:
             from app.services import scan_status as ss
-            if ss.is_running(db) or ss.arr_is_running(db):
+            if ss.is_running(db) or ss.arr_is_running(db) or pass_in_progress():
                 log.warning("organizer preview aborted: scan running")
+                _record_preview_abort(db, library_id, user_id)
                 return
             from app.services.organizer import preview
             preview(db, library_id, user_id)

@@ -16,6 +16,7 @@ from app import scheduler
 from app.services import organizer
 
 WAIT = 10.0
+_RealThread = threading.Thread   # `scheduler.threading` IS this module: tests that patch Thread keep the real one here
 
 
 @pytest.fixture(autouse=True)
@@ -192,6 +193,64 @@ class _FlakyThread(threading.Thread):
         super().start()
 
 
+# --------------------------------------------------------------------------- T3 (concurrent)
+class _BarrierThread(threading.Thread):
+    """`start` raises, but the FIRST failing call parks at a barrier between
+    the caller's accept and its failure, so a second request can arrive there."""
+    fails_left = 0
+    in_start = threading.Event()
+    proceed = threading.Event()
+    first = True
+
+    def start(self):
+        if _BarrierThread.fails_left > 0:
+            _BarrierThread.fails_left -= 1
+            if _BarrierThread.first:
+                _BarrierThread.first = False
+                _BarrierThread.in_start.set()
+                assert _BarrierThread.proceed.wait(WAIT)
+            raise RuntimeError("can't start new thread")
+        super().start()
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_t3_b_arrives_while_a_worker_start_is_failing(monkeypatch, failures):
+    fake = Fake(monkeypatch)
+    _BarrierThread.fails_left = failures
+    _BarrierThread.in_start = threading.Event()
+    _BarrierThread.proceed = threading.Event()
+    _BarrierThread.first = True
+    monkeypatch.setattr(scheduler.threading, "Thread", _BarrierThread)
+    errors: list = []
+
+    def ask(lib):
+        try:
+            scheduler.request_pass([lib], "full")
+        except BaseException as exc:   # a request must never raise because of dispatch
+            errors.append(exc)
+
+    ta = _RealThread(target=ask, args=("movies",), daemon=True)
+    tb = _RealThread(target=ask, args=("tv",), daemon=True)
+    ta.start()
+    assert _BarrierThread.in_start.wait(WAIT), "A never reached its worker start"
+    tb.start()                       # B arrives between A's accept and A's failed start
+    time.sleep(0.3)
+    _BarrierThread.proceed.set()
+    ta.join(WAIT)
+    tb.join(WAIT)
+    assert not ta.is_alive() and not tb.is_alive() and errors == []
+    if failures == 2:
+        with scheduler._cond:
+            assert scheduler._lib_mode == {"movies": "full", "tv": "full"}, "both requests stay accepted"
+        scheduler.ensure_worker()    # the watchdog tick
+    end = time.time() + WAIT
+    while time.time() < end and {m for b in fake.batches for m in b} != {"movies", "tv"}:
+        time.sleep(0.02)
+    time.sleep(0.4)
+    served = [m for b in fake.batches for m in b]
+    assert sorted(served) == ["movies", "tv"], f"each exactly once, got {fake.batches}"
+
+
 @pytest.mark.parametrize("failures", [1, 2])
 def test_t3_a_failed_worker_start_loses_nothing(monkeypatch, failures):
     fake = Fake(monkeypatch)
@@ -270,6 +329,36 @@ def test_t5_full_all_running_is_never_downgraded_by_a_details_request(monkeypatc
 
 
 # --------------------------------------------------------------------------- T6
+def test_t6b_the_organizer_takes_its_lock_after_the_worker_took_the_batch(monkeypatch):
+    """The REAL race, no faked run_pass: the worker has taken a batch, the
+    organizer takes its lock before run_pass tries to, the real lock defers the
+    pass, the batch goes back into the union, and it runs exactly once after
+    the organizer finishes."""
+    fake = Fake(monkeypatch)
+    reached = threading.Event()
+    go = threading.Event()
+
+    def hook(name):
+        if name == "after_take" and not reached.is_set():
+            reached.set()
+            assert go.wait(WAIT)
+
+    monkeypatch.setattr(scheduler, "_seam_hook", hook)
+    scheduler.request_pass(["movies"], "full")
+    assert reached.wait(WAIT)
+    assert scheduler.pass_in_progress(), "the taken batch counts as in progress for the API"
+    assert organizer.try_take_lock(), "the organizer wins the lock in the gap"
+    go.set()
+    time.sleep(0.8)                     # run_pass is refused (real lock) and the worker waits
+    assert fake.batches == [], "nothing ran while the organizer held its lock"
+    with scheduler._cond:
+        assert scheduler._lib_mode == {"movies": "full"}, "the deferred batch is back in the union"
+    assert not scheduler.pass_in_progress()
+    organizer.release_lock()
+    settle(fake, 1)
+    assert fake.batches == [{"movies": "full"}]    # exactly once
+
+
 def test_t6_organizer_running_keeps_the_union_and_runs_one_pass(monkeypatch):
     fake = Fake(monkeypatch)
     assert organizer.try_take_lock()
