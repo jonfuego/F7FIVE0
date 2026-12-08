@@ -16,6 +16,7 @@ from app import scheduler
 from app.api import admin_path_mappings
 from app.config import settings
 from app.models.media_file import MediaFile, MediaKind, ScanState
+from app.models.movie import Movie
 from app.models.playback import WatchHistory, WatchProgress
 from app.services import arr_settings, path_map, path_mappings, sync
 from tests.conftest import make_active_session
@@ -57,7 +58,9 @@ def _n_drive_movie(i, name="x"):
 # B2.1: the N:\ path fails with no mapping and works with a saved one
 # ---------------------------------------------------------------------------
 @windows_only
-def test_an_n_drive_path_is_refused_without_a_mapping_and_stored_with_one(file_db, libs, monkeypatch, tmp_path):
+def test_an_n_drive_path_matches_the_scanned_file_only_with_a_mapping(file_db, libs, monkeypatch, tmp_path):
+    """Radarr reports N:\\...; the scan stored the share path. The details stage
+    finds the scan's row by path only once an admin saved the mapping."""
     _radarr_key(monkeypatch)
     _strict_roots(monkeypatch)
     monkeypatch.setattr(settings, "path_rewrite_rules", "")
@@ -67,6 +70,15 @@ def test_an_n_drive_path_is_refused_without_a_mapping_and_stored_with_one(file_d
     movie = share / "Movies" / "X (2020)" / "X (2020).mkv"
     _touch(movie)
     monkeypatch.setattr(settings, "library_root_movies", str(share / "Movies"))
+    with file_db() as db:
+        scan_row = Movie(title="Something Else Entirely", year=1999)
+        db.add(scan_row)
+        db.flush()
+        db.add(MediaFile(kind=MediaKind.movie, ref_id=scan_row.id, scan_state=ScanState.ready,
+                         path=str(share) + "\\Movies\\X (2020)\\X (2020).mkv"))
+        db.commit()
+        scan_row_id = scan_row.id
+        file_id = db.scalar(select(MediaFile.id))
     FakeRadarr.movies = [{
         "id": 1, "tmdbId": 2001, "title": "X", "year": 2020, "hasFile": True,
         "movieFile": {"path": r"N:\Movies\X (2020)\X (2020).mkv", "size": 16},
@@ -75,23 +87,24 @@ def test_an_n_drive_path_is_refused_without_a_mapping_and_stored_with_one(file_d
     monkeypatch.setattr(sync, "schedule_pending_enrichment", lambda stats: None)
     _fake_probe(monkeypatch)
 
-    # No mapping: the service cannot place the file inside a library folder.
+    # No mapping: the N: path cannot be placed, so Radarr's record gets its own
+    # file-less row and the scan's row is left alone.
     scheduler._run_full_sync(["radarr"])
-    assert _radarr(file_db)["refused"] == 1
-    assert _count(file_db, MediaFile) == 0
+    assert _count(file_db, Movie) == 2 and _count(file_db, MediaFile) == 1
+    with file_db() as db:
+        assert db.get(Movie, scan_row_id).radarr_id is None
 
-    # An admin adds the mapping. Nothing restarts, no .env changes.
+    # An admin adds the mapping. Nothing restarts, no .env changes. The next
+    # pass matches by path: one row, carrying the Radarr id, the file untouched.
     with file_db() as db:
         path_mappings.save(db, "N:", str(share))
         db.commit()
-
     scheduler._run_full_sync(["radarr"])
-    entry = _radarr(file_db)
-    assert entry["refused"] == 0 and entry["ready"] == 1
     with file_db() as db:
+        rows = db.scalars(select(Movie)).all()
+        assert len(rows) == 1 and rows[0].radarr_id == 1, "the file-less Radarr row and the scan row are one now"
         mf = db.scalar(select(MediaFile))
-    assert mf.path == str(share) + "\\Movies\\X (2020)\\X (2020).mkv"
-    assert mf.scan_state == ScanState.ready
+        assert mf.id == file_id and mf.ref_id == rows[0].id and mf.scan_state == ScanState.ready
 
 
 def test_the_mapping_is_the_one_the_stream_process_reads_too(file_db):
@@ -339,7 +352,7 @@ def test_the_status_names_the_drive_most_missing_files_are_on(file_db, libs, mon
     scheduler._run_full_sync(["radarr"])
 
     entry = _radarr(file_db)
-    assert entry["missing"] == 3
+    assert entry["missing"] == 0, "the details stage marks no file missing"
     assert entry["missing_drive"] == "N:" and entry["missing_drive_count"] == 3
 
 
@@ -360,5 +373,5 @@ def test_a_drive_that_is_under_half_of_the_missing_files_is_not_named(file_db, l
     _fake_probe(monkeypatch)
     scheduler._run_full_sync(["radarr"])
     entry = _radarr(file_db)
-    assert entry["missing"] == 3
+    assert entry["missing"] == 0
     assert "missing_drive" not in entry

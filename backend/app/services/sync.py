@@ -96,6 +96,15 @@ class SyncStats:
     # so Admin can say the service cannot see a mapped drive (services/path_map).
     missing_drives: dict = field(default_factory=dict)
     errors: int = 0
+    # Details-stage matching (spec v2 3.1): records left alone because two
+    # candidate rows carry different ids, adopted by title only, ambiguous by
+    # title (nothing merged), certain duplicates folded, folds that failed.
+    conflicts: int = 0
+    conflict_samples: list = field(default_factory=list)
+    matched_by_name: int = 0
+    ambiguous: int = 0
+    folded: int = 0
+    fold_failed: int = 0
     # Rows to enrich once the caller has committed (see schedule_pending_enrichment).
     pending_movies: list = field(default_factory=list)
     pending_artists: list = field(default_factory=list)
@@ -362,27 +371,123 @@ def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats) -> None:
     db.flush()
 
 
+def _movie_conflict(db: Session, stats: SyncStats, payload: dict, why: str) -> None:
+    stats.conflicts += 1
+    if len(stats.conflict_samples) < 20:
+        stats.conflict_samples.append(
+            f"Radarr movie {payload.get('id')} ({payload.get('title')!r}): {why}"
+        )
+
+
+def _match_movie(
+    db: Session, payload: dict[str, Any], stats: SyncStats,
+    radarr_id, tmdb_id, imdb_id,
+) -> tuple[Optional[Movie], bool]:
+    """Find the row this Radarr record belongs to. Returns (row, refused):
+    `row` is the row to adopt or update (None means create a new file-less
+    one); `refused` means leave everything alone (a conflict was counted).
+
+    Collects EVERY candidate before choosing (spec v2 3.1): rows that already
+    carry this Radarr id (I), rows that own a file at a path Radarr reports
+    (P), rows with an external id of this record (X). One row is adopted.
+    Several rows linked by id or path and not contradicting each other are
+    certain duplicates and are folded; rows with different non-null ids of the
+    same kind are different items and are never merged.
+    """
+    from app.services import movie_versions, path_key
+
+    found: dict = {}
+
+    def add(m: Optional[Movie]) -> None:
+        if m is not None:
+            found.setdefault(m.id, m)
+
+    if radarr_id is not None:
+        add(db.scalar(select(Movie).where(Movie.radarr_id == radarr_id)))
+    mf = payload.get("movieFile") or {}
+    paths = [mf["path"]] if mf.get("path") else []
+    for owner in path_key.owner_rows(db, MediaKind.movie, paths):
+        add(db.get(Movie, owner.ref_id))
+    if tmdb_id is not None:
+        add(db.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id)))
+    if imdb_id is not None:
+        add(db.scalar(select(Movie).where(Movie.imdb_id == imdb_id)))
+    rows = list(found.values())
+
+    if not rows:
+        # Title and year, only against rows no *arr app has claimed. One hit is
+        # adopted (counted apart); several are ambiguous and nothing is merged.
+        title, year = payload.get("title"), payload.get("year")
+        if title and year:
+            norm = movie_versions._normalize_title(title)
+            hits = [m for m in db.scalars(
+                select(Movie).where(Movie.radarr_id.is_(None), Movie.year == year)
+            ).all() if movie_versions._normalize_title(m.title or "") == norm
+                and not (tmdb_id is not None and m.tmdb_id is not None and m.tmdb_id != tmdb_id)
+                and not (imdb_id is not None and m.imdb_id is not None and m.imdb_id != imdb_id)]
+            if len(hits) == 1:
+                stats.matched_by_name += 1
+                return hits[0], False
+            if len(hits) > 1:
+                stats.ambiguous += 1
+        return None, False
+
+    # Contradiction: two different ids of the same kind among the candidates
+    # (or between a candidate and this record) mean two different films.
+    for field_name, mine in (("radarr_id", radarr_id), ("tmdb_id", tmdb_id), ("imdb_id", imdb_id)):
+        values = {getattr(m, field_name) for m in rows if getattr(m, field_name) is not None}
+        if mine is not None:
+            values.add(mine)
+        if len(values) > 1:
+            _movie_conflict(db, stats, payload, f"candidates disagree on {field_name}")
+            return None, True
+
+    if len(rows) == 1:
+        return rows[0], False
+
+    # Certain duplicates: fold the others into the best-ranked one, inside a
+    # savepoint so a failure leaves both rows as they were.
+    rows.sort(key=movie_versions._rank)
+    survivor = rows[0]
+    try:
+        with db.begin_nested():
+            for loser in rows[1:]:
+                movie_versions._fold(db, survivor, loser)
+                stats.folded += 1
+    except Exception:
+        log.exception("could not fold duplicate movies for radarr id %s", radarr_id)
+        stats.fold_failed += 1
+        return None, True
+    return survivor, False
+
+
 def _upsert_movie(
     db: Session, payload: dict[str, Any], stats: SyncStats, *, throttle: bool = False,
-) -> Movie:
+) -> Optional[Movie]:
+    """Layer one Radarr record's details onto a movie row. Never touches
+    `media_files`: the folder scan owns what exists on disk (spec section 3).
+    Returns None when the record is left alone (an id conflict)."""
     radarr_id = payload.get("id")
     # Radarr sends 0 / "" when a metadata id is unknown. Coerce to None so
-    # many unmapped rows don't collide on the UNIQUE index AND so the
-    # "fallback lookup by tmdb_id" below doesn't silently merge them.
+    # many unmapped rows don't collide on the UNIQUE index AND so the id
+    # lookups below never match them.
     tmdb_id = _nullify_sentinel(payload.get("tmdbId"))
     imdb_id = _nullify_sentinel(payload.get("imdbId"))
 
-    movie = db.scalar(select(Movie).where(Movie.radarr_id == radarr_id))
-    if movie is None and tmdb_id is not None:
-        movie = db.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
-
+    movie, refused = _match_movie(db, payload, stats, radarr_id, tmdb_id, imdb_id)
+    if refused:
+        return None
     if movie is None:
         movie = Movie()
         db.add(movie)
 
-    movie.radarr_id = radarr_id
-    movie.tmdb_id = tmdb_id
-    movie.imdb_id = imdb_id
+    # Never overwrite a different id and never null one the row has.
+    if radarr_id is not None:
+        movie.radarr_id = radarr_id
+    if tmdb_id is not None and movie.tmdb_id is None:
+        movie.tmdb_id = tmdb_id
+    if imdb_id is not None and movie.imdb_id is None:
+        movie.imdb_id = imdb_id
     locked = metadata_locks.locked_fields(db, "movie", movie.id)
     if "title" not in locked:
         movie.title = payload.get("title") or movie.title or "Untitled"
@@ -396,6 +501,17 @@ def _upsert_movie(
         movie.genres = payload.get("genres")
 
     images = payload.get("images") or []
+
+    # A path on a drive letter this process cannot open, that no scanned file
+    # owns: the Scans row hints at a missing path mapping. Nothing about the
+    # file is stored (the folder scan owns files).
+    mf_path = (payload.get("movieFile") or {}).get("path")
+    if mf_path:
+        drive = drive_of(mf_path)
+        if drive and not _drive_visible(drive):
+            from app.services import path_key
+            if not path_key.owner_rows(db, MediaKind.movie, [mf_path]):
+                stats.missing_drives[drive] = stats.missing_drives.get(drive, 0) + 1
 
     added = payload.get("added")
     if added:
@@ -430,22 +546,6 @@ def _upsert_movie(
             arr_base_url=arr_settings.url("radarr"), arr_api_key=arr_settings.api_key("radarr"),
         )
     _throttle_after(backdrop, throttle=throttle)
-
-    mf = payload.get("movieFile") or {}
-    path = mf.get("path")
-    if path and payload.get("hasFile"):
-        _upsert_media_file(
-            db,
-            kind=MediaKind.movie,
-            ref_id=movie.id,
-            path=path,
-            arr_file=mf,
-            stats=stats,
-            app="radarr",
-        )
-    else:
-        _mark_missing_for_ref(db, MediaKind.movie, movie.id, stats)
-
     return movie
 
 

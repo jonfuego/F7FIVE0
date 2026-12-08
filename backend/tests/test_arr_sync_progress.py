@@ -99,8 +99,9 @@ def test_the_status_carries_done_total_and_counts_while_the_app_runs(file_db, ra
             assert key in e
     final = _radarr(file_db)
     assert final["state"] == "done" and final["done"] == 60 and final["total"] == 60
-    assert final["synced"] == 60 and final["ready"] == 60
-    assert final["missing"] == 0 and final["refused"] == 0 and final["errors"] == 0
+    assert final["synced"] == 60
+    # The details stage never writes files, so it has no ready or missing counts.
+    assert final["ready"] == 0 and final["missing"] == 0 and final["refused"] == 0 and final["errors"] == 0
 
 
 def test_rows_are_visible_to_other_sessions_while_the_sync_runs(file_db, radarr60, monkeypatch):
@@ -121,11 +122,16 @@ def test_rows_are_visible_to_other_sessions_while_the_sync_runs(file_db, radarr6
 
 def test_a_failure_partway_keeps_the_committed_batch_and_says_how_far_it_got(file_db, radarr60, monkeypatch):
     """B1.2: raise after item 30 of 60. The first batch is saved; the open one is not."""
-    def boom(n):
-        if n == 31:
-            raise RuntimeError("the NAS went away")
+    real_match = sync._match_movie
+    calls = {"n": 0}
 
-    _fake_probe(monkeypatch, hook=boom)
+    def boom(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 31:
+            raise RuntimeError("the NAS went away")
+        return real_match(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "_match_movie", boom)
     enriched = []
     monkeypatch.setattr(sync, "schedule_pending_enrichment", lambda stats: enriched.append(list(stats.pending_movies)))
 
@@ -133,7 +139,7 @@ def test_a_failure_partway_keeps_the_committed_batch_and_says_how_far_it_got(fil
 
     assert sync.BATCH_SIZE <= 50
     assert _count(file_db, Movie) == sync.BATCH_SIZE
-    assert _count(file_db, MediaFile) == sync.BATCH_SIZE
+    assert _count(file_db, MediaFile) == 0, "the details stage never writes files"
     entry = _radarr(file_db)
     assert entry["state"] in ("failed", "interrupted")
     assert entry["done"] == sync.BATCH_SIZE and entry["total"] == 60
@@ -146,25 +152,40 @@ def test_a_failure_partway_keeps_the_committed_batch_and_says_how_far_it_got(fil
     assert enriched and set(enriched[0]) <= saved
 
 
-def test_missing_and_refused_files_are_counted(file_db, libs, monkeypatch, tmp_path):
+def test_the_details_stage_never_writes_or_marks_files(file_db, libs, monkeypatch, tmp_path):
+    """Disk owns existence (spec section 3): paths outside the library, files
+    Radarr says are gone and files Radarr has never heard of change nothing in
+    `media_files`; a ready file Radarr lists with hasFile false stays ready."""
     _radarr_key(monkeypatch)
-    # The test config allows the whole temp dir; hold the sync to the library roots.
     monkeypatch.setattr(settings, "stream_unsafe_allow_any_path", False)
     monkeypatch.setattr(settings, "stream_allowed_roots", "")
     movies = _movies(libs["movies"], 3)
     gone = _movies(libs["movies"], 1, start=4)
-    (libs["movies"] / "Movie 004 (2000)" / "Movie 004 (2000).mkv").unlink()
-    outside = tmp_path / "elsewhere"
-    stray = _movies(outside, 1, start=5)
+    gone[0]["hasFile"] = False
+    stray = _movies(tmp_path / "elsewhere", 1, start=5)
     FakeRadarr.movies = movies + gone + stray
     monkeypatch.setattr(sync, "RadarrClient", FakeRadarr)
     monkeypatch.setattr(sync, "schedule_pending_enrichment", lambda stats: None)
     _fake_probe(monkeypatch)
+    # The scan's own row for movie 4: ready on disk although Radarr says no file.
+    with file_db() as db:
+        from app.models.media_file import MediaKind, ScanState
+        scan_row = Movie(title="Movie 004", year=2000)
+        db.add(scan_row)
+        db.flush()
+        db.add(MediaFile(kind=MediaKind.movie, ref_id=scan_row.id, scan_state=ScanState.ready,
+                         path=gone[0]["movieFile"]["path"]))
+        db.commit()
+        scan_row_id, files_before = scan_row.id, _count(file_db, MediaFile)
 
     scheduler._run_full_sync(["radarr"])
 
     entry = _radarr(file_db)
     assert entry["total"] == 5 and entry["done"] == 5
-    assert entry["ready"] == 3 and entry["missing"] == 1 and entry["refused"] == 1
+    assert entry["missing"] == 0 and entry["refused"] == 0 and entry["ready"] == 0
     with file_db() as db:
-        assert db.scalar(select(func.count()).select_from(Movie)) == 5
+        assert db.scalar(select(func.count()).select_from(Movie)) == 5, "four new rows plus the scan's own"
+        assert db.scalar(select(func.count()).select_from(MediaFile)) == files_before
+        mf = db.scalar(select(MediaFile))
+        assert mf.ref_id == scan_row_id and mf.scan_state.value == "ready"
+        assert db.get(Movie, scan_row_id).radarr_id == 4, "matched by path, adopted, not duplicated"
