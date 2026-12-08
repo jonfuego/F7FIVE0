@@ -51,6 +51,17 @@ _FOLDER_ART_NAMES = frozenset({
 })
 
 
+def try_take_lock() -> bool:
+    """Take the organizer lock without waiting. A library pass holds it for the
+    whole pass (see scheduler.run_pass) so an apply or undo cannot start in the
+    middle of a scan; the caller must `release_lock()` when it got True."""
+    return _organizer_lock.acquire(blocking=False)
+
+
+def release_lock() -> None:
+    _organizer_lock.release()
+
+
 def is_organizer_running() -> bool:
     """True when the organizer apply/undo lock is currently held."""
     acquired = _organizer_lock.acquire(blocking=False)
