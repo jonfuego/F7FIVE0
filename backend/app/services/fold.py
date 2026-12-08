@@ -256,3 +256,298 @@ def fold_series(db: Session, survivor, loser) -> dict[str, Any]:
     db.delete(db.get(type(loser), loser.id))
     db.flush()
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Music (spec v2 3.2, 4.3): track, album and artist folds
+# ---------------------------------------------------------------------------
+class FoldError(Exception):
+    """A fold that must not finish: the caller's savepoint puts both rows back."""
+
+
+# Every foreign key whose target is one of the folded tables, and what handles it. A test walks Base.metadata and
+# fails with the name of any key that is not listed here, so a new foreign key cannot be forgotten (spec v2 4.3).
+FOLD_HANDLED_FKS: dict[str, set[str]] = {
+    "tracks.id": {
+        "track_audio_analysis.track_id",      # fold_track: one row kept, the other deleted, journaled
+        "track_similarity.track_id",          # fold_track: repointed, self edges and duplicates deleted
+        "track_similarity.similar_track_id",  # fold_track: same
+        "track_plays.track_id",               # fold_track: repointed before the delete (SET NULL would lose plays)
+    },
+    "albums.id": {"tracks.album_id"},         # fold_album: tracks move or fold
+    "artists.id": {
+        "albums.artist_id",                   # fold_artist: albums move or fold
+        "music_video_releases.artist_id",     # fold_artist: moved (a folder clash refuses the fold)
+        "music_videos.artist_id",             # fold_artist: moved
+        "artist_aliases.target_artist_id",    # fold_artist: repointed to the survivor
+        "artist_merges.target_artist_id",     # fold_artist: repointed to the survivor
+    },
+    "series.id": {"seasons.series_id", "episodes.series_id"},   # fold_series
+    "seasons.id": set(),
+    "episodes.id": set(),
+    "movies.id": set(),
+}
+
+
+def _fill_empty(survivor, loser, names) -> None:
+    for n in names:
+        if getattr(survivor, n, None) in (None, "", []) and getattr(loser, n, None) not in (None, "", []):
+            setattr(survivor, n, getattr(loser, n))
+
+
+def _free_ids(loser, names) -> dict[str, Any]:
+    """Take the loser's unique ids off it (so the survivor may hold them), returning what they were."""
+    ids = {n: getattr(loser, n) for n in names}
+    for n in names:
+        setattr(loser, n, None)
+    return ids
+
+
+def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
+    from app.models.audio_analysis import TrackAudioAnalysis, TrackSimilarity
+    from app.models.media_file import MediaFile, MediaKind
+    from app.models.playback import PlaybackQueue, WatchHistory
+    from app.models.track_play import TrackPlay
+    from app.models.music import Track
+
+    sid, lid = survivor.id, loser.id
+    ids = _free_ids(loser, ("mbid",))
+    db.flush()
+    for n, v in ids.items():
+        if v is not None and getattr(survivor, n) is None:
+            setattr(survivor, n, v)
+    _fill_empty(survivor, loser, ("title", "sort_title", "track_number", "disc_number", "duration_sec", "credited_as"))
+    if loser.overrides:
+        survivor.overrides = {**dict(loser.overrides), **dict(survivor.overrides or {})}
+
+    # 1. files and history (file ids never change), locks
+    file_ids = [str(i) for i in db.scalars(select(MediaFile.id).where(
+        MediaFile.kind == MediaKind.track, MediaFile.ref_id == lid)).all()]
+    db.execute(update(MediaFile).where(MediaFile.kind == MediaKind.track, MediaFile.ref_id == lid).values(ref_id=sid))
+    hist = db.execute(update(WatchHistory).where(
+        WatchHistory.ref_kind == MediaKind.track.value, WatchHistory.ref_id == lid).values(ref_id=sid)).rowcount or 0
+    locks = fold_locked(db, "track", survivor, loser)
+
+    # 2. plays: repointed here, because the delete would set them to NULL and lose the user's counts
+    plays = db.execute(update(TrackPlay).where(TrackPlay.track_id == lid).values(track_id=sid)).rowcount or 0
+
+    # 3. analysis (one row per track): the survivor's row is for the survivor's own file
+    s_an = db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == sid))
+    l_an = db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == lid))
+    analysis = "none"
+    if l_an is not None and s_an is not None:
+        db.execute(delete(TrackAudioAnalysis).where(TrackAudioAnalysis.id == l_an.id))
+        analysis = "kept_survivors_deleted_losers"
+    elif l_an is not None:
+        owns = l_an.media_file_id is not None and db.scalar(select(MediaFile.id).where(
+            MediaFile.id == l_an.media_file_id, MediaFile.kind == MediaKind.track, MediaFile.ref_id == sid)) is not None
+        l_an.track_id = sid
+        if not owns:
+            l_an.media_file_id = None
+        analysis = "repointed" if owns else "repointed_file_cleared"
+    db.flush()
+
+    # 4. similarity edges: repoint, but never a self edge and never a duplicate pair
+    edges = db.scalars(select(TrackSimilarity).where(
+        (TrackSimilarity.track_id == lid) | (TrackSimilarity.similar_track_id == lid))).all()
+    pairs = {(e.track_id, e.similar_track_id) for e in db.scalars(select(TrackSimilarity).where(
+        (TrackSimilarity.track_id == sid) | (TrackSimilarity.similar_track_id == sid))).all()}
+    edges_moved = edges_dropped = 0
+    for e in edges:
+        a = sid if e.track_id == lid else e.track_id
+        b = sid if e.similar_track_id == lid else e.similar_track_id
+        if a == b or (a, b) in pairs:
+            db.execute(delete(TrackSimilarity).where(TrackSimilarity.id == e.id))
+            edges_dropped += 1
+            continue
+        e.track_id, e.similar_track_id = a, b
+        pairs.add((a, b))
+        edges_moved += 1
+    db.flush()
+
+    # 5. per-user queues that name the loser
+    queues = 0
+    for q in db.scalars(select(PlaybackQueue)).all():
+        items = list(q.items or [])
+        if any(isinstance(i, dict) and str(i.get("track_id")) == str(lid) for i in items):
+            q.items = [({**i, "track_id": str(sid)} if isinstance(i, dict) and str(i.get("track_id")) == str(lid) else i)
+                       for i in items]
+            queues += 1
+    db.flush()
+
+    # 6. nothing may still name the loser
+    left = {
+        "track_plays": db.scalar(select(func.count()).select_from(TrackPlay).where(TrackPlay.track_id == lid)),
+        "track_audio_analysis": db.scalar(select(func.count()).select_from(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == lid)),
+        "track_similarity": db.scalar(select(func.count()).select_from(TrackSimilarity).where(
+            (TrackSimilarity.track_id == lid) | (TrackSimilarity.similar_track_id == lid))),
+        "media_files": db.scalar(select(func.count()).select_from(MediaFile).where(
+            MediaFile.kind == MediaKind.track, MediaFile.ref_id == lid)),
+    }
+    if any(left.values()):
+        raise FoldError("rows still name the track being folded: " + str({k: v for k, v in left.items() if v}))
+
+    summary = {"files_moved": len(file_ids), "file_ids": file_ids, "history_moved": hist, "plays_moved": plays,
+               "analysis": analysis, "edges_moved": edges_moved, "edges_dropped": edges_dropped,
+               "queues_rewritten": queues}
+    journal(db, "track", sid, lid, loser_title=loser.title, loser_ids=ids, locks=locks, **summary)
+    db.flush()
+    db.expire_all()
+    db.execute(delete(Track).where(Track.id == lid))
+    db.flush()
+    return summary
+
+
+def fold_album(db: Session, survivor, loser) -> dict[str, Any]:
+    from app.models.music import Album, Track
+
+    ids = _free_ids(loser, ("mbid",))
+    db.flush()
+    for n, v in ids.items():
+        if v is not None and getattr(survivor, n) is None:
+            setattr(survivor, n, v)
+    _fill_empty(survivor, loser, ("sort_title", "release_date", "cover_path", "credited_as", "album_type", "label",
+                                  "disambiguation", "mb_rating", "genres", "secondary_types", "links"))
+    if loser.overrides:
+        survivor.overrides = {**dict(loser.overrides), **dict(survivor.overrides or {})}
+    locks = fold_locked(db, "album", survivor, loser)
+    art = fold_art(db, "album", survivor.id, loser.id)
+
+    surv = {(t.disc_number, t.track_number): t for t in db.scalars(select(Track).where(Track.album_id == survivor.id)).all()
+            if t.track_number is not None}
+    moved = merged = 0
+    track_notes = []
+    for lt in db.scalars(select(Track).where(Track.album_id == loser.id)).all():
+        key = (lt.disc_number, lt.track_number)
+        st = surv.get(key) if lt.track_number is not None else None
+        if st is None:
+            lt.album_id = survivor.id
+            if lt.track_number is not None:
+                surv[key] = lt
+            moved += 1
+        else:
+            track_notes.append(fold_track(db, st, lt))
+            merged += 1
+    db.flush()
+    collections = move_collection_items(db, "album", survivor.id, loser.id)
+    summary = {"tracks_moved": moved, "tracks_merged": merged, "collections_moved": collections}
+    journal(db, "album", survivor.id, loser.id, loser_title=loser.title, loser_ids=ids, locks=locks, art=art, **summary)
+    db.flush()
+    db.expire_all()
+    db.execute(delete(Album).where(Album.id == loser.id))
+    db.flush()
+    return summary
+
+
+def _norm(s: str) -> str:
+    return " ".join((s or "").lower().split())
+
+
+def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
+    """Albums, tracks, music videos, alias and merge records of `loser` move onto `survivor`. The alias is
+    saved only when the names differ (same-name duplicates need none)."""
+    from app.models.music import Album, Artist, ArtistAlias, ArtistMerge, MusicVideo, MusicVideoRelease
+    from app.services import artist_merge
+
+    same_name = _norm(loser.name) == _norm(survivor.name)
+    ids = _free_ids(loser, ("mbid", "lidarr_id"))
+    db.flush()
+    for n, v in ids.items():
+        if v is not None and getattr(survivor, n) is None:
+            setattr(survivor, n, v)
+    _fill_empty(survivor, loser, ("sort_name", "overview", "image_path", "genres", "country", "artist_type",
+                                  "formed_year", "disbanded_year", "links", "bio_text", "bio_source"))
+    if loser.overrides:
+        survivor.overrides = {**dict(loser.overrides), **dict(survivor.overrides or {})}
+    locks = fold_locked(db, "artist", survivor, loser)
+    art = fold_art(db, "artist", survivor.id, loser.id)
+
+    # music video releases are unique per (artist, folder): a clash refuses the fold before anything is lost
+    s_sub = set(db.scalars(select(MusicVideoRelease.source_subpath).where(MusicVideoRelease.artist_id == survivor.id)).all())
+    releases = db.scalars(select(MusicVideoRelease).where(MusicVideoRelease.artist_id == loser.id)).all()
+    clash = sorted(r.source_subpath for r in releases if r.source_subpath in s_sub)
+    if clash:
+        raise FoldError("both artists have a music video release in the folder " + ", ".join(repr(c) for c in clash))
+    for r in releases:
+        r.artist_id = survivor.id
+    for v in db.scalars(select(MusicVideo).where(MusicVideo.artist_id == loser.id)).all():
+        v.artist_id = survivor.id
+    db.flush()
+
+    # albums: the same album (same mbid, or the same title with no contradicting mbid) folds; the rest move
+    s_albums = db.scalars(select(Album).where(Album.artist_id == survivor.id)).all()
+    moved = merged = 0
+    for la in db.scalars(select(Album).where(Album.artist_id == loser.id)).all():
+        match = None
+        for sa in s_albums:
+            if la.mbid is not None and sa.mbid is not None:
+                if la.mbid == sa.mbid:
+                    match = sa
+                    break
+                continue
+            if _norm(la.title) == _norm(sa.title):
+                match = sa
+                break
+        if match is not None:
+            fold_album(db, match, la)
+            merged += 1
+        else:
+            if not same_name and not la.credited_as:
+                la.credited_as = loser.name
+            la.artist_id = survivor.id
+            s_albums.append(la)
+            moved += 1
+    db.flush()
+
+    # aliases and merge records that pointed AT the loser now point at the survivor (a cascade would delete them)
+    aliases = db.execute(update(ArtistAlias).where(ArtistAlias.target_artist_id == loser.id)
+                         .values(target_artist_id=survivor.id)).rowcount or 0
+    merges = db.execute(update(ArtistMerge).where(ArtistMerge.target_artist_id == loser.id)
+                        .values(target_artist_id=survivor.id)).rowcount or 0
+    alias_made = False
+    if not same_name:
+        keep_mbid = ids.get("mbid") if survivor.mbid != ids.get("mbid") else None
+        artist_merge._upsert_alias(db, target_id=survivor.id, source_name=loser.name, source_mbid=keep_mbid)
+        alias_made = True
+    collections = move_collection_items(db, "artist", survivor.id, loser.id)
+
+    summary = {"albums_moved": moved, "albums_merged": merged, "alias_made": alias_made,
+               "aliases_repointed": aliases, "merge_records_repointed": merges,
+               "releases_moved": len(releases), "collections_moved": collections}
+    journal(db, "artist", survivor.id, loser.id, loser_name=loser.name, loser_ids=ids, locks=locks, art=art, **summary)
+    db.flush()
+    db.expire_all()
+    db.execute(delete(Artist).where(Artist.id == loser.id))
+    db.flush()
+    return summary
+
+
+def _ready_track_files(db: Session, track_ids) -> int:
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+
+    return db.scalar(select(func.count()).select_from(MediaFile).where(
+        MediaFile.kind == MediaKind.track, MediaFile.scan_state == ScanState.ready,
+        MediaFile.ref_id.in_(track_ids))) or 0
+
+
+def track_rank(db: Session, t) -> tuple:
+    """Survivor order for tracks: more ready files, an MBID, the oldest, the lowest id."""
+    created = t.created_at.replace(tzinfo=None) if t.created_at else datetime.max
+    return (-_ready_track_files(db, [t.id]), t.mbid is None, created, str(t.id))
+
+
+def album_rank(db: Session, a) -> tuple:
+    from app.models.music import Track
+
+    ready = _ready_track_files(db, select(Track.id).where(Track.album_id == a.id))
+    created = a.created_at.replace(tzinfo=None) if a.created_at else datetime.max
+    return (-ready, a.mbid is None, created, str(a.id))
+
+
+def artist_rank(db: Session, a) -> tuple:
+    """Survivor order for artists (spec v2 3.2): a Lidarr id, more ready files, an MBID, the oldest, the lowest id."""
+    from app.models.music import Album, Track
+
+    ready = _ready_track_files(db, select(Track.id).join(Album, Album.id == Track.album_id).where(Album.artist_id == a.id))
+    created = a.created_at.replace(tzinfo=None) if a.created_at else datetime.max
+    return (a.lidarr_id is None, -ready, a.mbid is None, created, str(a.id))

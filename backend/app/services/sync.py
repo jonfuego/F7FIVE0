@@ -813,31 +813,123 @@ def _sync_lidarr(db: Session, lc: LidarrClient, stats: SyncStats) -> None:
     artists = lc.list_artists()
     _begin_app(stats, len(artists))
     for a_payload in artists:
-        artist = _upsert_artist(db, a_payload, stats, throttle=True)
-        lidarr_artist_id = a_payload.get("id")
-        if lidarr_artist_id is None:
-            _tick(stats)
-            continue
-
-        track_files = lc.list_track_files(lidarr_artist_id)
-        files_by_id = {f["id"]: f for f in track_files}
-
-        albums = lc.list_albums(lidarr_artist_id)
-        for alb_payload in albums:
-            album = _upsert_album(db, artist, alb_payload, stats, throttle=True)
-            lidarr_album_id = alb_payload.get("id")
-            if lidarr_album_id is None:
-                continue
-            tracks = lc.list_tracks(lidarr_album_id)
-            for trk_payload in tracks:
-                _upsert_track(db, album, trk_payload, files_by_id, stats)
+        _sync_one_artist(db, lc, a_payload, stats, throttle=True)
         db.flush()
         _tick(stats)
 
 
+def _sync_one_artist(
+    db: Session, lc: LidarrClient, a_payload: dict[str, Any], stats: SyncStats, *, throttle: bool,
+) -> Optional[Artist]:
+    """One Lidarr artist with its albums and tracks (the scheduled pass and the webhook share it).
+    Returns None when the artist is left alone (an id conflict)."""
+    lidarr_artist_id = a_payload.get("id")
+    if lidarr_artist_id is None:
+        return _upsert_artist(db, a_payload, stats, throttle=throttle)
+
+    track_files = lc.list_track_files(lidarr_artist_id)
+    files_by_id = {f["id"]: f for f in track_files}
+    # The paths Lidarr reports are how a scan row that owns those files is found (spec v2 3.1).
+    artist = _upsert_artist(
+        db, a_payload, stats, throttle=throttle,
+        paths=[f["path"] for f in track_files if f.get("path")],
+    )
+    if artist is None:
+        return None
+
+    for alb_payload in lc.list_albums(lidarr_artist_id):
+        lidarr_album_id = alb_payload.get("id")
+        tracks = lc.list_tracks(lidarr_album_id) if lidarr_album_id is not None else []
+        album = _upsert_album(
+            db, artist, alb_payload, stats, throttle=throttle,
+            paths=[files_by_id[t["trackFileId"]]["path"] for t in tracks
+                   if t.get("trackFileId") in files_by_id and files_by_id[t["trackFileId"]].get("path")],
+        )
+        if album is None or lidarr_album_id is None:
+            continue
+        for trk_payload in tracks:
+            _upsert_track(db, album, trk_payload, files_by_id, stats)
+    return artist
+
+
+def _music_conflict(stats: SyncStats, what: str, payload: dict, why: str) -> None:
+    stats.conflicts += 1
+    if len(stats.conflict_samples) < 20:
+        name = payload.get("artistName") or payload.get("title")
+        stats.conflict_samples.append(f"Lidarr {what} {payload.get('id')} ({name!r}): {why}")
+
+
+def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows: list, id_fields: list,
+                  fold_fn, rank_fn, model):
+    """Shared tail of the three Lidarr matchers: refuse when two rows (or a row and the record) carry
+    different values of one id, adopt one, or fold certain duplicates inside a savepoint.
+    `id_fields` is [(field name, the record's value)]. Returns (row, refused)."""
+    for field_name, mine in id_fields:
+        values = {getattr(r, field_name) for r in rows if getattr(r, field_name) is not None}
+        if mine is not None:
+            values.add(mine)
+        if len(values) > 1:
+            _music_conflict(stats, what, payload, f"candidates disagree on {field_name}")
+            return None, True
+    if len(rows) == 1:
+        return rows[0], False
+    rows.sort(key=lambda r: rank_fn(db, r))
+    survivor = rows[0]
+    sid = survivor.id
+    try:
+        with db.begin_nested():
+            for loser in rows[1:]:
+                fold_fn(db, survivor, loser)
+                stats.folded += 1
+    except Exception:
+        log.exception("could not fold duplicate %ss for lidarr %s", what, payload.get("id"))
+        stats.fold_failed += 1
+        return None, True
+    return db.get(model, sid), False
+
+
+def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
+                  lidarr_id, mbid, name: str, paths: list[str]):
+    from app.services import fold, movie_versions, path_key
+
+    found: dict = {}
+
+    def add(a) -> None:
+        if a is not None:
+            found.setdefault(a.id, a)
+
+    if lidarr_id is not None:
+        add(db.scalar(select(Artist).where(Artist.lidarr_id == lidarr_id)))
+    for owner in path_key.owner_rows(db, MediaKind.track, paths):
+        t = db.get(Track, owner.ref_id)
+        alb = db.get(Album, t.album_id) if t is not None else None
+        if alb is not None:
+            add(db.get(Artist, alb.artist_id))
+    if mbid:
+        add(db.scalar(select(Artist).where(Artist.mbid == mbid)))
+    rows = list(found.values())
+    if not rows:
+        norm = movie_versions._normalize_title(name)
+        hits = [a for a in db.scalars(select(Artist).where(Artist.lidarr_id.is_(None))).all()
+                if movie_versions._normalize_title(a.name or "") == norm
+                and not (mbid and a.mbid and a.mbid != mbid)]
+        if len(hits) == 1:
+            stats.matched_by_name += 1
+            return hits[0], False
+        if len(hits) > 1:
+            stats.ambiguous += 1
+        return None, False
+    return _decide_music(db, stats, payload, "artist", rows,
+                         [("lidarr_id", lidarr_id), ("mbid", mbid)],
+                         fold.fold_artist, fold.artist_rank, Artist)
+
+
 def _upsert_artist(
     db: Session, payload: dict[str, Any], stats: SyncStats, *, throttle: bool = False,
-) -> Artist:
+    paths: Optional[list[str]] = None,
+) -> Optional[Artist]:
+    """Layer one Lidarr artist's details onto a row. Never touches `media_files`.
+    Returns None when the record is left alone (an id conflict)."""
     lidarr_id = payload.get("id")
     mbid = _nullify_sentinel(payload.get("foreignArtistId"))
     name = payload.get("artistName") or "Unknown Artist"
@@ -854,15 +946,18 @@ def _upsert_artist(
         stats.pending_artists.append(artist.id)
         return artist
 
-    artist = db.scalar(select(Artist).where(Artist.lidarr_id == lidarr_id))
-    if artist is None and mbid:
-        artist = db.scalar(select(Artist).where(Artist.mbid == mbid))
+    artist, refused = _match_artist(db, payload, stats, lidarr_id, mbid, name, paths or [])
+    if refused:
+        return None
     if artist is None:
         artist = Artist()
         db.add(artist)
 
-    artist.lidarr_id = lidarr_id
-    artist.mbid = mbid
+    # Never overwrite a different id and never null one the row has.
+    if lidarr_id is not None:
+        artist.lidarr_id = lidarr_id
+    if mbid and artist.mbid is None:
+        artist.mbid = mbid
     locked = metadata_locks.locked_fields(db, "artist", artist.id)
     if "name" not in locked:
         artist.name = payload.get("artistName") or artist.name or "Unknown Artist"
@@ -892,27 +987,49 @@ def _upsert_artist(
     return artist
 
 
+def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats, mbid, paths: list[str]):
+    from app.services import fold, movie_versions, path_key
+
+    found: dict = {}
+
+    def add(a) -> None:
+        if a is not None:
+            found.setdefault(a.id, a)
+
+    for owner in path_key.owner_rows(db, MediaKind.track, paths):
+        t = db.get(Track, owner.ref_id)
+        if t is not None:
+            add(db.get(Album, t.album_id))
+    if mbid:
+        add(db.scalar(select(Album).where(Album.mbid == mbid)))
+    title = payload.get("title") or ""
+    if title:
+        norm = movie_versions._normalize_title(title)
+        for a in db.scalars(select(Album).where(Album.artist_id == artist.id)).all():
+            if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid):
+                add(a)
+    rows = list(found.values())
+    if not rows:
+        return None, False
+    return _decide_music(db, stats, payload, "album", rows, [("mbid", mbid)],
+                         fold.fold_album, fold.album_rank, Album)
+
+
 def _upsert_album(
     db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats,
-    *, throttle: bool = False,
-) -> Album:
+    *, throttle: bool = False, paths: Optional[list[str]] = None,
+) -> Optional[Album]:
     mbid = _nullify_sentinel(payload.get("foreignAlbumId"))
-    album = None
-    if mbid:
-        album = db.scalar(select(Album).where(Album.mbid == mbid))
-    if album is None:
-        album = db.scalar(
-            select(Album).where(
-                Album.artist_id == artist.id,
-                Album.title == (payload.get("title") or ""),
-            )
-        )
+    album, refused = _match_album(db, artist, payload, stats, mbid, paths or [])
+    if refused:
+        return None
     if album is None:
         album = Album(artist_id=artist.id, title=payload.get("title") or "Untitled")
         db.add(album)
 
     album.artist_id = artist.id
-    album.mbid = mbid
+    if mbid and album.mbid is None:
+        album.mbid = mbid
     locked = metadata_locks.locked_fields(db, "album", album.id)
     if "title" not in locked:
         album.title = payload.get("title") or album.title or "Untitled"
@@ -974,24 +1091,45 @@ def _upsert_track(
     payload: dict[str, Any],
     files_by_id: dict[int, dict[str, Any]],
     stats: SyncStats,
-) -> Track:
+) -> Optional[Track]:
+    """Layer one Lidarr track's details onto a row. Never touches `media_files`.
+    Returns None when the record is left alone (an id conflict)."""
+    from app.services import fold, path_key
+
     mbid = _nullify_sentinel(payload.get("foreignTrackId"))
     # Lidarr returns trackNumber as a string (e.g. "1", "A1" for vinyl sides).
     # mediumNumber comes back as int but we coerce defensively.
     track_number = _safe_int(payload.get("trackNumber"))
     disc_number = _safe_int(payload.get("mediumNumber")) or 1
 
-    track = None
+    file_id = payload.get("trackFileId") or 0
+    file_path = None
+    if payload.get("hasFile") and file_id and file_id in files_by_id:
+        file_path = files_by_id[file_id].get("path")
+
+    # Collect every candidate (spec v2 3.1): the MBID row, the row that owns the file at the reported
+    # path, and the row at this album's disc and track number. Then decide.
+    found: dict = {}
+
+    def add(t) -> None:
+        if t is not None:
+            found.setdefault(t.id, t)
+
     if mbid:
-        track = db.scalar(select(Track).where(Track.mbid == mbid))
-    if track is None:
-        track = db.scalar(
-            select(Track).where(
-                Track.album_id == album.id,
-                Track.disc_number == disc_number,
-                Track.track_number == track_number,
-            )
-        )
+        add(db.scalar(select(Track).where(Track.mbid == mbid)))
+    if file_path:
+        for owner in path_key.owner_rows(db, MediaKind.track, [file_path]):
+            add(db.get(Track, owner.ref_id))
+    if track_number is not None:
+        add(db.scalar(select(Track).where(
+            Track.album_id == album.id, Track.disc_number == disc_number, Track.track_number == track_number)))
+    rows = list(found.values())
+    track = None
+    if rows:
+        track, refused = _decide_music(db, stats, payload, "track", rows, [("mbid", mbid)],
+                                       fold.fold_track, fold.track_rank, Track)
+        if refused:
+            return None
     if track is None:
         track = Track(
             album_id=album.id,
@@ -1001,7 +1139,8 @@ def _upsert_track(
         )
         db.add(track)
 
-    track.mbid = mbid
+    if mbid and track.mbid is None:
+        track.mbid = mbid
     locked = metadata_locks.locked_fields(db, "track", track.id)
     if "title" not in locked:
         track.title = payload.get("title") or track.title or "Untitled"
@@ -1014,22 +1153,12 @@ def _upsert_track(
     db.flush()
     stats.tracks_upserted += 1
 
-    file_id = payload.get("trackFileId") or 0
-    if payload.get("hasFile") and file_id and file_id in files_by_id:
-        mf = files_by_id[file_id]
-        path = mf.get("path")
-        if path:
-            _upsert_media_file(
-                db,
-                kind=MediaKind.track,
-                ref_id=track.id,
-                path=path,
-                arr_file=mf,
-                stats=stats,
-                app="lidarr",
-            )
-    else:
-        _mark_missing_for_ref(db, MediaKind.track, track.id, stats)
+    # Details only: the folder scan owns the files (spec section 3). A path on a drive letter this
+    # process cannot open, that no scanned file owns, hints at a missing path mapping.
+    if file_path:
+        drive = drive_of(file_path)
+        if drive and not _drive_visible(drive) and not path_key.owner_rows(db, MediaKind.track, [file_path]):
+            stats.missing_drives[drive] = stats.missing_drives.get(drive, 0) + 1
 
     return track
 
@@ -1378,18 +1507,7 @@ def refresh_artist(db: Session, lidarr_id: int, stats: Optional[SyncStats] = Non
     with LidarrClient(*arr_settings.creds("lidarr")) as lc:
         payload = lc.get_artist(lidarr_id)
         stats = stats if stats is not None else SyncStats()
-        artist = _upsert_artist(db, payload, stats)
-        track_files = lc.list_track_files(lidarr_id)
-        files_by_id = {f["id"]: f for f in track_files}
-        albums = lc.list_albums(lidarr_id)
-        for alb_payload in albums:
-            album = _upsert_album(db, artist, alb_payload, stats)
-            alb_id = alb_payload.get("id")
-            if alb_id is None:
-                continue
-            tracks = lc.list_tracks(alb_id)
-            for trk_payload in tracks:
-                _upsert_track(db, album, trk_payload, files_by_id, stats)
+        artist = _sync_one_artist(db, lc, payload, stats, throttle=False)
     return artist
 
 

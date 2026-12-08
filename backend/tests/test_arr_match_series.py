@@ -20,7 +20,7 @@ LIB = r"\\nas\media\TV"
 
 
 def _user(db):
-    u = User(username=f"u{uuid.uuid4().hex[:6]}", display_name="U", password_hash="x", role="user", is_active=True)
+    u = User(username=f"u{uuid.uuid4().hex[:6]}", display_name="U", password_hash="x", role="member", is_active=True)
     db.add(u)
     db.flush()
     return u
