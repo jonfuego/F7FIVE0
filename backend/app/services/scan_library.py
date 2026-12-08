@@ -1,10 +1,11 @@
 r"""Folder scanner for movies, TV, and music.
 
-This is the no-*arr path. When a library has one or more source folders
-(app/services/library_folders.py: Admin > Library folders, or LIBRARY_ROOT_*
-in .env) and the matching *arr API key is blank, F7FIVE0 builds that library
-straight from the files on disk. When the *arr key is set, the *arr sync owns the library
-and this scanner leaves it alone, so the two never fight over the same rows.
+This is the folder scan: the base for Movies, TV and Music. When a library has
+one or more source folders (app/services/library_folders.py: Admin > Library
+folders, or LIBRARY_ROOT_* in .env) F7FIVE0 builds that library straight from
+the files on disk, whether or not a Radarr / Sonarr / Lidarr key is saved. The
+*arr app adds details (ids, monitored state, art) on top, never existence: disk
+decides what exists, the *arr apps decide what it is called.
 
 Folder conventions (the same ones Plex, Jellyfin, and the *arr apps use):
 
@@ -179,15 +180,16 @@ class FolderScanStats:
 # Which libraries does this scanner own?
 # ---------------------------------------------------------------------------
 def movies_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "movies")) and not arr_settings.configured("radarr")
+    # The folder scan is always the base: Radarr adds details on top of it.
+    return bool(library_folders.folders(db, "movies"))
 
 
 def tv_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "tv")) and not arr_settings.configured("sonarr")
+    return bool(library_folders.folders(db, "tv"))
 
 
 def music_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "music")) and not arr_settings.configured("lidarr")
+    return bool(library_folders.folders(db, "music"))
 
 
 def podcasts_enabled(db: Optional[Session] = None) -> bool:

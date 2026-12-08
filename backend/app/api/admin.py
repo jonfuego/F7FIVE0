@@ -1451,7 +1451,7 @@ def _library_folders_out(db: Session) -> LibraryFoldersOut:
                     )
                     for st in (library_folders.status(p, db) for p in current[kind])
                 ],
-                arr_managed=library_folders.arr_managed(kind),
+                arr_managed=library_folders.arr_linked(kind),
             )
             for kind in library_folders.KINDS
         ],
@@ -1522,8 +1522,9 @@ def start_library_scan(
 ) -> dict:
     """Scan the library folders now. With no `library` it scans every library
     the folder scanner owns; `?library=music` (repeatable) scans just those.
-    400 for an unknown library, or one a Radarr / Sonarr / Lidarr key owns or
-    that has no folder yet. 409 while a scan is already running. The scan
+    400 for an unknown library or one that has no folder yet (a Radarr / Sonarr /
+    Lidarr key no longer blocks a scan: it only adds details). 409 while a scan
+    is already running. The scan
     itself runs on the scheduler; poll GET /library/scan to watch it."""
     only = None
     if library:

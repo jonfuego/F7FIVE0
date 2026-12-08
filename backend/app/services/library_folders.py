@@ -240,8 +240,9 @@ def validate(proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     return clean
 
 
-def arr_managed(kind: str) -> bool:
-    """Radarr / Sonarr / Lidarr owns this library; the folder list is unused."""
+def arr_linked(kind: str) -> bool:
+    """An *arr app has a key for this library. It adds details (ids, monitored
+    state, art) on top of the folder scan; it does not own existence."""
     return {
         "movies": arr_settings.configured("radarr"),
         "tv": arr_settings.configured("sonarr"),
@@ -253,12 +254,13 @@ def save(db: Session, proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     """Replace every library's folders. The table becomes the source of
     truth from here on, even for libraries left empty. Files under a folder
     that was removed are marked missing, which takes their items out of the
-    library; watch history stays, and adding the folder back restores them."""
+    library; watch history stays, and adding the folder back restores them.
+    The folder scan owns existence, so this holds whatever the *arr keys say."""
     clean = validate(proposed)
     before = all_folders(db)
     for kind in KINDS:
         removed = [p for p in before[kind] if _key(p) not in {_key(n) for n in clean[kind]}]
-        if removed and not arr_managed(kind):
+        if removed:
             _hide_files_under(db, kind, removed, keep=clean[kind])
     # One named library per kind owns its folders. Keep the library row (and its
     # id, so user access and sort order survive an edit) and replace its folders.

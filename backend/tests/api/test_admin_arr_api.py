@@ -134,11 +134,11 @@ def test_features_and_scan_guard_follow_a_saved_key_with_no_restart(client, arr,
     client.put("/api/admin/arr/radarr", json={"api_key": SECRET_KEY})
     feats = client.get("/api/client/features").json()
     assert feats["arr"]["radarr"] is True and feats["requests"]["movie"] is True
-    assert not scan_library.movies_enabled() and library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and library_folders.arr_linked("movies")
 
     client.delete("/api/admin/arr/radarr/key")
     assert client.get("/api/client/features").json()["arr"]["radarr"] is False
-    assert scan_library.movies_enabled() and not library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and not library_folders.arr_linked("movies")
 
 
 def test_bad_values_are_refused(client, arr):

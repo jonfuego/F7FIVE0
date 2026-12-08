@@ -75,9 +75,9 @@ def test_post_scan_takes_several_libraries_in_a_fixed_order(authed, libs, monkey
     assert triggered == [["movies", "music"]]
 
 
-def test_post_scan_for_a_library_a_key_owns_is_refused(authed, libs, monkeypatch):
-    """With a Lidarr key the Lidarr sync owns music: the folder scan must never
-    write it, so asking for it is a 400 and nothing starts."""
+def test_post_scan_for_a_library_with_a_key_is_accepted(authed, libs, monkeypatch):
+    """A Lidarr key only adds details: the folder scan still owns music, so
+    asking for it starts a scan (this used to be a 400)."""
     client, admin_h, _member_h = authed
     _no_arr(monkeypatch)
     _set_key(monkeypatch, "lidarr")
@@ -85,11 +85,8 @@ def test_post_scan_for_a_library_a_key_owns_is_refused(authed, libs, monkeypatch
     monkeypatch.setattr(scheduler, "trigger_folder_scan_now", lambda only=None: triggered.append(only))
 
     r = client.post("/api/admin/library/scan?library=music", headers=admin_h)
-    assert r.status_code == 400 and r.json()["detail"] == "library_not_scanned"
-    assert triggered == []
-    assert client.get("/api/admin/library/scan", headers=admin_h).json()["state"] == "idle"
-    # Movies has no key, so it is still fine.
-    assert client.post("/api/admin/library/scan?library=movies", headers=admin_h).status_code == 202
+    assert r.status_code == 202
+    assert triggered == [["music"]]
 
 
 def test_post_scan_for_a_library_with_no_folder_or_an_unknown_one_is_a_400(authed, libs, monkeypatch):

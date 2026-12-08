@@ -68,7 +68,9 @@ def test_removing_a_folder_hides_its_files(db_session, monkeypatch):
     assert a.scan_state == ScanState.ready and b.scan_state == ScanState.missing
 
 
-def test_removing_a_folder_leaves_arr_libraries_alone(db_session, monkeypatch):
+def test_removing_a_folder_hides_files_even_with_an_arr_key(db_session, monkeypatch):
+    # The folder scan owns existence, so a saved key no longer protects files
+    # under a removed folder (this test used to pin the opposite).
     import uuid
     from app.models.media_file import MediaFile, MediaKind, ScanState
     monkeypatch.setattr(settings, "radarr_api_key", "x")
@@ -77,4 +79,4 @@ def test_removing_a_folder_leaves_arr_libraries_alone(db_session, monkeypatch):
     db_session.add(b)
     db_session.flush()
     lf.save(db_session, {"movies": []})
-    assert b.scan_state == ScanState.ready
+    assert b.scan_state == ScanState.missing
