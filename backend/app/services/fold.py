@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.art import ArtOverride
@@ -131,3 +131,128 @@ def journal(db: Session, kind: str, survivor_id, loser_id, **details: Any) -> No
         "kind": kind, "survivor": str(survivor_id), "loser": str(loser_id), **details,
     })
     app_settings.put(db, JOURNAL_KEY, {"entries": entries[-JOURNAL_CAP:]})
+
+
+# ---------------------------------------------------------------------------
+# Series (spec v2 3.2): seasons, episodes, their files and history, art, locks, collections
+# ---------------------------------------------------------------------------
+def move_collection_items(db: Session, kind: str, survivor_id, loser_id) -> int:
+    """Collection memberships of the loser move over, unless the survivor is already in that collection."""
+    from app.models.collection import CollectionItem
+
+    have = set(db.scalars(select(CollectionItem.collection_id).where(
+        CollectionItem.entity_kind == kind, CollectionItem.entity_id == survivor_id)).all())
+    if have:
+        db.execute(delete(CollectionItem).where(
+            CollectionItem.entity_kind == kind, CollectionItem.entity_id == loser_id,
+            CollectionItem.collection_id.in_(have)))
+    res = db.execute(update(CollectionItem).where(
+        CollectionItem.entity_kind == kind, CollectionItem.entity_id == loser_id
+    ).values(entity_id=survivor_id))
+    return res.rowcount or 0
+
+
+def series_rank(db: Session, s) -> tuple:
+    """Survivor order (spec v2 3.2): a Sonarr id, more ready files, a TVDB/TMDB id, the oldest, the lowest id."""
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+    from app.models.tv import Episode
+
+    ready = db.scalar(select(func.count()).select_from(MediaFile).where(
+        MediaFile.kind == MediaKind.episode, MediaFile.scan_state == ScanState.ready,
+        MediaFile.ref_id.in_(select(Episode.id).where(Episode.series_id == s.id)))) or 0
+    created = s.created_at.replace(tzinfo=None) if s.created_at else datetime.max
+    return (s.sonarr_id is None, -ready, s.tvdb_id is None and s.tmdb_id is None, created, str(s.id))
+
+
+def fold_series(db: Session, survivor, loser) -> dict[str, Any]:
+    """Move everything of `loser` onto `survivor`, then delete the loser. Raises on any problem (the caller's
+    savepoint puts both rows back). Episode collisions move the files and history, never delete a file row."""
+    from app.models.media_file import MediaFile, MediaKind
+    from app.models.playback import WatchHistory
+    from app.models.tv import Episode, Season
+
+    # 1. External ids: free the loser's unique values first, then the survivor fills what it lacks.
+    ids = {n: getattr(loser, n) for n in ("sonarr_id", "tvdb_id", "tmdb_id")}
+    for n in ids:
+        setattr(loser, n, None)
+    db.flush()
+    for n, v in ids.items():
+        if v is not None and getattr(survivor, n) is None:
+            setattr(survivor, n, v)
+    if loser.overrides:
+        survivor.overrides = {**dict(loser.overrides), **dict(survivor.overrides or {})}
+    for n in ("overview", "first_aired", "poster_path", "backdrop_path"):
+        if getattr(survivor, n) in (None, "") and getattr(loser, n) not in (None, ""):
+            setattr(survivor, n, getattr(loser, n))
+    db.flush()
+
+    locks = fold_locked(db, "series", survivor, loser)
+    art = fold_art(db, "series", survivor.id, loser.id)
+
+    # 2. Seasons: a number both have folds the loser's season art in; the rest move.
+    surv_seasons = {s.season_number: s for s in db.scalars(select(Season).where(Season.series_id == survivor.id)).all()}
+    seasons_moved = seasons_merged = 0
+    for ls in db.scalars(select(Season).where(Season.series_id == loser.id)).all():
+        ss = surv_seasons.get(ls.season_number)
+        if ss is None:
+            ls.series_id = survivor.id
+            surv_seasons[ls.season_number] = ls
+            seasons_moved += 1
+        else:
+            art += fold_art(db, "season", ss.id, ls.id)
+            if not ss.poster_path and ls.poster_path:
+                ss.poster_path = ls.poster_path
+            db.delete(ls)
+            seasons_merged += 1
+    db.flush()
+
+    # 3. Episodes: a (season, episode) both have moves the loser episode's files and history onto the
+    #    survivor's episode, then the loser episode is deleted by hand; the rest move.
+    surv_eps = {(e.season_number, e.episode_number): e
+                for e in db.scalars(select(Episode).where(Episode.series_id == survivor.id)).all()}
+    moved_eps = merged_eps = files_moved = history_moved = 0
+    moved_file_ids: list[str] = []
+    for le in db.scalars(select(Episode).where(Episode.series_id == loser.id)).all():
+        se = surv_eps.get((le.season_number, le.episode_number))
+        if se is None:
+            le.series_id = survivor.id
+            surv_eps[(le.season_number, le.episode_number)] = le
+            moved_eps += 1
+            continue
+        file_ids = [str(i) for i in db.scalars(select(MediaFile.id).where(
+            MediaFile.kind == MediaKind.episode, MediaFile.ref_id == le.id)).all()]
+        r1 = db.execute(update(MediaFile).where(
+            MediaFile.kind == MediaKind.episode, MediaFile.ref_id == le.id).values(ref_id=se.id))
+        r2 = db.execute(update(WatchHistory).where(
+            WatchHistory.ref_kind == MediaKind.episode.value, WatchHistory.ref_id == le.id).values(ref_id=se.id))
+        files_moved += r1.rowcount or 0
+        history_moved += r2.rowcount or 0
+        moved_file_ids += file_ids
+        lv = le.tvdb_id
+        le.tvdb_id = None
+        db.flush()
+        if lv is not None and se.tvdb_id is None:
+            se.tvdb_id = lv
+        for n in ("title", "overview", "air_date"):
+            if getattr(se, n) in (None, "") and getattr(le, n) not in (None, ""):
+                setattr(se, n, getattr(le, n))
+        locks += fold_locked(db, "episode", se, le)
+        db.execute(delete(Episode).where(Episode.id == le.id))
+        merged_eps += 1
+    db.flush()
+
+    collections = move_collection_items(db, "series", survivor.id, loser.id)
+    summary = {
+        "seasons_moved": seasons_moved, "seasons_merged": seasons_merged,
+        "episodes_moved": moved_eps, "episodes_merged": merged_eps,
+        "files_moved": files_moved, "file_ids": moved_file_ids, "history_moved": history_moved,
+        "collections_moved": collections,
+    }
+    journal(db, "series", survivor.id, loser.id, loser_title=loser.title,
+            loser_ids={k: v for k, v in ids.items()}, locks=locks, art=art, **summary)
+    # The loser's collections were loaded before the bulk updates: forget them so the delete cascades nothing moved.
+    db.flush()
+    db.expire_all()
+    db.delete(db.get(type(loser), loser.id))
+    db.flush()
+    return summary

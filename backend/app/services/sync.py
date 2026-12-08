@@ -556,14 +556,22 @@ def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats) -> None:
     series_list = sc.list_series()
     _begin_app(stats, len(series_list))
     for s_payload in series_list:
-        series = _upsert_series(db, s_payload, stats, throttle=True)
         sonarr_series_id = s_payload.get("id")
         if sonarr_series_id is None:
+            _upsert_series(db, s_payload, stats, throttle=True)
             _tick(stats)
             continue
         episodes = sc.list_episodes(sonarr_series_id)
         episode_files = sc.list_episode_files(sonarr_series_id)
         files_by_id = {f["id"]: f for f in episode_files}
+        # The paths Sonarr reports are how a scan row that owns those files is found (spec v2 3.1).
+        series = _upsert_series(
+            db, s_payload, stats, throttle=True,
+            paths=[f["path"] for f in episode_files if f.get("path")],
+        )
+        if series is None:  # left alone: two rows disagreed on an id
+            _tick(stats)
+            continue
 
         # Ensure every needed season row exists
         season_cache: dict[int, Season] = {
@@ -592,25 +600,106 @@ def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats) -> None:
         _tick(stats)
 
 
+def _series_conflict(stats: SyncStats, payload: dict, why: str) -> None:
+    stats.conflicts += 1
+    if len(stats.conflict_samples) < 20:
+        stats.conflict_samples.append(
+            f"Sonarr series {payload.get('id')} ({payload.get('title')!r}): {why}"
+        )
+
+
+def _match_series(
+    db: Session, payload: dict[str, Any], stats: SyncStats,
+    sonarr_id, tvdb_id, tmdb_id, paths: list[str],
+) -> tuple[Optional[Series], bool]:
+    """Series twin of `_match_movie` (spec v2 3.1): collect every candidate by Sonarr id (I),
+    by the series that owns an episode file at a reported path (P) and by external id (X),
+    then adopt one, fold certain duplicates, or leave two different series alone."""
+    from app.services import fold, movie_versions, path_key
+
+    found: dict = {}
+
+    def add(s: Optional[Series]) -> None:
+        if s is not None:
+            found.setdefault(s.id, s)
+
+    if sonarr_id is not None:
+        add(db.scalar(select(Series).where(Series.sonarr_id == sonarr_id)))
+    for owner in path_key.owner_rows(db, MediaKind.episode, paths):
+        ep = db.get(Episode, owner.ref_id)
+        if ep is not None:
+            add(db.get(Series, ep.series_id))
+    if tvdb_id is not None:
+        add(db.scalar(select(Series).where(Series.tvdb_id == tvdb_id)))
+    if tmdb_id is not None:
+        add(db.scalar(select(Series).where(Series.tmdb_id == tmdb_id)))
+    rows = list(found.values())
+
+    if not rows:
+        title = payload.get("title")
+        if title:
+            norm = movie_versions._normalize_title(title)
+            hits = [s for s in db.scalars(select(Series).where(Series.sonarr_id.is_(None))).all()
+                    if movie_versions._normalize_title(s.title or "") == norm
+                    and not (tvdb_id is not None and s.tvdb_id is not None and s.tvdb_id != tvdb_id)
+                    and not (tmdb_id is not None and s.tmdb_id is not None and s.tmdb_id != tmdb_id)]
+            if len(hits) == 1:
+                stats.matched_by_name += 1
+                return hits[0], False
+            if len(hits) > 1:
+                stats.ambiguous += 1
+        return None, False
+
+    for field_name, mine in (("sonarr_id", sonarr_id), ("tvdb_id", tvdb_id), ("tmdb_id", tmdb_id)):
+        values = {getattr(s, field_name) for s in rows if getattr(s, field_name) is not None}
+        if mine is not None:
+            values.add(mine)
+        if len(values) > 1:
+            _series_conflict(stats, payload, f"candidates disagree on {field_name}")
+            return None, True
+
+    if len(rows) == 1:
+        return rows[0], False
+
+    rows.sort(key=lambda s: fold.series_rank(db, s))
+    survivor = rows[0]
+    try:
+        with db.begin_nested():
+            for loser in rows[1:]:
+                fold.fold_series(db, survivor, loser)
+                stats.folded += 1
+    except Exception:
+        log.exception("could not fold duplicate series for sonarr id %s", sonarr_id)
+        stats.fold_failed += 1
+        return None, True
+    return db.get(Series, survivor.id), False
+
+
 def _upsert_series(
     db: Session, payload: dict[str, Any], stats: SyncStats, *, throttle: bool = False,
-) -> Series:
+    paths: Optional[list[str]] = None,
+) -> Optional[Series]:
+    """Layer one Sonarr series' details onto a row. Never touches `media_files`.
+    Returns None when the record is left alone (an id conflict)."""
     sonarr_id = payload.get("id")
     # Sonarr sends 0 when a metadata id is unknown. Same reasoning as movies.
     tvdb_id = _nullify_sentinel(payload.get("tvdbId"))
     tmdb_id = _nullify_sentinel(payload.get("tmdbId"))
 
-    series = db.scalar(select(Series).where(Series.sonarr_id == sonarr_id))
-    if series is None and tvdb_id is not None:
-        series = db.scalar(select(Series).where(Series.tvdb_id == tvdb_id))
-
+    series, refused = _match_series(db, payload, stats, sonarr_id, tvdb_id, tmdb_id, paths or [])
+    if refused:
+        return None
     if series is None:
         series = Series()
         db.add(series)
 
-    series.sonarr_id = sonarr_id
-    series.tvdb_id = tvdb_id
-    series.tmdb_id = tmdb_id
+    # Never overwrite a different id and never null one the row has.
+    if sonarr_id is not None:
+        series.sonarr_id = sonarr_id
+    if tvdb_id is not None and series.tvdb_id is None:
+        series.tvdb_id = tvdb_id
+    if tmdb_id is not None and series.tmdb_id is None:
+        series.tmdb_id = tmdb_id
     locked = metadata_locks.locked_fields(db, "series", series.id)
     if "title" not in locked:
         series.title = payload.get("title") or series.title or "Untitled"
@@ -690,7 +779,8 @@ def _upsert_episode(
         episode.title = payload.get("title")
     if "overview" not in locked:
         episode.overview = payload.get("overview")
-    episode.tvdb_id = payload.get("tvdbId")
+    if payload.get("tvdbId") and episode.tvdb_id is None:
+        episode.tvdb_id = payload.get("tvdbId")
     air = payload.get("airDateUtc") or payload.get("airDate")
     if air and "air_date" not in locked:
         try:
@@ -701,22 +791,17 @@ def _upsert_episode(
     db.flush()
     stats.episodes_upserted += 1
 
+    # Details only: the folder scan owns the files (spec section 3). A path on a drive letter this
+    # process cannot open, that no scanned file owns, hints at a missing path mapping.
     ep_file_id = payload.get("episodeFileId") or 0
     if payload.get("hasFile") and ep_file_id and ep_file_id in files_by_id:
-        mf = files_by_id[ep_file_id]
-        path = mf.get("path")
+        path = files_by_id[ep_file_id].get("path")
         if path:
-            _upsert_media_file(
-                db,
-                kind=MediaKind.episode,
-                ref_id=episode.id,
-                path=path,
-                arr_file=mf,
-                stats=stats,
-                app="sonarr",
-            )
-    else:
-        _mark_missing_for_ref(db, MediaKind.episode, episode.id, stats)
+            drive = drive_of(path)
+            if drive and not _drive_visible(drive):
+                from app.services import path_key
+                if not path_key.owner_rows(db, MediaKind.episode, [path]):
+                    stats.missing_drives[drive] = stats.missing_drives.get(drive, 0) + 1
 
     return episode
 
@@ -1111,9 +1196,13 @@ def refresh_series(db: Session, sonarr_id: int) -> Optional[Series]:
     with SonarrClient(*arr_settings.creds("sonarr")) as sc:
         payload = sc.get_series(sonarr_id)
         stats = SyncStats()
-        series = _upsert_series(db, payload, stats)
         episodes = sc.list_episodes(sonarr_id)
         episode_files = sc.list_episode_files(sonarr_id)
+        series = _upsert_series(
+            db, payload, stats, paths=[f["path"] for f in episode_files if f.get("path")],
+        )
+        if series is None:
+            return None
         files_by_id = {f["id"]: f for f in episode_files}
         for ep_payload in episodes:
             season_num = ep_payload.get("seasonNumber")
