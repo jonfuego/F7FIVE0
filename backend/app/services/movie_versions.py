@@ -106,10 +106,9 @@ def merge_twins(db: Session) -> int:
 
 def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
     """Move everything of `secondary` onto `primary`, then delete it."""
-    from app.models.art import ArtOverride
     from app.models.collection import CollectionItem
-    from app.models.metadata_lock import MetadataLock
     from app.models.playback import WatchHistory
+    from app.services import fold
 
     log.info(
         "merging twin movies: %s (%s) into %s (%s)",
@@ -146,53 +145,13 @@ def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
         if combined != (primary.overrides or {}):
             primary.overrides = combined
 
-    # Metadata locks: move the ones the primary doesn't already have.
-    primary_locked = set(db.scalars(
-        select(MetadataLock.field_name).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == primary.id,
-        )
-    ).all())
-    for lock in db.scalars(
-        select(MetadataLock).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == secondary.id,
-        )
-    ).all():
-        if lock.field_name not in primary_locked:
-            db.add(MetadataLock(
-                id=uuid.uuid4(),
-                entity_kind="movie",
-                entity_id=primary.id,
-                field_name=lock.field_name,
-                locked_at=lock.locked_at,
-            ))
-    db.execute(
-        delete(MetadataLock).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == secondary.id,
-        )
-    )
+    # Metadata locks: a field locked on the secondary only moves WITH its value; locked on
+    # both keeps the primary's value (fold.fold_locked). The lock rows of the secondary go.
+    locked_notes = fold.fold_locked(db, "movie", primary, secondary)
 
-    # Art: drop the secondary's where the primary has its own, move the rest.
-    primary_art_roles = set(db.scalars(
-        select(ArtOverride.role).where(
-            ArtOverride.entity_kind == "movie", ArtOverride.entity_id == primary.id,
-        )
-    ).all())
-    if primary_art_roles:
-        db.execute(
-            delete(ArtOverride).where(
-                ArtOverride.entity_kind == "movie",
-                ArtOverride.entity_id == secondary.id,
-                ArtOverride.role.in_(primary_art_roles),
-            )
-        )
-    db.execute(
-        update(ArtOverride)
-        .where(ArtOverride.entity_kind == "movie", ArtOverride.entity_id == secondary.id)
-        .values(entity_id=primary.id)
-    )
+    # Art: per role the higher provenance rank wins, the primary's on a tie
+    # (fold.fold_art). A dropped row leaves the table, never its image file.
+    art_notes = fold.fold_art(db, "movie", primary.id, secondary.id)
 
     # Collection memberships: move, unless the primary is already in it.
     primary_cols = set(db.scalars(
@@ -217,5 +176,11 @@ def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
         .values(entity_id=primary.id)
     )
 
+    fold.journal(
+        db, "movie", primary.id, secondary.id,
+        loser_title=secondary.title, loser_year=secondary.year,
+        loser_ids={"radarr": secondary.radarr_id, "tmdb": secondary.tmdb_id, "imdb": secondary.imdb_id},
+        locks=locked_notes, art=art_notes,
+    )
     db.delete(secondary)
     db.flush()
