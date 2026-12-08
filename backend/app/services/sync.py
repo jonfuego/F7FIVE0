@@ -47,7 +47,7 @@ from app.models.tv import Episode, Season, Series
 from app.services import arr_library_map, arr_settings, ffprobe, history_keys, metadata_locks
 from app.services.credits import resolve_artist
 from app.services.arr import LidarrClient, RadarrClient, SonarrClient
-from app.services.arr._base import ArrClientError
+from app.services.arr._base import ArrAuthError, ArrClientError, ArrUnreachableError
 from app.services.art import download_art_on_sync
 from app.services.season_art import apply_sonarr_season_posters
 from app.services import media_paths
@@ -105,6 +105,8 @@ class SyncStats:
     ambiguous: int = 0
     folded: int = 0
     fold_failed: int = 0
+    # App -> the warning sentence of an app whose details were skipped (unreachable or rejected).
+    warnings: dict = field(default_factory=dict)
     # Rows to enrich once the caller has committed (see schedule_pending_enrichment).
     pending_movies: list = field(default_factory=list)
     pending_artists: list = field(default_factory=list)
@@ -248,15 +250,18 @@ class _AppProgress:
         self.total = max(self.total, self.done)
         return self.counts(self.done)
 
-    def rollback(self) -> dict:
-        """The app failed: drop the open batch and return what was saved."""
+    def rollback(self, *, warning: bool = False) -> dict:
+        """The app failed: drop the open batch and return what was saved.
+        A warning (the app went away, spec v2 5.4) is not an error of ours: no error is counted."""
         self.db.rollback()
         s = self.stats
         del s.pending_movies[self._marks[0]:]
         del s.pending_artists[self._marks[1]:]
         del s.pending_albums[self._marks[2]:]
         counts = dict(self._saved)
-        counts["errors"] += 1
+        if not warning:
+            counts["errors"] += 1
+        counts["total"] = max(self.total, counts["done"])
         return counts
 
 
@@ -304,37 +309,77 @@ def full_sync(
         if on_progress is not None:
             on_progress(label, "running", 0, 0, None, progress.counts(0))
         error = None
+        warning = None
+        state = "done"
         try:
             runner(db, stats)
             counts = progress.finish()
         except Exception as exc:
-            log.exception("%s sync failed", label)
-            stats.errors += 1
-            error = f"{label} sync failed: {exc}"
-            counts = progress.rollback()
+            reach = _reachability(exc)
+            if reach is not None:
+                # The app went away or refused the key: a warning, never a red error (spec v2 5.4).
+                counts = progress.rollback(warning=True)
+                state, warning = reach, _warning_sentence(label, reach, counts, listed=progress.total > 0)
+                stats.warnings[label] = warning
+                log.warning("%s details skipped: %s (%s)", label, warning, exc)
+            else:
+                log.exception("%s sync failed", label)
+                stats.errors += 1
+                error = f"{label} sync failed: {exc}"
+                state = "failed"
+                counts = progress.rollback()
         finally:
             stats.progress = None
         if on_progress is not None:
-            on_progress(
-                label, "failed" if error else "done",
-                counts["synced"], counts["errors"], error, counts,
-            )
+            if warning is not None:
+                on_progress(label, state, counts["synced"], counts["errors"], None, counts, warning=warning)
+            else:
+                on_progress(label, state, counts["synced"], counts["errors"], error, counts)
     stats.log_summary()
     return stats
 
 
+_APP_NAMES = {"radarr": "Radarr", "sonarr": "Sonarr", "lidarr": "Lidarr"}
+_APP_ITEMS = {"radarr": "movies", "sonarr": "series", "lidarr": "artists"}
+PROBE_TIMEOUT = 5.0
+
+
+def _reachability(exc: BaseException) -> Optional[str]:
+    """`rejected` for a refused key, `unreachable` for an app that does not answer, answers 5xx, or
+    answers something that is not an *arr API; None for anything of our own (a database error, a bug)."""
+    if isinstance(exc, ArrAuthError):
+        return "rejected"
+    if isinstance(exc, ArrClientError):  # includes ArrUnreachableError and the odd 4xx / not-JSON answer
+        return "unreachable"
+    return None
+
+
+def _warning_sentence(label: str, state: str, counts: dict, *, listed: bool) -> str:
+    """The exact sentence, built here so the app and the web agree (spec v2 5.4)."""
+    name = _APP_NAMES[label]
+    if state == "rejected":
+        return f"Folder scan done; {name} rejected the API key, details skipped."
+    if listed:
+        return (f"Folder scan done; {name} stopped answering after {counts['done']} of {counts['total']} "
+                f"{_APP_ITEMS[label]}, the rest of its details were skipped.")
+    return f"Folder scan done; {name} unreachable, details skipped."
+
+
 def _run_radarr(db: Session, stats: SyncStats) -> None:
     with RadarrClient(*arr_settings.creds("radarr")) as rc:
+        rc.probe(PROBE_TIMEOUT)
         _sync_radarr(db, rc, stats)
 
 
 def _run_sonarr(db: Session, stats: SyncStats) -> None:
     with SonarrClient(*arr_settings.creds("sonarr")) as sc:
+        sc.probe(PROBE_TIMEOUT)
         _sync_sonarr(db, sc, stats)
 
 
 def _run_lidarr(db: Session, stats: SyncStats) -> None:
     with LidarrClient(*arr_settings.creds("lidarr")) as lc:
+        lc.probe(PROBE_TIMEOUT)
         _sync_lidarr(db, lc, stats)
 
 

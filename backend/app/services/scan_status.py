@@ -293,7 +293,11 @@ def arr_begin(db: Session, apps: list, *, force: bool = False) -> bool:
         return False
     kept = {k: v for k, v in current["apps"].items() if k not in apps}
     for name in apps:
-        kept[name] = {"state": "queued", "synced": 0, "errors": 0}
+        entry = {"state": "queued", "synced": 0, "errors": 0}
+        last_ok = (current["apps"].get(name) or {}).get("last_ok_at") if isinstance(current["apps"].get(name), dict) else None
+        if last_ok:
+            entry["last_ok_at"] = last_ok
+        kept[name] = entry
     app_settings.put(db, ARR_KEY, {
         "state": "running", "started_at": _now(),
         "finished_at": current["finished_at"],
@@ -307,12 +311,24 @@ ARR_COUNT_KEYS = ("done", "total", "ready", "missing", "refused")
 
 
 def arr_set_app(db: Session, name: str, state: str, synced: int = 0, errors: int = 0,
-                error: Optional[str] = None, counts: Optional[dict] = None) -> None:
+                error: Optional[str] = None, counts: Optional[dict] = None,
+                warning: Optional[str] = None) -> None:
     """Record one app's state and counts. `error` also becomes `last_error`.
     `counts` (done, total, ready, missing, refused) adds the progress fields;
-    `updated_at` is stamped whenever they are given."""
+    `updated_at` is stamped whenever they are given.
+
+    `unreachable` and `rejected` are warnings, not errors (spec v2 5.4): the entry gets `warning`
+    (the sentence) and no `error`, and `last_error` is not touched, so the red lines under the
+    list do not show it. `last_ok_at` is the last time the app finished clean: stamped on `done`,
+    carried over from the previous entry on every other state."""
     current = arr_read(db)
+    previous = current["apps"].get(name)
     entry = {"state": state, "synced": synced, "errors": errors}
+    last_ok = _now() if state == "done" else (previous.get("last_ok_at") if isinstance(previous, dict) else None)
+    if last_ok:
+        entry["last_ok_at"] = last_ok
+    if warning:
+        entry["warning"] = warning
     if counts is not None:
         for key in ARR_COUNT_KEYS:
             entry[key] = int(counts.get(key, 0))

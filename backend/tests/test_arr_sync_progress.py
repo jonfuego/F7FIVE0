@@ -34,6 +34,9 @@ def _radarr_key(monkeypatch):
 
 class FakeRadarr:
     movies: list = []
+    probe_error = None      # set by a test to make the probe raise
+    probed: list = []       # the timeouts the probe was called with
+    listed = 0              # how many times list_movies ran
 
     def __init__(self, *args, **kwargs):
         pass
@@ -44,7 +47,14 @@ class FakeRadarr:
     def __exit__(self, *exc):
         return False
 
+    def probe(self, timeout=5.0):
+        type(self).probed.append(timeout)
+        if self.probe_error is not None:
+            raise self.probe_error
+        return {}
+
     def list_movies(self):
+        type(self).listed += 1
         return list(self.movies)
 
 

@@ -124,8 +124,8 @@ def _arr_details_body(names: list) -> None:
         return
     _arr_status(scan_status.arr_begin, names, force=True)
 
-    def progress(app, state, synced, errors, err, counts=None):
-        _arr_status(scan_status.arr_set_app, app, state, synced, errors, err, counts)
+    def progress(app, state, synced, errors, err, counts=None, warning=None):
+        _arr_status(scan_status.arr_set_app, app, state, synced, errors, err, counts, warning=warning)
 
     try:
         # full_sync commits as it goes (a batch at a time), so the rows show

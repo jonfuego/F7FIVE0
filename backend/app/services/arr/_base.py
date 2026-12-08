@@ -116,6 +116,32 @@ class _ArrClient:
         data = self._get("system/status")
         return data if isinstance(data, dict) else {}
 
+    def probe(self, timeout: float = 5.0) -> dict:
+        """A cheap reachability check for the details stage: system/status with its own short
+        timeout (the client's normal timeout is unchanged). Raises ArrUnreachableError when the
+        app does not answer or answers 5xx, ArrAuthError on 401, ArrClientError on any other
+        status, so a down app costs seconds, not one timeout per item."""
+        if not self.configured:
+            raise ArrClientError(f"{self.service_name} not configured (missing api key)")
+        try:
+            resp = self._client.get("system/status", timeout=timeout)
+        except httpx.HTTPError as exc:
+            raise ArrUnreachableError(f"{self.service_name} probe failed: {exc}") from exc
+        if resp.status_code == 401:
+            raise ArrAuthError(f"{self.service_name} rejected API key (401)", status_code=401)
+        if resp.status_code >= 500:
+            raise ArrUnreachableError(
+                f"{self.service_name} probe returned {resp.status_code}", status_code=resp.status_code)
+        if resp.status_code >= 400:
+            raise ArrClientError(
+                f"{self.service_name} probe returned {resp.status_code}", status_code=resp.status_code)
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ArrClientError(
+                f"{self.service_name} probe did not return JSON", status_code=resp.status_code) from exc
+        return data if isinstance(data, dict) else {}
+
     def quality_profiles(self) -> list[dict]:
         """The app's quality profiles (id, name), for the Requests picker."""
         data = self._get("qualityprofile")
