@@ -72,7 +72,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
 from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Season, Series
-from app.services import arr_settings, ffprobe, history_keys, library_folders, metadata_locks, tmdb_key
+from app.services import arr_settings, ffprobe, history_keys, library_folders, metadata_locks, root_missing_brake, tmdb_key
 from app.services.credits import parse_credit, resolve_artist
 from app.services.path_map import translate as translate_path
 
@@ -158,6 +158,7 @@ class FolderScanStats:
     # ERROR_ITEMS_CAP (the first ones found). Admin > Scans lists them under the
     # row, so "needs attention" says what needs it.
     error_items: list = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def note_error(self, path: str, reason: str) -> None:
         """Count one file's error and keep its path and reason for Admin."""
@@ -636,8 +637,10 @@ def _probe(mf: MediaFile, stats: FolderScanStats) -> None:
     stats.files_probed += 1
 
 
-def _mark_missing_under(db: Session, kind: MediaKind, root: str, seen: set[str], stats: FolderScanStats) -> None:
+def _mark_missing_under(db: Session, kind: MediaKind, root: str, seen: set[str], stats: FolderScanStats, baselines=None) -> None:
     """Flip rows under `root` that were not seen this pass to `missing`."""
+    if baselines is not None and not root_missing_brake.allow_missing(db, root, seen, stats, baselines):
+        return
     prefix = (translate_path(root, db) or root).rstrip("\\/")
     rows = db.scalars(select(MediaFile).where(MediaFile.kind == kind)).all()
     for mf in rows:
@@ -935,9 +938,10 @@ def scan_movies(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "movies", stats, on_progress)
     roots = library_folders.folders(db, "movies")
+    baselines = root_missing_brake.prepare(db, "movies")
     prefixes = _root_prefixes(roots)
     for ri, root in _reachable(roots, "movies"):
-        _scan_movies_root(db, root, ri, prefixes, stats, batch)
+        _scan_movies_root(db, root, ri, prefixes, stats, batch, baselines)
     db.flush()
     stats.log_summary("movies")
     batch.commit()
@@ -945,7 +949,7 @@ def scan_movies(
 
 
 def _scan_movies_root(
-    db: Session, root: str, ri: int, prefixes: list[str], stats: FolderScanStats, batch: _Batcher,
+    db: Session, root: str, ri: int, prefixes: list[str], stats: FolderScanStats, batch: _Batcher, baselines=None,
 ) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
@@ -1009,7 +1013,7 @@ def _scan_movies_root(
             _fetch_tmdb_art(db, ENTITY_MOVIE, movie.id, ROLE_POSTER, match.get("poster_path"), stats)
             _fetch_tmdb_art(db, ENTITY_MOVIE, movie.id, ROLE_BACKDROP, match.get("backdrop_path"), stats)
         batch.item_done()
-    _mark_missing_under(db, MediaKind.movie, root, seen, stats)
+    _mark_missing_under(db, MediaKind.movie, root, seen, stats, baselines)
 
 
 # ---------------------------------------------------------------------------
@@ -1047,15 +1051,16 @@ def scan_tv(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "tv", stats, on_progress)
     art_done: set = set()
+    baselines = root_missing_brake.prepare(db, "tv")
     for _ri, root in _reachable(library_folders.folders(db, "tv"), "tv"):
-        _scan_tv_root(db, root, art_done, stats, batch)
+        _scan_tv_root(db, root, art_done, stats, batch, baselines)
     db.flush()
     stats.log_summary("tv")
     batch.commit()
     return stats
 
 
-def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher) -> None:
+def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
     for show_name in sorted(os.listdir(root)):
@@ -1163,7 +1168,7 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
             _fetch_tmdb_art(db, ENTITY_SERIES, series.id, ROLE_POSTER, match.get("poster_path"), stats)
             _fetch_tmdb_art(db, ENTITY_SERIES, series.id, ROLE_BACKDROP, match.get("backdrop_path"), stats)
         _scan_season_posters(db, series, show_dir, seasons, season_dirs, art_done, stats)
-    _mark_missing_under(db, MediaKind.episode, root, seen, stats)
+    _mark_missing_under(db, MediaKind.episode, root, seen, stats, baselines)
 
 
 def _scan_season_posters(
@@ -1305,8 +1310,9 @@ def scan_music(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "music", stats, on_progress)
     cache = _MusicCache()
+    baselines = root_missing_brake.prepare(db, "music")
     for _ri, root in _reachable(library_folders.folders(db, "music"), "music"):
-        _scan_music_root(db, root, cache, stats, batch)
+        _scan_music_root(db, root, cache, stats, batch, baselines)
     db.flush()
     stats.log_summary("music")
     batch.commit()
@@ -1325,7 +1331,7 @@ class _MusicCache:
         self.album_art_done, self.artist_art_done = set(), set()
 
 
-def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderScanStats, batch: _Batcher) -> None:
+def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
     seen: set[str] = set()
     artists = cache.artists
     albums = cache.albums
@@ -1354,7 +1360,7 @@ def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderSc
                 del albums[k]
             _record_file_error(ft.path, exc, stats)
         batch.item_done()
-    _mark_missing_under(db, MediaKind.track, root, seen, stats)
+    _mark_missing_under(db, MediaKind.track, root, seen, stats, baselines)
 
 
 def _import_one_track(

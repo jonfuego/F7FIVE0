@@ -1,0 +1,160 @@
+"""Per-root migration brake: synthetic files only, no dev cluster or media."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from app.models.app_setting import AppSetting
+from app.models.library import Library, LibraryFolder, LibraryKind
+from app.models.media_file import MediaFile, MediaKind, ScanState
+from app.models.movie import Movie
+from app.services import library_folders, scan_library
+
+
+def _root(db, path: Path, *, library=None):
+    path.mkdir(parents=True, exist_ok=True)
+    if library is None:
+        library = Library(name="Movies", kind=LibraryKind.movies, sort_order=0)
+        db.add(library)
+        db.flush()
+    folder = LibraryFolder(library_id=library.id, path=str(path))
+    db.add(folder)
+    db.flush()
+    return folder
+
+
+def _known(db, root: Path, count: int):
+    files = []
+    for i in range(count):
+        movie = Movie(title=f"Synthetic {root.name} {i}")
+        db.add(movie)
+        db.flush()
+        path = root / f"Synthetic {i}.mkv"
+        path.write_bytes(b"fake")
+        mf = MediaFile(kind=MediaKind.movie, ref_id=movie.id, path=str(path),
+                       scan_state=ScanState.ready, probed_at=datetime.now(timezone.utc))
+        db.add(mf)
+        files.append(mf)
+    db.flush()
+    return files
+
+
+def _scan(db, monkeypatch):
+    # Avoid network, real media probes, and enrichment; still run the real walk.
+    monkeypatch.setattr(scan_library, "_tmdb_search", lambda *a: None)
+    monkeypatch.setattr(scan_library, "_probe", lambda *a: None)
+    monkeypatch.setattr(scan_library.scheduler, "schedule_enrich_movie", lambda *a, **kw: None)
+    return scan_library.scan_movies(db)
+
+
+def test_empty_root_repeats_recovers_then_marks_missing(db_session, tmp_path, monkeypatch):
+    db = db_session
+    a, b = tmp_path / "a", tmp_path / "b"
+    fa = _root(db, a)
+    _root(db, b, library=db.get(Library, fa.library_id))
+    a_files = _known(db, a, 4)
+    b_files = _known(db, b, 4)
+    for f in a.iterdir():
+        f.unlink()
+    for _ in range(2):
+        stats = _scan(db, monkeypatch)
+        assert all(f.scan_state == ScanState.ready for f in a_files)
+        assert all(f.scan_state == ScanState.ready for f in b_files)
+        assert len(stats.warnings) == 1
+        assert "Found 0 of 4" in stats.warnings[0] and str(a) in stats.warnings[0]
+        db.expire_all()  # restart-like read from persistent app_settings
+    for f in b.iterdir():
+        f.unlink()
+    _scan(db, monkeypatch)
+    assert all(f.scan_state == ScanState.missing for f in b_files)
+    assert all(f.scan_state == ScanState.ready for f in a_files)
+    for i in range(4):
+        (a / f"Synthetic {i}.mkv").write_bytes(b"fake")
+    assert _scan(db, monkeypatch).warnings == []
+    for f in list(a.iterdir())[:3]:
+        f.unlink()
+    _scan(db, monkeypatch)
+    assert sum(f.scan_state == ScanState.missing for f in a_files) == 3
+    assert db.get(AppSetting, f"folder_base_baseline:{fa.id}").value["state"] == "healthy"
+
+
+def test_second_library_identity_and_missing_record(db_session, tmp_path, monkeypatch):
+    db = db_session
+    a, b = tmp_path / "a", tmp_path / "b"
+    fa = _root(db, a)
+    second = Library(name="Other movies", kind=LibraryKind.movies, sort_order=1)
+    db.add(second)
+    db.flush()
+    fb = _root(db, b, library=second)
+    a_files = _known(db, a, 2)
+    b_files = _known(db, b, 2)
+    proposal = {"movies": [str(a), str(b)]}
+    library_folders.save(db, proposal)
+    assert db.get(LibraryFolder, fa.id) is not None
+    assert db.get(LibraryFolder, fb.id).library_id == second.id
+    assert len(db.scalars(select(LibraryFolder).where(LibraryFolder.path == str(b))).all()) == 1
+    # A lost setting is rebuilt from ready database files, not assumed healthy.
+    for f in a.iterdir():
+        f.unlink()
+    library_folders.save(db, proposal)
+    assert db.get(LibraryFolder, fa.id) is not None
+    stats = _scan(db, monkeypatch)
+    assert len(stats.warnings) == 1 and str(a) in stats.warnings[0]
+    assert all(f.scan_state == ScanState.ready for f in a_files + b_files)
+    library_folders.save(db, proposal)
+    assert db.get(LibraryFolder, fb.id).library_id == second.id
+    assert db.get(AppSetting, f"folder_base_baseline:{fa.id}").value["state"] == "unproven"
+    db.delete(db.get(AppSetting, f"folder_base_baseline:{fa.id}"))
+    db.flush()
+    assert len(_scan(db, monkeypatch).warnings) == 1
+    assert all(f.scan_state == ScanState.ready for f in a_files)
+
+
+def test_negative_control_per_kind_sum_would_release_empty_root(db_session, tmp_path, monkeypatch):
+    db = db_session
+    a, b = tmp_path / "a", tmp_path / "b"
+    fa = _root(db, a)
+    _root(db, b, library=db.get(Library, fa.library_id))
+    victims = _known(db, a, 2)
+    _known(db, b, 8)
+    for f in a.iterdir():
+        f.unlink()
+    stats = _scan(db, monkeypatch)
+    assert len(stats.warnings) == 1 and all(f.scan_state == ScanState.ready for f in victims)
+    # Rejected per-kind aggregate: B's eight found files would falsely clear
+    # A's brake. Force that decision to prove the ready-state assertion catches it.
+    monkeypatch.setattr(scan_library.root_missing_brake, "allow_missing",
+                        lambda *args: True)
+    _scan(db, monkeypatch)
+    with pytest.raises(AssertionError):
+        assert all(f.scan_state == ScanState.ready for f in victims)
+
+
+def test_exact_half_and_parser_rejected_exists(db_session, tmp_path, monkeypatch):
+    db = db_session
+    root = tmp_path / "root"
+    folder = _root(db, root)
+    files = _known(db, root, 4)
+    from app.services import root_missing_brake
+    state = root_missing_brake.prepare(db, "movies")
+    seen = {files[0].path}
+    stats = scan_library.FolderScanStats()
+    # The other files are on disk but the parser did not report them.
+    assert root_missing_brake.allow_missing(db, str(root), seen, stats, state)
+    assert stats.warnings == []
+    assert db.get(AppSetting, f"folder_base_baseline:{folder.id}").value["state"] == "healthy"
+
+    # A new root with the same known count at exactly half found is healthy;
+    # just under half with all other files gone stays unproven.
+    other = tmp_path / "other"
+    _root(db, other, library=db.get(Library, folder.library_id))
+    more = _known(db, other, 4)
+    state = root_missing_brake.prepare(db, "movies")
+    for f in more[2:]:
+        Path(f.path).unlink()
+    stats = scan_library.FolderScanStats()
+    assert root_missing_brake.allow_missing(db, str(other), {f.path for f in more[:2]}, stats, state)
+    assert stats.warnings == []

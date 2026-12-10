@@ -41,6 +41,7 @@ export type LibraryScanCounts = {
   probed?: number;
   missing?: number;
   errors?: number;
+  warnings?: string[];
   /** The per-file errors behind `errors` ({path, reason}, the first 50). */
   error_items?: ScanErrorItem[];
 };

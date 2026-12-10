@@ -63,6 +63,7 @@ export type FolderLibraryLike = {
   added?: number;
   missing?: number;
   errors?: number;
+  warnings?: string[];
   /** The first 50 per-file errors. Missing from a status written before 1.0.19. */
   error_items?: ScanErrorItemLike[];
 };
@@ -287,7 +288,9 @@ function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs): Scan
     when: state === "running" || !lib ? "" : whenText(folder?.finished_at ?? null, now),
     canStart: disabledReason === null, disabledReason,
     action: { kind: "folder", library: id },
-    hint: state === "running" || !lib ? null : missingHint(lib.missing ?? 0),
+    hint: !lib ? null : lib.warnings?.length
+      ? { text: lib.warnings.join(" "), linkLabel: "Check library folders", href: "/admin/library-folders" }
+      : state === "running" ? null : missingHint(lib.missing ?? 0),
     errorItems: lib?.error_items ?? [],
     errorsUnlisted: Math.max(0, (lib?.errors ?? 0) - (lib?.error_items?.length ?? 0)),
   };

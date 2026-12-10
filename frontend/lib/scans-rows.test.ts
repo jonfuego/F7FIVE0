@@ -557,6 +557,17 @@ test("a row with missing files links to Library health's missing view", () => {
   assert.equal(row(buildScanRows(inputs({ folder })), "movies").hint, null);
 });
 
+test("a per-root empty-scan brake warns in the Scans row", () => {
+  const warning = "Found 0 of 20 known files under D:\\Movies; not marking the rest missing. Check the folder is mounted.";
+  const folder: FolderScanLike = {
+    ...idleFolder, finished_at: "2026-10-11T11:51:00Z",
+    libraries: { movies: { state: "done", seen: 0, added: 0, missing: 0, errors: 0, warnings: [warning] } },
+  };
+  const movies = row(buildScanRows(inputs({ folder })), "movies");
+  assert.equal(movies.hint?.text, warning);
+  assert.equal(movies.hint?.href, "/admin/library-folders");
+});
+
 test("?show= picks a row to open, anything else picks none", () => {
   assert.equal(scanRowHref("music"), "/admin/scans?show=music");
   assert.equal(shownRowFromSearch("?show=music"), "music");
