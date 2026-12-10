@@ -1498,7 +1498,10 @@ _FOLDER_SCAN_LIBRARIES = ("movies", "tv", "music", "podcasts")
 def _folder_scan_out(db: Session) -> dict:
     """The folder scan's status, plus how many folders each library has, so the
     Scans card knows which libraries it can start."""
+    from app.services import folder_base_report
+
     out = scan_status.read(db)
+    out["first_pass_reports"] = folder_base_report.summaries(db)
     out["folders"] = {kind: len(library_folders.folders(db, kind)) for kind in library_folders.KINDS}
     return out
 

@@ -19,7 +19,8 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.config import settings
 from app.db import SessionLocal, db_session
 from app.services import (
-    arr_settings, library_folders, live_hub, nas_auth, scan_library, scan_music_videos, scan_status, sync, updates,
+    arr_settings, folder_base_report, library_folders, live_hub, nas_auth, scan_library, scan_music_videos, scan_status,
+    sync, updates,
 )
 
 
@@ -360,6 +361,10 @@ def _execute_batch(batch: "_Batch") -> None:
             _arr_details_body(apps, targeted)
         else:
             _arr_details_body(apps)
+    adoption_kinds = [kind for kind in scan_libs if kind in folder_base_report.MEDIA_KINDS]
+    if adoption_kinds:
+        with SessionLocal() as db:
+            folder_base_report.finish(db, adoption_kinds)
     if has_music_videos or modes.get("music_videos") == "full":
         _run_music_videos_scan()
     # One harmless real live-channel event, proving the hub end to end: the

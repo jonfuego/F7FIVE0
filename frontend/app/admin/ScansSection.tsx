@@ -332,6 +332,11 @@ function ScanListRow({
             )
           ) : null}
           {showReason ? <p className="mt-1 text-xs text-ink-3">{row.disabledReason}</p> : null}
+          {row.firstPassHint ? (
+            <p className="mt-1 text-xs text-ink-2" data-testid={`scan-first-pass-${row.id}`}>
+              {row.firstPassHint}
+            </p>
+          ) : null}
           {row.hint ? (
             <p className="mt-1 text-xs text-ink-2" data-testid={`scan-hint-${row.id}`}>
               {row.hint.text}{" "}

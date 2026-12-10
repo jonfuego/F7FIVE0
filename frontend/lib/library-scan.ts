@@ -56,6 +56,7 @@ export type PodcastRefreshStatus = {
 
 /** GET /api/admin/library/scan */
 export type FolderScanStatus = {
+  first_pass_reports?: import("./scans-rows").FirstPassReports;
   state: "idle" | "running" | string;
   started_at: string | null;
   finished_at: string | null;

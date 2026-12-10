@@ -66,6 +66,18 @@ test("the Music videos row always appears, even with no folder or no status yet"
 });
 
 // -- the source behind each library -------------------------------------------
+test("first pass counts appear only on their row without replacing the brake hint", () => {
+  const rows = buildScanRows(inputs({ folder: {
+    ...idleFolder,
+    libraries: { movies: { state: "done", warnings: ["Check the folder is mounted."] } },
+    first_pass_reports: { movies: { matched: 2, kept: 1, missing: 3, new: 4, duplicates: 1, unavailable: 5 } },
+  } }));
+  const movies = row(rows, "movies");
+  assert.equal(movies.firstPassHint, "First scan: 2 matched by path, 1 kept on disk, 3 not found, 4 new, 1 fold candidate, 5 on unavailable folders.");
+  assert.equal(movies.hint?.text, "Check the folder is mounted.");
+  assert.equal(row(rows, "tv").firstPassHint, undefined);
+});
+
 test("Music is driven by the folder scan when Lidarr is not set", () => {
   const music = row(buildScanRows(inputs()), "music");
   assert.equal(music.source, "folder scan");

@@ -72,7 +72,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
 from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Season, Series
-from app.services import arr_settings, ffprobe, history_keys, library_folders, metadata_locks, root_missing_brake, tmdb_key
+from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, metadata_locks, root_missing_brake, tmdb_key
 from app.services.credits import parse_credit, resolve_artist
 from app.services.path_map import translate as translate_path
 
@@ -294,6 +294,7 @@ def scan_all(
             db.commit()  # Admin shows "scanning" before the first batch is done
         error = None
         try:
+            folder_base_report.capture(db, label)
             fn(db, stats, on_progress)
         except Exception as exc:
             log.exception("%s folder scan failed", label)
@@ -642,12 +643,17 @@ def _mark_missing_under(db: Session, kind: MediaKind, root: str, seen: set[str],
     if baselines is not None and not root_missing_brake.allow_missing(db, root, seen, stats, baselines):
         return
     prefix = (translate_path(root, db) or root).rstrip("\\/")
-    rows = db.scalars(select(MediaFile).where(MediaFile.kind == kind)).all()
-    for mf in rows:
+    linked = folder_base_report.arr_linked(kind)
+    rows = db.execute(select(MediaFile, linked).where(MediaFile.kind == kind))
+    for mf, arr_linked in rows:
         p = mf.path or ""
         if not (p == prefix or p.startswith(prefix + os.sep) or p.startswith(prefix + "/") or p.startswith(prefix + "\\")):
             continue
         if p not in seen and mf.scan_state != ScanState.missing:
+            # An *arr-imported file can exist even when the folder parser
+            # didn't see it (absolute episode numbering, extra versions).
+            if arr_linked and folder_base_report.exists_under_root(db, p, root):
+                continue
             mf.scan_state = ScanState.missing
             if mf.missing_since is None:
                 mf.missing_since = datetime.now(timezone.utc)
@@ -1060,13 +1066,17 @@ def scan_tv(
     return stats
 
 
+def show_folders(root: str) -> Iterator[str]:
+    for show_name in sorted(os.listdir(root)):
+        if not _is_skip_dir(show_name) and os.path.isdir(os.path.join(root, show_name)):
+            yield show_name
+
+
 def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
-    for show_name in sorted(os.listdir(root)):
+    for show_name in show_folders(root):
         show_dir = os.path.join(root, show_name)
-        if not os.path.isdir(show_dir) or _is_skip_dir(show_name):
-            continue
         episodes = list(discover_show(show_dir))
         if not episodes:
             continue

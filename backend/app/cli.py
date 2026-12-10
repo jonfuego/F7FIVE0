@@ -490,9 +490,34 @@ def cmd_analyze_audio(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_folder_base_report(args: argparse.Namespace) -> int:
+    import json
+
+    from sqlalchemy import text
+
+    from app.db import SessionLocal
+    from app.services import folder_base_report
+
+    kinds = [args.kind] if args.kind else folder_base_report.MEDIA_KINDS
+    # No scan, details, NAS sign-in or commit. PostgreSQL also enforces that
+    # the dry-run transaction cannot write.
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET TRANSACTION READ ONLY"))
+        reports = {kind: folder_base_report.build(db, kind) for kind in kinds}
+    print(json.dumps(reports, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="f7five0")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    report = sub.add_parser("folder-base-report", help="Preview the folder adoption counts without writing changes")
+    scope = report.add_mutually_exclusive_group()
+    scope.add_argument("--kind", choices=("movies", "tv", "music"))
+    scope.add_argument("--all", action="store_true", help="Report all three kinds (the default)")
+    report.set_defaults(func=cmd_folder_base_report)
 
     p = sub.add_parser("create-admin", help="Create a user (admin by default)")
     p.add_argument("--username", required=True)

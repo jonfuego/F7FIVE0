@@ -62,7 +62,12 @@ export type FolderLibraryLike = {
 };
 
 /** GET /api/admin/library/scan (the folder scan). */
+export type FirstPassReports = Partial<Record<"movies" | "tv" | "music", {
+  matched: number; kept: number; missing: number; new: number; duplicates: number; unavailable: number;
+}>>;
+
 export type FolderScanLike = {
+  first_pass_reports?: FirstPassReports;
   state: string;
   started_at?: string | null;
   finished_at: string | null;
@@ -155,6 +160,7 @@ export type ScanRow = {
   action: ScanAction;
   /** A line under the row that says why files are missing and where to fix it. */
   hint: ScanHint | null;
+  firstPassHint?: string;
   /** The per-file errors behind the error count (the first 50); [] for none. */
   errorItems: ScanErrorItemLike[];
   /** The row counts errors the status did not list (a scan from before the
@@ -306,11 +312,19 @@ function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs, app?:
   else if (folderRunning) disabledReason = "A folder scan is already running.";
   else if (folderCount === 0) disabledReason = `Add a ${label} folder under Library folders first.`;
 
+  const first = id !== "podcasts" ? folder?.first_pass_reports?.[id] : undefined;
+  const firstPassHint = first && [
+    `${count(first.matched)} matched by path`, `${count(first.kept)} kept on disk`,
+    `${count(first.missing)} not found`, `${count(first.new)} new`,
+    plural(first.duplicates, "fold candidate", "fold candidates"),
+    ...(first.unavailable ? [`${count(first.unavailable)} on unavailable folders`] : []),
+  ].join(", ");
   return {
     id, label, source: app ? `folder scan + ${APP_LABEL[app]} details` : "folder scan", state, progress, result,
     when: state === "running" ? "" : whenText(lib ? folder?.finished_at ?? null : entry ? arr?.finished_at ?? null : null, now),
     canStart: disabledReason === null, disabledReason,
     action: { kind: "folder", library: id },
+    firstPassHint: firstPassHint ? `First scan: ${firstPassHint}.` : undefined,
     hint: folderWarnings.length
       ? { text: folderWarnings.join(" "), linkLabel: "See protected library folders", href: "/admin/library-health#protected-roots" }
       : state === "running" ? null : missingHint(lib?.missing ?? 0),
