@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
-from uuid import UUID
+from typing import Literal
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.app_setting import AppSetting
 from app.models.library import Library, LibraryFolder, LibraryKind
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.services import app_settings, library_folders
 from app.services.path_map import translate
 
 PREFIX = "folder_base_baseline:"
+ACCEPT_JOURNAL_PREFIX = "folder_base_accept_journal:"
 _MEDIA_KIND = {"movies": MediaKind.movie, "tv": MediaKind.episode, "music": MediaKind.track}
 Baseline = tuple[LibraryFolder, dict, dict[str, str]]
 
@@ -24,6 +27,52 @@ def _valid(state: dict | None, path_key: str) -> bool:
     ids = state.get("known_ready_ids")
     return (isinstance(ids, list) and all(isinstance(i, str) for i in ids)
             and len(set(ids)) == len(ids) == state.get("known_ready"))
+
+
+def _protected(row: LibraryFolder, state: dict | None) -> bool:
+    return (isinstance(state, dict) and state.get("state") == "unproven"
+            and _valid(state, library_folders._key(row.path)))
+
+
+def protected_roots(db: Session) -> list[dict]:
+    """List active roots with a pending brake; never initialize state on read."""
+    rows = db.execute(select(LibraryFolder, Library.kind).join(Library).where(
+        Library.kind.in_(tuple(LibraryKind(kind) for kind in _MEDIA_KIND))
+    ).order_by(Library.sort_order, Library.created_at, LibraryFolder.created_at, LibraryFolder.path))
+    roots = []
+    for folder, kind in rows:
+        state = app_settings.get(db, PREFIX + str(folder.id))
+        if state is not None and _protected(folder, state):
+            roots.append({"root_id": folder.id, "path": folder.path, "library_kind": kind.value,
+                          "known_ready": state["known_ready"]})
+    return roots
+
+
+def accept_current_state(
+    db: Session, root_id: UUID, actor_id: UUID,
+) -> Literal["accepted", "not_found", "not_protected"]:
+    """Lift only this root's brake; the caller commits it with its audit entry."""
+    # Lock the active folder before its setting, in the same order as folder
+    # saves. Locking the setting serializes the transition with another accept.
+    folder = db.get(LibraryFolder, root_id, with_for_update=True, populate_existing=True)
+    if folder is None:
+        return "not_found"
+    kind = db.scalar(select(Library.kind).where(Library.id == folder.library_id))
+    if kind is None or kind.value not in _MEDIA_KIND:
+        return "not_protected"
+    setting = db.get(AppSetting, PREFIX + str(root_id), with_for_update=True, populate_existing=True)
+    if setting is None or not _protected(folder, setting.value):
+        return "not_protected"
+    setting.value = {**setting.value, "state": "healthy"}
+    # One setting per event avoids overwriting history when different roots
+    # are accepted concurrently. Folder removal leaves the journal intact.
+    db.add(AppSetting(key=ACCEPT_JOURNAL_PREFIX + str(uuid4()), value={
+        "at": datetime.now(timezone.utc).isoformat(),
+        "root_id": str(root_id), "path": folder.path, "library_kind": kind.value,
+        "accepted_by": str(actor_id), "from_state": "unproven", "to_state": "healthy",
+        "known_ready": setting.value["known_ready"],
+    }))
+    return "accepted"
 
 
 def prepare(db: Session, kind: str) -> dict[str, Baseline]:

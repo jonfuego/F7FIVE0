@@ -11,6 +11,10 @@ Endpoints:
       first, a page at a time. The drill-down behind the count tiles.
   GET  /api/admin/library/health/unreachable-folders
       Library folders the service cannot open right now.
+  GET  /api/admin/library/health/protected-roots
+      Active roots whose scans still protect known files from being marked missing.
+  POST /api/admin/library/health/protected-roots/{root_id}/accept
+      Lift the brake for one root and journal the admin decision, without scanning.
   DELETE /api/admin/library/health/missing-files/{media_file_id}
       Remove a single eligible candidate; deletes the item when its last
       file goes. Returns 409 if the file is back on disk.
@@ -37,7 +41,7 @@ from app.models.movie import Movie
 from app.models.music import Album, Artist, MusicVideo, MusicVideoRelease, Track
 from app.models.tv import Episode, Season, Series
 from app.models.user import User
-from app.services import library_folders, metadata_locks, nas_auth
+from app.services import library_folders, metadata_locks, nas_auth, root_missing_brake
 from app.services.path_map import translate as translate_path
 
 
@@ -91,6 +95,13 @@ class HealthFilesPage(BaseModel):
 class UnreachableFolder(BaseModel):
     path: str
     library_kind: str
+
+
+class ProtectedRoot(BaseModel):
+    root_id: uuid.UUID
+    path: str
+    library_kind: str
+    known_ready: int
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +390,28 @@ def get_health(
         music_duplicates=music_duplicates,
         flipflop_warnings=flipflop_warnings,
     )
+
+
+@router.get("/health/protected-roots", response_model=list[ProtectedRoot])
+def list_protected_roots(
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[dict]:
+    return root_missing_brake.protected_roots(db)
+
+
+@router.post("/health/protected-roots/{root_id}/accept", status_code=204)
+def accept_root_state(
+    root_id: uuid.UUID,
+    admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    result = root_missing_brake.accept_current_state(db, root_id, admin.id)
+    if result == "not_found":
+        raise HTTPException(status_code=404, detail="root_not_found")
+    if result == "not_protected":
+        raise HTTPException(status_code=409, detail="root_not_protected")
+    db.commit()
 
 
 @router.get("/health/missing-files", response_model=list[MissingFileItem])

@@ -3,15 +3,28 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.models.app_setting import AppSetting
 from app.models.library import Library, LibraryFolder, LibraryKind
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
-from app.services import library_folders, scan_library
+from app.models.user import User
+from app.services import library_folders, root_missing_brake, scan_library
+from tests.test_library_scan import authed  # noqa: F401
+
+
+_HEALTH_ROOTS = "/api/admin/library/health/protected-roots"
+
+
+def _acceptance_entries(db):
+    return [row.value for row in db.scalars(select(AppSetting).where(
+        AppSetting.key.startswith("folder_base_accept_journal:", autoescape=True)
+    ))]
 
 
 def _root(db, path: Path, *, library=None):
@@ -48,6 +61,111 @@ def _scan(db, monkeypatch):
     monkeypatch.setattr(scan_library, "_probe", lambda *a: None)
     monkeypatch.setattr(scan_library.scheduler, "schedule_enrich_movie", lambda *a, **kw: None)
     return scan_library.scan_movies(db)
+
+
+def test_admin_accepts_only_one_root_and_next_scan_marks_its_files_missing(
+    authed, db_session, tmp_path, monkeypatch,
+):
+    client, admin, _ = authed
+    db = db_session
+    a, b = tmp_path / "a", tmp_path / "b"
+    fa = _root(db, a)
+    fb = _root(db, b, library=db.get(Library, fa.library_id))
+    a_files = _known(db, a, 2)
+    b_files = _known(db, b, 2)
+    for path in [*a.iterdir(), *b.iterdir()]:
+        path.unlink()
+    assert len(_scan(db, monkeypatch).warnings) == 2
+    db.commit()
+    before = dict(db.get(AppSetting, f"folder_base_baseline:{fa.id}").value)
+    sibling = dict(db.get(AppSetting, f"folder_base_baseline:{fb.id}").value)
+
+    listing = client.get(_HEALTH_ROOTS, headers=admin)
+    assert listing.status_code == 200
+    assert listing.json() == [
+        {"root_id": str(folder.id), "path": folder.path, "library_kind": "movies", "known_ready": 2}
+        for folder in (fa, fb)
+    ]
+    response = client.post(f"{_HEALTH_ROOTS}/{fa.id}/accept", headers=admin)
+    assert response.status_code == 204
+    db.expire_all()
+    assert db.get(AppSetting, f"folder_base_baseline:{fa.id}").value == {**before, "state": "healthy"}
+    assert db.get(AppSetting, f"folder_base_baseline:{fb.id}").value == sibling
+    assert all(f.scan_state == ScanState.ready for f in a_files + b_files)
+
+    entry, = _acceptance_entries(db)
+    assert entry == {
+        "at": entry["at"], "root_id": str(fa.id), "path": str(a), "library_kind": "movies",
+        "accepted_by": str(db.scalar(select(User.id).where(User.username == "adm"))),
+        "from_state": "unproven", "to_state": "healthy", "known_ready": 2,
+    }
+    assert datetime.fromisoformat(entry["at"]).tzinfo is not None
+    assert client.post(f"{_HEALTH_ROOTS}/{fa.id}/accept", headers=admin).status_code == 409
+    assert _acceptance_entries(db) == [entry]
+    assert [r["root_id"] for r in client.get(_HEALTH_ROOTS, headers=admin).json()] == [str(fb.id)]
+    stats = _scan(db, monkeypatch)
+    assert len(stats.warnings) == 1 and str(b) in stats.warnings[0]
+    assert all(f.scan_state == ScanState.missing for f in a_files)
+    assert all(f.scan_state == ScanState.ready for f in b_files)
+
+
+def test_protected_root_actions_require_admin(authed, db_session, tmp_path):
+    client, _, member = authed
+    folder = _root(db_session, tmp_path / "pending")
+    _known(db_session, tmp_path / "pending", 1)
+    library_folders.save(db_session, {"movies": [folder.path]})
+    db_session.commit()
+    key = f"folder_base_baseline:{folder.id}"
+    before = dict(db_session.get(AppSetting, key).value)
+
+    for headers, status in [({}, 401), (member, 403)]:
+        assert client.get(_HEALTH_ROOTS, headers=headers).status_code == status
+        assert client.post(f"{_HEALTH_ROOTS}/{folder.id}/accept", headers=headers).status_code == status
+    db_session.expire_all()
+    assert db_session.get(AppSetting, key).value == before
+    assert _acceptance_entries(db_session) == []
+
+
+def test_accept_refuses_healthy_and_removed_roots(authed, db_session, tmp_path):
+    client, admin, _ = authed
+    db = db_session
+    removed_path, healthy_path = tmp_path / "removed", tmp_path / "healthy"
+    removed = _root(db, removed_path)
+    healthy = _root(db, healthy_path, library=db.get(Library, removed.library_id))
+    _known(db, removed_path, 1)
+    library_folders.save(db, {"movies": [str(removed_path), str(healthy_path)]})
+    removed_id = removed.id
+    library_folders.save(db, {"movies": [str(healthy_path)]})
+    db.commit()
+
+    listing = client.get(_HEALTH_ROOTS, headers=admin)
+    assert listing.status_code == 200 and listing.json() == []
+    assert client.post(f"{_HEALTH_ROOTS}/{healthy.id}/accept", headers=admin).status_code == 409
+    assert client.post(f"{_HEALTH_ROOTS}/{removed_id}/accept", headers=admin).status_code == 404
+    assert db.get(AppSetting, f"folder_base_baseline:{removed_id}").value["state"] == "unproven"
+    assert _acceptance_entries(db) == []
+
+
+def test_accept_rolls_back_when_the_journal_insert_fails(authed, db_session, tmp_path, monkeypatch):
+    client, admin, _ = authed
+    db = db_session
+    root = tmp_path / "pending"
+    folder = _root(db, root)
+    _known(db, root, 1)
+    library_folders.save(db, {"movies": [str(root)]})
+    event_id = uuid4()
+    prior_entry = {"root_id": str(uuid4())}
+    db.add(AppSetting(key=f"folder_base_accept_journal:{event_id}", value=prior_entry))
+    db.commit()
+    before = dict(db.get(AppSetting, f"folder_base_baseline:{folder.id}").value)
+    monkeypatch.setattr(root_missing_brake, "uuid4", lambda: event_id)
+
+    # The pre-existing key causes a real DB constraint failure at commit.
+    with pytest.raises(IntegrityError):
+        client.post(f"{_HEALTH_ROOTS}/{folder.id}/accept", headers=admin)
+    db.rollback()  # restore the test client's shared test session after flush failed
+    assert db.get(AppSetting, f"folder_base_baseline:{folder.id}").value == before
+    assert _acceptance_entries(db) == [prior_entry]
 
 
 def test_empty_root_repeats_recovers_then_marks_missing(db_session, tmp_path, monkeypatch):
