@@ -17,7 +17,7 @@ import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/client-api";
 import {
-  SCAN_POLL_MS, type ArrSyncStatus, type FolderScanStatus, type MusicVideosScanStatus,
+  SCAN_POLL_MS, scanCountdown, type ArrSyncStatus, type FolderScanStatus, type MusicVideosScanStatus,
   type PodcastRefreshStatus,
 } from "@/lib/library-scan";
 import {
@@ -50,7 +50,9 @@ export function useScanStatuses(enabled: boolean): { statuses: ScanStatuses; ref
       apiGet<PodcastRefreshStatus>("/api/admin/podcasts/refresh"),
     ]);
     setStatuses((prev) => ({
-      folder: f.status === "fulfilled" ? f.value : prev.folder,
+      folder: f.status === "fulfilled" ? f.value : prev.folder && {
+        ...prev.folder, next_scan_at: null, scan_interval_minutes: null,
+      },
       musicVideos: m.status === "fulfilled" ? m.value : prev.musicVideos,
       arr: a.status === "fulfilled" ? a.value : prev.arr,
       podcasts: p.status === "fulfilled" ? p.value : prev.podcasts,
@@ -121,6 +123,21 @@ const STATE_CLASS: Record<ScanRowState, string> = {
 const buttonCls =
   "shrink-0 rounded-md border border-line-strong px-3 py-1.5 text-xs font-medium text-ink transition hover:border-ink-2 disabled:cursor-not-allowed disabled:opacity-50";
 
+function ScheduledScanCountdown({ nextScanAt }: { nextScanAt: string }) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    const first = window.setTimeout(update, 0);
+    const tick = window.setInterval(update, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(tick);
+    };
+  }, []);
+  const label = now === null ? null : scanCountdown(nextScanAt, now);
+  return label ? <span className="mt-1 block tabular-nums">{label}</span> : null;
+}
+
 export function ScansSection({
   statuses,
   refresh,
@@ -132,6 +149,8 @@ export function ScansSection({
   const rows = buildScanRows(inputs);
   const errors = scanErrors(inputs);
   const plan = scanAllPlan(rows);
+  const nextScanAt = statuses.folder?.next_scan_at;
+  const scanInterval = statuses.folder?.scan_interval_minutes;
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // Rows whose error list is open. A link from Needs attention opens one with
@@ -216,7 +235,11 @@ export function ScansSection({
         <p className="max-w-xl text-xs text-ink-3">
           Every scan in one list. Movies, TV and Music always scan their folders. When Radarr, Sonarr or Lidarr
           is set up and reachable, it adds details such as ids, monitored state and art; if it is not reachable
-          the scan still finishes and the row says so. Webhooks are optional: new media is found by the next scheduled scan.
+          the scan still finishes and the row says so.{" "}
+          {nextScanAt && scanInterval
+            ? `Webhooks are optional: new media is found by the next scheduled scan (about every ${scanInterval} minutes).`
+            : "Webhooks are optional."}
+          {nextScanAt ? <ScheduledScanCountdown nextScanAt={nextScanAt} /> : null}
         </p>
         <button
           type="button"

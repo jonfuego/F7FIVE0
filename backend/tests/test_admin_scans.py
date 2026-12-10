@@ -6,7 +6,11 @@ test_library_scan.py, which owns the folder-scan test setup.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app import scheduler
 from app.config import settings
@@ -39,6 +43,30 @@ def _set_key(monkeypatch, app: str) -> None:
 # ---------------------------------------------------------------------------
 # Folder scan: one library at a time
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("state", ["scheduled", "absent", "other-job", "wrong-trigger", "paused-job", "paused-scheduler"])
+def test_folder_scan_status_reports_only_the_scheduled_heartbeat(authed, monkeypatch, state):
+    client, admin_h, _member_h = authed
+    next_run = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    service = BackgroundScheduler(timezone="UTC")
+    service.start(paused=state == "paused-scheduler")
+    monkeypatch.setattr(scheduler, "_scheduler", service)
+    try:
+        service.add_job(lambda: None, id="unrelated", next_run_time=next_run)
+        if state != "absent":
+            func = (lambda: None) if state == "other-job" else scheduler._heartbeat
+            trigger = "date" if state == "wrong-trigger" else IntervalTrigger(minutes=19)
+            service.add_job(
+                func, trigger, id=scheduler.JOB_FOLDER_SCAN,
+                next_run_time=None if state == "paused-job" else next_run,
+            )
+        r = client.get("/api/admin/library/scan", headers=admin_h)
+        assert r.status_code == 200
+        assert r.json()["next_scan_at"] == (next_run.isoformat() if state == "scheduled" else None)
+        assert r.json()["scan_interval_minutes"] == (19 if state == "scheduled" else None)
+    finally:
+        service.shutdown()
+
+
 def test_post_scan_for_music_starts_just_music_when_there_is_no_lidarr(authed, libs, monkeypatch):
     """Music is startable from Admin > Scans without Lidarr: the folder scan
     takes ?library=music and passes only that library on."""

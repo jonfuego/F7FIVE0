@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import uuid
 
+import pytest
+from sqlalchemy import select
+
 from app.models.library import Library, LibraryKind
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
@@ -17,8 +20,8 @@ def _lib(db, name="Lib") -> Library:
     return lib
 
 
-def _movie(db, title="Film", *, tmdb_id=None, year=None) -> Movie:
-    m = Movie(title=title, tmdb_id=tmdb_id, year=year)
+def _movie(db, title="Film", *, tmdb_id=None, imdb_id=None, radarr_id=None, year=None) -> Movie:
+    m = Movie(title=title, tmdb_id=tmdb_id, imdb_id=imdb_id, radarr_id=radarr_id, year=year)
     db.add(m)
     db.flush()
     return m
@@ -104,6 +107,38 @@ def test_merge_twins_different_libraries_not_merged(db_session):
 
     deleted = mv.merge_twins(db_session)
     assert deleted == 0
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ({"tmdb_id": 1001}, {"tmdb_id": 1002}),
+    ({"imdb_id": "tt9001001"}, {"imdb_id": "tt9001002"}),
+    ({"radarr_id": 1001}, {"radarr_id": 1002}),
+    ({}, {"radarr_id": 1002}),
+], ids=["tmdb-conflict", "imdb-conflict", "radarr-conflict", "one-linked-row"])
+def test_legacy_merge_keeps_distinct_same_title_and_year_movies(db_session, left, right):
+    lib = _lib(db_session)
+    a = _movie(db_session, "Shared Name", year=1995, **left)
+    b = _movie(db_session, "Shared Name", year=1995, **right)
+    owners = {f.id: f.ref_id for f in (_mf(db_session, a, library=lib), _mf(db_session, b, library=lib))}
+    db_session.commit()
+
+    assert mv.merge_twins(db_session) == 0
+    db_session.expire_all()
+    assert set(db_session.scalars(select(Movie.id))) == {a.id, b.id}
+    assert dict(db_session.execute(select(MediaFile.id, MediaFile.ref_id)).all()) == owners
+
+
+def test_legacy_merge_cannot_bridge_conflicting_imdb_ids_through_a_tmdb_only_row(db_session):
+    lib = _lib(db_session)
+    for ids in ({"tmdb_id": 1001}, {"imdb_id": "tt9001001"}, {"imdb_id": "tt9001002"}):
+        _mf(db_session, _movie(db_session, "Shared Name", year=1995, **ids), library=lib)
+    db_session.commit()
+
+    assert mv.merge_twins(db_session) == 1
+    assert mv.merge_twins(db_session) == 0
+    db_session.expire_all()
+    assert set(db_session.scalars(select(Movie.imdb_id))) == {"tt9001001", "tt9001002"}
+    assert len(set(db_session.scalars(select(MediaFile.ref_id)))) == 2
 
 
 def test_merge_twins_no_twins(db_session):

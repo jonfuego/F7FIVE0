@@ -7,8 +7,8 @@ media_files rows ("versions") on the primary movie; twins in DIFFERENT
 libraries stay separate entries per Jon's decision (2026-10-18).
 
 The folder scan attaches a same-library copy directly
-(`scan_library._match_movie`); `merge_twins` runs after every folder scan
-(`scheduler._scan_folders`) and folds the twins older scans left behind.
+(`scan_library._match_movie`); `merge_twins` repairs old scan-made twins
+only when neither row is linked to Radarr and their IDs do not conflict.
 """
 from __future__ import annotations
 
@@ -36,12 +36,12 @@ def _normalize_title(title: str) -> str:
 
 
 def _is_twin(a: Movie, b: Movie) -> bool:
-    """True when two movies should be treated as versions of the same film.
-
-    Same tmdb_id (when both have one), or same normalized title and year
-    (the rule scan_library._tmdb_twin uses).
-    """
-    if a.tmdb_id and b.tmdb_id:
+    """Legacy scan-only match; Radarr-linked rows use details reconciliation."""
+    if a.radarr_id is not None or b.radarr_id is not None:
+        return False
+    if a.imdb_id is not None and b.imdb_id is not None and a.imdb_id != b.imdb_id:
+        return False
+    if a.tmdb_id is not None and b.tmdb_id is not None:
         return a.tmdb_id == b.tmdb_id
     if a.year and b.year and a.year == b.year:
         return _normalize_title(a.title) == _normalize_title(b.title)
@@ -49,8 +49,7 @@ def _is_twin(a: Movie, b: Movie) -> bool:
 
 
 def _rank(m: Movie) -> tuple:
-    """Sort key for the entry that survives a merge: an *arr-owned row first
-    (a sync would recreate it), then one with a TMDB id, then the oldest."""
+    """Survivor order: Radarr first (details folds only), then TMDB, then oldest."""
     created = m.created_at.replace(tzinfo=None) if m.created_at else datetime.max
     return (m.radarr_id is None, m.tmdb_id is None, created, str(m.id))
 
@@ -78,7 +77,7 @@ def merge_twins(db: Session) -> int:
     # rows never share a tmdb_id, it is unique), so bucket on that instead of
     # comparing every pair.
     buckets: dict[tuple, list[Movie]] = {}
-    for m in db.scalars(select(Movie).where(Movie.year.is_not(None))).all():
+    for m in db.scalars(select(Movie).where(Movie.year.is_not(None), Movie.radarr_id.is_(None))).all():
         if m.id not in libs:
             continue
         buckets.setdefault((libs[m.id], _normalize_title(m.title or ""), m.year), []).append(m)
@@ -95,7 +94,13 @@ def merge_twins(db: Session) -> int:
             for secondary in group[i + 1:]:
                 if secondary.id in merged or not _is_twin(primary, secondary):
                     continue
+                # Preserve the only IMDb ID so a bare survivor cannot bridge
+                # conflicting rows in this pass or a later pass. The TMDB ID
+                # is already preserved by the survivor ordering.
+                imdb_id = secondary.imdb_id if primary.imdb_id is None else None
                 _fold(db, primary, secondary)
+                if imdb_id is not None:
+                    primary.imdb_id = imdb_id  # _fold flushed the unique ID's old owner
                 merged.add(secondary.id)
                 deleted += 1
 

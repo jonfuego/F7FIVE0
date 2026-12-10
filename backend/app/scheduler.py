@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.schedulers.base import STATE_RUNNING
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import settings
@@ -1008,6 +1009,20 @@ def _heartbeat() -> None:
     """The scheduled pass: ask for every library, full, and make sure a worker
     exists to run it."""
     request_pass(None, "full")
+
+
+def folder_scan_schedule() -> tuple[datetime, int] | None:
+    """Read the active periodic heartbeat, not a pending request or a retry."""
+    sched = _scheduler
+    if sched is None or sched.state != STATE_RUNNING:
+        return None
+    job = sched.get_job(JOB_FOLDER_SCAN)
+    if job is None or job.func is not _heartbeat or not isinstance(job.trigger, IntervalTrigger):
+        return None
+    next_run = job.next_run_time
+    if next_run is None:
+        return None
+    return next_run, int(job.trigger.interval.total_seconds() / 60)
 
 
 def trigger_full_sync_now() -> None:

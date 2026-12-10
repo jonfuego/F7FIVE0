@@ -1509,9 +1509,13 @@ def get_library_scan(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     """The folder scan's state: running or idle, which library it is on, counts
-    per library, when the last scan finished, and the last error. Also
-    `folders`: how many folders each library has."""
-    return _folder_scan_out(db)
+    per library, when the last scan finished, and the last error. Also the
+    folder counts and the next run and interval of the scheduled scan, if any."""
+    out = _folder_scan_out(db)
+    schedule = scheduler.folder_scan_schedule()
+    out["next_scan_at"] = schedule[0].isoformat() if schedule is not None else None
+    out["scan_interval_minutes"] = schedule[1] if schedule is not None else None
+    return out
 
 
 @router.post("/library/scan", status_code=202)
