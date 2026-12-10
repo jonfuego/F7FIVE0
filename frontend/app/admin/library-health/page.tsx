@@ -1,7 +1,6 @@
 // /admin/library-health
 //
-// Four count tiles (missing files, eligible for cleanup, probe errors,
-// unreachable folders). Each tile opens its own list below it, and the URL
+// Each count tile opens its own list below it, and the URL
 // carries the open list as ?view= (lib/library-health-view.ts), so a Needs
 // attention link or a Scans row lands on the list it talks about.
 
@@ -23,6 +22,7 @@ type HealthCounts = {
   missing_files_eligible: number;
   probe_errors: number;
   unreachable_folders: number;
+  possible_duplicates: number;
   unmatched: Record<string, number>;
   missing_art: Record<string, number>;
 };
@@ -47,6 +47,15 @@ type HealthFileItem = {
 };
 
 type HealthFilesPage = { total: number; items: HealthFileItem[] };
+type PossibleDuplicate = {
+  id: string;
+  kind: "movie" | "series" | "artist" | "album";
+  title: string;
+  reason: "title_only" | "active_undo";
+  year: number | null;
+  artist: string | null;
+};
+type PossibleDuplicatesPage = { total: number; items: PossibleDuplicate[] };
 
 type UnreachableFolder = { path: string; library_kind: string };
 type ProtectedRoot = { root_id: string; path: string; library_kind: string; known_ready: number };
@@ -59,6 +68,7 @@ const LIST_DESCRIPTION: Record<HealthView, string> = {
     "Missing for 7 or more days while their library folder is reachable. Removing a file deletes the item when it was the last file for that item.",
   errors: "Files on disk that ffprobe could not read: damaged, incomplete, or not a media file. Fix or replace the file, then scan again.",
   unreachable: "Library folders the F7FIVE0 service cannot open right now. Their files keep their state until the folder is back.",
+  "possible-duplicates": "Titles that match without enough evidence to merge, and albums kept separate so a manual artist merge can still be undone. Nothing is changed from this list.",
 };
 
 function errorText(err: unknown, fallback: string): string {
@@ -93,13 +103,13 @@ export default function LibraryHealthPage() {
   return (
     <>
       <AdminPageHeader title="Library health">
-        Missing files, probe errors, and unreachable folders. Pick a count to see the list behind it.
+        Missing files, probe errors, unreachable folders, and possible duplicates. Pick a count to see the list behind it.
       </AdminPageHeader>
 
       {loadError && <p className="body-2 mb-4 text-hive-text">{loadError}</p>}
 
       {counts && (
-        <div role="tablist" aria-label="Library health lists" className="mb-6 grid grid-cols-2 gap-3 min-[600px]:grid-cols-4">
+        <div role="tablist" aria-label="Library health lists" className="mb-6 grid grid-cols-2 gap-3 min-[600px]:grid-cols-3 min-[1000px]:grid-cols-5">
           {HEALTH_VIEWS.map((v) => (
             <CountTile
               key={v}
@@ -139,6 +149,8 @@ export default function LibraryHealthPage() {
             <EligibleList onChanged={loadCounts} missingTotal={counts?.missing_files_total ?? 0} />
           ) : view === "unreachable" ? (
             <UnreachableList />
+          ) : view === "possible-duplicates" ? (
+            <PossibleDuplicatesList />
           ) : (
             <FileList key={view} state={view === "missing" ? "missing" : "error"} onChanged={loadCounts} />
           )}
@@ -430,6 +442,72 @@ function FileList({ state, onChanged }: { state: "missing" | "error"; onChanged:
           {loading ? "Loading..." : `Show ${Math.min(HEALTH_PAGE_SIZE, total - items.length)} more`}
         </button>
       ) : null}
+    </>
+  );
+}
+
+const DUPLICATE_KIND_LABEL: Record<PossibleDuplicate["kind"], string> = {
+  movie: "Movie", series: "Series", artist: "Artist", album: "Album",
+};
+
+function PossibleDuplicatesList() {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<PossibleDuplicatesPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<PossibleDuplicatesPage>(
+      `/api/admin/library/health/possible-duplicates?limit=${HEALTH_PAGE_SIZE}&offset=${offset}`,
+      { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setPage(result);
+    }).catch((err) => {
+      if (!controller.signal.aborted) setError(errorText(err, "Failed to load possible duplicates."));
+    });
+    return () => controller.abort();
+  }, [attempt, offset]);
+
+  function load(next: number) {
+    setPage(null);
+    setError(null);
+    setOffset(next);
+    setAttempt((current) => current + 1);
+  }
+
+  if (error) return (
+    <>
+      <p role="alert" className="body-2 text-hive-text">{error}</p>
+      <button type="button" className={smallButtonCls} onClick={() => load(offset)}>Try again</button>
+    </>
+  );
+  if (!page) return <p role="status" className="body-2 text-ink-2">Loading possible duplicates…</p>;
+
+  const { items, total } = page;
+  return (
+    <>
+      <p role="status" className="caption mb-2 tabular-nums text-ink-3">
+        {items.length > 0
+          ? `Showing ${(offset + 1).toLocaleString("en-US")}–${(offset + items.length).toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`
+          : total === 0 ? HEALTH_EMPTY_TEXT["possible-duplicates"] : "No candidates on this page."}
+      </p>
+      {items.length > 0 && <ul aria-label="Possible duplicate candidates" className="space-y-2">
+        {items.map((item) => (
+          <li key={`${item.kind}:${item.id}`} className="border border-line bg-surface-1 p-3">
+            <p className="body-1 break-words font-medium text-ink">{item.title}{item.year !== null ? ` (${item.year})` : ""}</p>
+            <p className="caption text-ink-2">
+              {DUPLICATE_KIND_LABEL[item.kind]}{item.artist ? ` · ${item.artist}` : ""} · {item.reason === "active_undo" ? "A manual merge can still be undone" : "Title-only match"}
+            </p>
+          </li>
+        ))}
+      </ul>}
+      {(offset > 0 || offset + items.length < total) && <div className="mt-3 flex gap-2">
+        <button type="button" className={smallButtonCls} disabled={offset === 0}
+          onClick={() => load(Math.max(0, offset - HEALTH_PAGE_SIZE))}>Previous page</button>
+        <button type="button" className={smallButtonCls} disabled={offset + items.length >= total}
+          onClick={() => load(offset + HEALTH_PAGE_SIZE)}>Next page</button>
+      </div>}
     </>
   );
 }

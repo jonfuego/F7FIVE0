@@ -105,6 +105,7 @@ class SyncStats:
     ambiguous: int = 0
     folded: int = 0
     fold_failed: int = 0
+    album_fold_blocked: int = 0
     # App -> the warning sentence of an app whose details were skipped (unreachable or rejected).
     warnings: dict = field(default_factory=dict)
     # Rows to enrich once the caller has committed (see schedule_pending_enrichment).
@@ -938,15 +939,24 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
     rows.sort(key=lambda r: rank_fn(db, r))
     survivor = rows[0]
     sid = survivor.id
+    from app.services.fold import AlbumFoldBlocked
+
+    album_fold_blocked = 0
     try:
         with db.begin_nested():
             for loser in rows[1:]:
-                fold_fn(db, survivor, loser)
-                stats.folded += 1
+                result = fold_fn(db, survivor, loser)
+                album_fold_blocked += result.get("album_fold_blocked", 0)
+    except AlbumFoldBlocked as exc:
+        exc.journal(db)
+        stats.album_fold_blocked += 1
+        return None, True
     except Exception:
         log.exception("could not fold duplicate %ss for lidarr %s", what, payload.get("id"))
         stats.fold_failed += 1
         return None, True
+    stats.folded += len(rows) - 1
+    stats.album_fold_blocked += album_fold_blocked
     return db.get(model, sid), False
 
 
@@ -1064,17 +1074,19 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
             add(db.get(Album, t.album_id))
     if mbid:
         add(db.scalar(select(Album).where(Album.mbid == mbid)))
+    if found:
+        return _decide_music(db, stats, payload, "album", list(found.values()), [("mbid", mbid)],
+                             fold.fold_album, fold.album_rank, Album)
     title = payload.get("title") or ""
-    if title:
-        norm = movie_versions._normalize_title(title)
-        for a in db.scalars(select(Album).where(Album.artist_id == artist.id)).all():
-            if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid):
-                add(a)
-    rows = list(found.values())
-    if not rows:
+    if not title:
         return None, False
-    return _decide_music(db, stats, payload, "album", rows, [("mbid", mbid)],
-                         fold.fold_album, fold.album_rank, Album)
+    norm = movie_versions._normalize_title(title)
+    hits = [a for a in db.scalars(select(Album).where(Album.artist_id == artist.id))
+            if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid)]
+    if len(hits) > 1:
+        stats.ambiguous += 1
+        return None, True
+    return (hits[0] if hits else None), False
 
 
 def _upsert_album(

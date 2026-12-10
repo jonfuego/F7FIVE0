@@ -265,6 +265,23 @@ class FoldError(Exception):
     """A fold that must not finish: the caller's savepoint puts both rows back."""
 
 
+class AlbumFoldBlocked(FoldError):
+    def __init__(self, survivor_id, loser_id, record_ids):
+        super().__init__("a manual artist merge can still be undone")
+        self.survivor_id, self.loser_id, self.record_ids = survivor_id, loser_id, record_ids
+
+    def journal(self, db: Session) -> None:
+        journal(db, "album_fold_blocked", self.survivor_id, self.loser_id,
+                record_ids=[str(record_id) for record_id in self.record_ids])
+
+
+def active_album_undos(db: Session):
+    from app.models.music import ArtistMerge
+
+    return db.execute(select(ArtistMerge.id, ArtistMerge.moved_album_ids)
+                      .where(ArtistMerge.undone_at.is_(None)))
+
+
 # Every foreign key whose target is one of the folded tables, and what handles it. A test walks Base.metadata and
 # fails with the name of any key that is not listed here, so a new foreign key cannot be forgotten (spec v2 4.3).
 FOLD_HANDLED_FKS: dict[str, set[str]] = {
@@ -401,6 +418,11 @@ def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
 def fold_album(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.music import Album, Track
 
+    album_ids = {str(survivor.id), str(loser.id)}
+    record_ids = [record_id for record_id, moved in active_album_undos(db) if album_ids.intersection(moved)]
+    if record_ids:
+        raise AlbumFoldBlocked(survivor.id, loser.id, record_ids)
+
     ids = _free_ids(loser, ("mbid",))
     db.flush()
     for n, v in ids.items():
@@ -476,7 +498,7 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
 
     # albums: the same album (same mbid, or the same title with no contradicting mbid) folds; the rest move
     s_albums = db.scalars(select(Album).where(Album.artist_id == survivor.id)).all()
-    moved = merged = 0
+    moved = merged = blocked = 0
     for la in db.scalars(select(Album).where(Album.artist_id == loser.id)).all():
         match = None
         for sa in s_albums:
@@ -489,14 +511,19 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
                 match = sa
                 break
         if match is not None:
-            fold_album(db, match, la)
-            merged += 1
-        else:
-            if not same_name and not la.credited_as:
-                la.credited_as = loser.name
-            la.artist_id = survivor.id
-            s_albums.append(la)
-            moved += 1
+            try:
+                fold_album(db, match, la)
+            except AlbumFoldBlocked as exc:
+                exc.journal(db)
+                blocked += 1
+            else:
+                merged += 1
+                continue
+        if not same_name and not la.credited_as:
+            la.credited_as = loser.name
+        la.artist_id = survivor.id
+        s_albums.append(la)
+        moved += 1
     db.flush()
 
     # aliases and merge records that pointed AT the loser now point at the survivor (a cascade would delete them)
@@ -511,7 +538,7 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
         alias_made = True
     collections = move_collection_items(db, "artist", survivor.id, loser.id)
 
-    summary = {"albums_moved": moved, "albums_merged": merged, "alias_made": alias_made,
+    summary = {"albums_moved": moved, "albums_merged": merged, "album_fold_blocked": blocked, "alias_made": alias_made,
                "aliases_repointed": aliases, "merge_records_repointed": merges,
                "releases_moved": len(releases), "collections_moved": collections}
     journal(db, "artist", survivor.id, loser.id, loser_name=loser.name, loser_ids=ids, locks=locks, art=art, **summary)
