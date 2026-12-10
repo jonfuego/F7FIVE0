@@ -5,22 +5,15 @@
 // Rows, always in this order: Movies, TV, Music, Music videos, Podcasts, Podcast
 // feeds.
 //
-// - A library whose *arr app is set (Radarr for Movies, Sonarr for TV, Lidarr
-//   for Music) is driven by that app's sync. The folder scan must never touch
-//   it, so the row does not offer the folder scan then. That row carries the
-//   sync's own progress (done of total, and the missing / error / refused
-//   counts), so there is no separate "*arr sync" row repeating it.
-// - A library with no *arr app is driven by the folder scan.
+// - Movies, TV and Music always scan their folders. A configured *arr app
+//   adds details, using the same row for its progress and result.
 // - Music videos are always a folder walk of their own.
 //
 // - Podcasts are a folder scan of the podcasts library (no *arr app owns them).
 //   "Podcast feeds" is a different job: it refreshes the feeds of the shows people
 //   follow. It has its own button (Refresh feeds) and is not part of Scan all,
 //   because it is not a scan of anything on disk.
-//
-// Music is always startable from the card: through the folder scan when there
-// is no Lidarr, through the Lidarr sync when there is. Without a Music folder
-// the button stays off and says to add one, because there is nothing to scan.
+
 
 export type ScanRowId =
   | "movies" | "tv" | "music" | "music_videos" | "podcasts" | "podcast_feeds" | "bulk" | "organizer";
@@ -47,7 +40,7 @@ export type BulkJobLike = {
   started_at: string | null;
   finished_at: string | null;
 };
-export type ScanRowState = "idle" | "running" | "error" | "never";
+export type ScanRowState = "idle" | "running" | "warning" | "error" | "never";
 export type ArrApp = "radarr" | "sonarr" | "lidarr";
 export type ArrApps = Record<ArrApp, boolean>;
 export type FolderLibraryId = "movies" | "tv" | "music" | "podcasts";
@@ -71,6 +64,7 @@ export type FolderLibraryLike = {
 /** GET /api/admin/library/scan (the folder scan). */
 export type FolderScanLike = {
   state: string;
+  started_at?: string | null;
   finished_at: string | null;
   scope?: string[] | null;
   libraries: Record<string, FolderLibraryLike>;
@@ -102,11 +96,7 @@ export type ArrAppStatusLike = {
   missing?: number;
   refused?: number;
   updated_at?: string;
-  /** The drive letter ("N:") most of the missing files are on, when the service
-   *  cannot open it, and how many of them. Sent by the backend only when that
-   *  drive holds at least half of the missing files. */
-  missing_drive?: string;
-  missing_drive_count?: number;
+  warning?: string;
 };
 
 /** GET /api/admin/library/arr-sync. */
@@ -144,7 +134,6 @@ export type ScanInputs = {
 
 export type ScanAction =
   | { kind: "folder"; library: FolderLibraryId }
-  | { kind: "arr"; apps: ArrApp[] }
   | { kind: "music_videos" }
   | { kind: "podcast_refresh" };
 
@@ -199,9 +188,8 @@ function missingHint(missing: number): ScanHint | null {
 
 export type ScanHint = { text: string; linkLabel: string; href: string };
 
-const APP_ORDER: ArrApp[] = ["radarr", "sonarr", "lidarr"];
 const APP_LABEL: Record<ArrApp, string> = { radarr: "Radarr", sonarr: "Sonarr", lidarr: "Lidarr" };
-const APP_NOUN: Record<ArrApp, string> = { radarr: "movies", sonarr: "shows", lidarr: "artists" };
+const APP_NOUN: Record<ArrApp, string> = { radarr: "movies", sonarr: "series", lidarr: "artists" };
 
 const CHECKING = "Still checking.";
 
@@ -243,61 +231,96 @@ function countsLine(seen: number, added: number, missing: number, errors: number
 }
 
 // ---------------------------------------------------------------------------
-// One folder library (Movies, TV, Music without its *arr app)
+// One folder library, plus its optional details stage
 // ---------------------------------------------------------------------------
-function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs): ScanRow {
-  const { folder, folders, apps } = inputs;
+function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs, app?: ArrApp): ScanRow {
+  const { folder, folders, arr } = inputs;
   const now = inputs.now ?? Date.now();
   const lib = folder?.libraries[id];
   const folderRunning = folder?.state === "running";
-  const count = folders?.[id] ?? 0;
-  const inScope =
-    folderRunning && count > 0 && (!folder?.scope || folder.scope.includes(id));
+  const folderCount = folders?.[id] ?? 0;
+  const inScope = folderCount > 0 && (!folder?.scope || folder.scope.includes(id));
 
-  let state: ScanRowState;
-  if (inScope && (!lib || lib.state === "running" || lib.state === "queued")) state = "running";
-  else if (lib && (failedState(lib.state) || (lib.errors ?? 0) > 0)) state = "error";
-  else if (lib && lib.state === "done") state = "idle";
-  else state = "never";
-
-  const total = lib?.total ?? 0;
+  const folderActive = folderRunning && inScope && (!lib || lib.state === "running" || lib.state === "queued");
+  const lastDetail = app ? arr?.apps[app] : undefined;
+  // Scoped passes retain other libraries' status. Only hide an older detail
+  // result when this library is in the latest folder pass.
+  const detailTime = lastDetail?.updated_at ?? (arr?.state === "idle" ? arr.finished_at : null);
+  const entry = inScope && folder?.started_at && detailTime && Date.parse(detailTime) < Date.parse(folder.started_at)
+    ? undefined : lastDetail;
+  const detailsActive = arr?.state === "running" && (entry?.state === "running" || entry?.state === "queued");
+  const warning = entry?.state === "unreachable" || entry?.state === "rejected";
+  const folderFailed = failedState(lib?.state);
+  const detailsFailed = failedState(entry?.state);
+  const folderDone = lib?.state === "done";
+  const folderWarnings = lib?.warnings?.filter(Boolean) ?? [];
   const seen = lib?.seen ?? 0;
-  const progress =
-    state === "running" && total > 0 ? { done: seen, total, percent: percentOf(seen, total) } : null;
+  const folderCounts = folderDone ? countsLine(seen, lib.added ?? 0, lib.missing ?? 0, lib.errors ?? 0) : "";
 
-  let result: string;
-  if (state === "running") {
-    if (!lib || lib.state === "queued") result = "Waiting its turn";
-    else result = total > 0 ? `${seen} of ${total} files` : `${plural(seen, "file", "files")} seen`;
-  } else if (lib) {
-    result = failedState(lib.state)
-      ? lib.state === "interrupted" ? "Interrupted" : "Failed"
-      : countsLine(seen, lib.added ?? 0, lib.missing ?? 0, lib.errors ?? 0);
+  let state: ScanRowState = "never";
+  let progress: ScanRow["progress"] = null;
+  let result = "Not scanned yet";
+  if (folderActive || detailsActive) {
+    state = "running";
+    result = "Waiting its turn";
+    if (folderActive && lib?.state === "running") {
+      const total = lib.total ?? 0;
+      if (total > 0) progress = { done: seen, total, percent: percentOf(seen, total) };
+      const files = progress ? `${count(seen)} of ${count(total)} files` : `${plural(seen, "file", "files")} seen`;
+      result = id === "podcasts" ? files : `Scanning folders: ${files}`;
+    } else if (!folderActive && app && entry?.state === "running") {
+      const total = entry.total ?? 0;
+      const done = entry.done ?? 0;
+      if (total > 0) progress = { done, total, percent: percentOf(done, total) };
+      const label = `Getting ${APP_LABEL[app]} details`;
+      result = entry.updated_at && isStale(entry.updated_at, now)
+        ? `${label}: No progress since ${clockTime(entry.updated_at)}`
+        : progress ? `${label}: ${count(done)} of ${count(total)} ${APP_NOUN[app]}` : label;
+    }
+  } else if (folderFailed) {
+    state = "error";
+    result = lib?.state === "interrupted" ? "Interrupted" : "Failed";
   } else {
-    result = "Not scanned yet";
+    if (detailsFailed || (lib?.errors ?? 0) > 0 || (!warning && (entry?.errors ?? 0) > 0)) state = "error";
+    else if (warning || folderWarnings.length > 0) state = "warning";
+    else if (folderDone || entry?.state === "done") state = "idle";
+
+    if (folderCounts) result = folderCounts;
+    if (app && detailsFailed) {
+      const detail = `${APP_LABEL[app]} details ${entry?.state === "interrupted" ? "interrupted" : "failed"}`;
+      result = folderCounts ? `${detail}. ${folderCounts}` : detail;
+    } else if (app && warning) {
+      const detail = entry?.warning ?? (entry?.state === "rejected"
+        ? `${APP_LABEL[app]} rejected the API key, details skipped.`
+        : `${APP_LABEL[app]} unreachable, details skipped.`);
+      result = folderCounts ? `${detail} ${folderCounts}` : detail;
+    } else if (app && entry?.state === "done") {
+      const detail = `${APP_LABEL[app]} details: ${count(entry.synced ?? 0)} ${APP_NOUN[app]}${arrCountsTail(entry)}`;
+      result = folderCounts ? `${folderCounts}, ${detail}` : detail;
+    }
   }
 
   let disabledReason: string | null = null;
-  if (!apps || !folders || !folder) disabledReason = CHECKING;
+  if (!folders || !folder) disabledReason = CHECKING;
   else if (state === "running") disabledReason = "Scanning now.";
   else if (folderRunning) disabledReason = "A folder scan is already running.";
-  else if (count === 0) disabledReason = `Add a ${label} folder under Library folders first.`;
+  else if (folderCount === 0) disabledReason = `Add a ${label} folder under Library folders first.`;
 
   return {
-    id, label, source: "folder scan", state, progress, result,
-    when: state === "running" || !lib ? "" : whenText(folder?.finished_at ?? null, now),
+    id, label, source: app ? `folder scan + ${APP_LABEL[app]} details` : "folder scan", state, progress, result,
+    when: state === "running" ? "" : whenText(lib ? folder?.finished_at ?? null : entry ? arr?.finished_at ?? null : null, now),
     canStart: disabledReason === null, disabledReason,
     action: { kind: "folder", library: id },
-    hint: !lib ? null : lib.warnings?.length
-      ? { text: lib.warnings.join(" "), linkLabel: "Check library folders", href: "/admin/library-folders" }
-      : state === "running" ? null : missingHint(lib.missing ?? 0),
+    hint: folderWarnings.length
+      ? { text: folderWarnings.join(" "), linkLabel: "See protected library folders", href: "/admin/library-health#protected-roots" }
+      : state === "running" ? null : missingHint(lib?.missing ?? 0),
     errorItems: lib?.error_items ?? [],
     errorsUnlisted: Math.max(0, (lib?.errors ?? 0) - (lib?.error_items?.length ?? 0)),
   };
 }
 
 // ---------------------------------------------------------------------------
-// One library driven by its *arr app (Movies, TV, Music with a key set)
+// Details stage progress
 // ---------------------------------------------------------------------------
 /** A running app that has not written its progress for this long is shown as
  *  stuck ("No progress since 10:42") instead of "Syncing". The backend writes at
@@ -321,90 +344,14 @@ function count(n: number): string {
   return n.toLocaleString("en-US");
 }
 
-/** The drive the service cannot see, when it holds at least half of the app's
- *  missing files. */
-function unseenDrive(entry: ArrAppStatusLike | undefined): { drive: string; count: number } | null {
-  if (!entry?.missing_drive || !entry.missing_drive_count || !entry.missing) return null;
-  if (entry.missing_drive_count * 2 < entry.missing) return null;
-  return { drive: entry.missing_drive, count: entry.missing_drive_count };
-}
-
-/** "2,662 files on N:, a drive letter the F7FIVE0 service can't see." plus a link
- *  to where a path mapping is added. null when there is nothing to say. */
-function driveHint(entry: ArrAppStatusLike | undefined): ScanHint | null {
-  const d = unseenDrive(entry);
-  if (!d) return null;
-  return {
-    text: `${count(d.count)} files on ${d.drive}, a drive letter the F7FIVE0 service can't see.`,
-    linkLabel: "Add a path mapping",
-    href: "/admin/library-folders",
-  };
-}
-
-/** ", 2,662 missing on N:, 3 errors, 1 refused": only the counts that are not zero. */
-function arrCountsTail(entry: ArrAppStatusLike | undefined): string {
-  if (!entry) return "";
+/** Details-stage errors/refusals are separate from the folder scan's files. */
+function arrCountsTail(entry: ArrAppStatusLike): string {
   const parts: string[] = [];
-  if (entry.missing) {
-    const d = unseenDrive(entry);
-    parts.push(`${count(entry.missing)} missing${d ? ` on ${d.drive}` : ""}`);
-  }
-  if (entry.errors) parts.push(plural(entry.errors, "error", "errors"));
+  if (entry.errors) parts.push(plural(entry.errors, "details error", "details errors"));
   if (entry.refused) parts.push(`${count(entry.refused)} refused`);
   return parts.length ? `, ${parts.join(", ")}` : "";
 }
 
-function arrAppRow(id: FolderLibraryId, label: string, app: ArrApp, inputs: ScanInputs): ScanRow {
-  const { arr } = inputs;
-  const now = inputs.now ?? Date.now();
-  const entry = arr?.apps[app];
-  const arrRunning = arr?.state === "running";
-  const running = arrRunning && !!entry && (entry.state === "running" || entry.state === "queued");
-
-  let state: ScanRowState;
-  if (running) state = "running";
-  else if (entry && (failedState(entry.state) || (entry.errors ?? 0) > 0)) state = "error";
-  else if (entry && entry.state === "done") state = "idle";
-  else state = "never";
-
-  // A run that is moving: items saved so far out of the total the app listed.
-  const total = entry?.total ?? 0;
-  const done = entry?.done ?? 0;
-  const progress =
-    running && entry?.state === "running" && total > 0
-      ? { done, total, percent: percentOf(done, total) }
-      : null;
-  const stale = running && entry?.state === "running" && isStale(entry?.updated_at, now);
-
-  let result: string;
-  if (running && entry?.state === "queued") result = "Waiting its turn";
-  else if (stale && entry?.updated_at) result = `No progress since ${clockTime(entry.updated_at)}`;
-  else if (running) {
-    result = progress ? `${count(done)} of ${count(total)} ${APP_NOUN[app]}` : "Syncing";
-    result += arrCountsTail(entry);
-  } else if (entry && failedState(entry.state)) {
-    result = entry.state === "interrupted" ? "Interrupted" : "Sync failed";
-    if (total > 0) result += ` after ${count(done)} of ${count(total)} ${APP_NOUN[app]}`;
-    result += arrCountsTail(entry);
-  } else if (entry) {
-    result = `${count(entry.synced ?? 0)} ${APP_NOUN[app]} synced${arrCountsTail(entry)}`;
-  } else result = "Not synced yet";
-
-  let disabledReason: string | null = null;
-  if (!arr) disabledReason = CHECKING;
-  else if (running) disabledReason = "Syncing now.";
-  else if (arrRunning) disabledReason = "An *arr sync is already running.";
-
-  return {
-    id, label, source: `${APP_LABEL[app]} sync`, state, progress, result,
-    when: !running && entry ? whenText(arr?.finished_at ?? null, now) : "",
-    canStart: disabledReason === null, disabledReason,
-    action: { kind: "arr", apps: [app] },
-    hint: driveHint(entry),
-    errorItems: [],
-    errorsUnlisted: 0,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Music videos
@@ -505,7 +452,7 @@ export function buildScanRows(inputs: ScanInputs): ScanRow[] {
     ["music", "Music", "lidarr"],
   ];
   for (const [id, label, app] of libs) {
-    rows.push(inputs.apps?.[app] ? arrAppRow(id, label, app, inputs) : folderRow(id, label, inputs));
+    rows.push(folderRow(id, label, inputs, inputs.apps?.[app] ? app : undefined));
   }
   rows.push(musicVideosRow(inputs));
   rows.push(folderRow("podcasts", "Podcasts", inputs));
@@ -521,32 +468,26 @@ export type ScanAllPlan = {
   rowIds: ScanRowId[];
   /** One folder-scan request for these libraries (empty: none). */
   libraries: FolderLibraryId[];
-  /** One *arr sync request for these apps (empty: none). */
-  arrApps: ArrApp[];
   musicVideos: boolean;
 };
 
 /** What Scan all starts: exactly the rows whose own button is on, so a row that
  *  is running (or has nothing to scan) is skipped. The folder libraries go in
- *  one request and the apps in one request, because each of those runs one
- *  at a time. */
+ *  one request, which also queues their details on the server. */
 export function scanAllPlan(rows: ScanRow[]): ScanAllPlan {
   // Refreshing podcast feeds is not a scan of anything on disk: it keeps its own button.
   const startable = rows.filter(
     (r) => r.canStart && r.state !== "running" && r.action.kind !== "podcast_refresh",
   );
   const libraries: FolderLibraryId[] = [];
-  const apps = new Set<ArrApp>();
   let musicVideos = false;
   for (const row of startable) {
     if (row.action.kind === "folder") libraries.push(row.action.library);
-    else if (row.action.kind === "arr") row.action.apps.forEach((a) => apps.add(a));
     else musicVideos = true;
   }
   return {
     rowIds: startable.map((r) => r.id),
     libraries,
-    arrApps: APP_ORDER.filter((a) => apps.has(a)),
     musicVideos,
   };
 }
@@ -570,7 +511,8 @@ export function scansSummary(rows: ScanRow[]): { text: string; attention: boolea
     return { text: `Needs attention: ${failed.map((r) => r.label).join(", ")}`, attention: true };
   }
   if (rows.every((r) => r.state === "never")) return { text: "Not scanned yet", attention: false };
-  return { text: "Up to date", attention: false };
+  const warnings = rows.filter((r) => r.state === "warning").length;
+  return { text: warnings ? `Up to date (${plural(warnings, "warning", "warnings")})` : "Up to date", attention: false };
 }
 
 /** The last error text of each status, once each, for the red lines under the list. */

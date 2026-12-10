@@ -1,12 +1,9 @@
 // Admin > Scans: every scan in one progress list, with Scan all and a button on
-// each row. The rows come from lib/scans-rows.ts; this file fetches the three
+// each row. The rows come from lib/scans-rows.ts; this file fetches the
 // statuses, starts scans and draws the list.
 //
-// What each row runs: Movies, TV and Music use the folder scan when no
-// Radarr / Sonarr / Lidarr is set and that app's sync when it is (never both:
-// the app owns the library). Music videos always have their own scan. Each
-// *arr row shows its sync's own progress (done of total, and the missing,
-// error and refused counts); there is no separate *arr sync row. Podcasts is a folder scan of the
+// Movies, TV and Music always scan folders, with optional *arr details on
+// the same row. Music videos have their own scan. Podcasts is a folder scan of the
 // podcasts library, and Podcast feeds (Refresh feeds) refreshes the feeds of the
 // shows people follow. Editing the folders themselves stays in Library folders.
 //
@@ -16,6 +13,7 @@
 "use client";
 
 import Link from "next/link";
+import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/client-api";
 import {
@@ -93,8 +91,7 @@ export function scanInputs(statuses: ScanStatuses): ScanInputs {
 
 const FRIENDLY: Record<string, string> = {
   scan_running: "That is already running.",
-  library_not_scanned: "That library has no folder to scan, or an *arr app owns it.",
-  app_not_configured: "That *arr app is not set up.",
+  library_not_scanned: "That library has no folder to scan.",
   scan_not_started: "The scan could not be started.",
   refresh_running: "The feeds are already being refreshed.",
   refresh_not_started: "The refresh could not be started.",
@@ -108,6 +105,7 @@ function errorOf(err: unknown): string {
 const STATE_TEXT: Record<ScanRowState, string> = {
   running: "running",
   idle: "done",
+  warning: "done, with a warning",
   error: "needs attention",
   never: "not run yet",
 };
@@ -115,6 +113,7 @@ const STATE_TEXT: Record<ScanRowState, string> = {
 const STATE_CLASS: Record<ScanRowState, string> = {
   running: "text-positive",
   idle: "text-ink-3",
+  warning: "text-warning",
   error: "text-hive-text",
   never: "text-ink-3",
 };
@@ -172,8 +171,6 @@ export function ScansSection({
     try {
       if (row.action.kind === "folder") {
         await apiPost(`/api/admin/library/scan?library=${row.action.library}`, {});
-      } else if (row.action.kind === "arr") {
-        await apiPost(`/api/admin/library/sync?${row.action.apps.map((a) => `app=${a}`).join("&")}`, {});
       } else if (row.action.kind === "podcast_refresh") {
         await apiPost("/api/admin/podcasts/refresh", {});
       } else {
@@ -192,16 +189,11 @@ export function ScansSection({
     setBusy("all");
     setMessage(null);
     const problems: string[] = [];
-    // The folder libraries go in one request and the apps in one request: each
-    // of those runs one at a time on the server.
+    // One request covers all folder libraries and their optional details.
     const steps: Array<[string, () => Promise<unknown>]> = [];
     if (plan.libraries.length > 0) {
       const query = plan.libraries.map((l) => `library=${l}`).join("&");
       steps.push(["Folder scan", () => apiPost(`/api/admin/library/scan?${query}`, {})]);
-    }
-    if (plan.arrApps.length > 0) {
-      const query = plan.arrApps.map((a) => `app=${a}`).join("&");
-      steps.push(["*arr sync", () => apiPost(`/api/admin/library/sync?${query}`, {})]);
     }
     if (plan.musicVideos) {
       steps.push(["Music videos", () => apiPost("/api/admin/library/music-videos", {})]);
@@ -222,8 +214,9 @@ export function ScansSection({
     <div data-testid="scans-card">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-xl text-xs text-ink-3">
-          Every scan in one list. Movies, TV and Music use Radarr, Sonarr or Lidarr when one is
-          set up, and scan their folders when not. Add or remove folders under Library folders.
+          Every scan in one list. Movies, TV and Music always scan their folders. When Radarr, Sonarr or Lidarr
+          is set up and reachable, it adds details such as ids, monitored state and art; if it is not reachable
+          the scan still finishes and the row says so. Webhooks are optional: new media is found by the next scheduled scan.
         </p>
         <button
           type="button"
@@ -291,9 +284,12 @@ function ScanListRow({
             <span className="text-sm text-ink">
               {row.label}
               <span className="ml-2 text-xs text-ink-3">{row.source}</span>
-              <span className={`ml-2 text-xs ${STATE_CLASS[row.state]}`}>{STATE_TEXT[row.state]}</span>
+              <span className={`ml-2 text-xs ${STATE_CLASS[row.state]}`}>
+                {row.state === "warning" ? <TriangleAlert aria-hidden="true" size={12} className="mr-1 inline" /> : null}
+                {STATE_TEXT[row.state]}
+              </span>
             </span>
-            <span className="text-xs text-ink-2">
+            <span className="text-xs tabular-nums text-ink-2">
               {row.result}
               {row.when ? <span className="ml-2 text-ink-3">{row.when}</span> : null}
             </span>
@@ -369,7 +365,6 @@ function ScanListRow({
 }
 
 function buttonText(row: ScanRow): string {
-  if (row.action.kind === "arr") return "Sync now";
   if (row.action.kind === "podcast_refresh") return "Refresh feeds";
   return "Scan now";
 }

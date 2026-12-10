@@ -120,7 +120,9 @@ export default function LibraryHealthPage() {
         </div>
       )}
 
-      <ProtectedRootList />
+      <div id="protected-roots">
+        <ProtectedRootList />
+      </div>
 
       {view ? (
         <section
@@ -195,8 +197,8 @@ function ProtectedRootList() {
       {error && <p role="alert" className="body-2 mb-2 break-words text-hive-text">{error}</p>}
       {roots.length > 0 && <>
         <p className="body-2 mb-4 max-w-2xl text-ink-2">
-          Scans protect known files from being marked missing until enough of them are found.
-          Check that the folder is mounted before accepting its current state.
+          When a scan finds too few known files in one folder, it leaves the rest in the library.
+          Accept the current state only if the folder is mounted and the files were intentionally removed.
         </p>
         <ul className="space-y-2">
           {roots.map((root) => (

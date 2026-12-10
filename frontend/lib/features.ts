@@ -15,7 +15,7 @@ export type Features = {
   passkeys?: { enabled: boolean; rp_id: string | null };
   /** Hardware (NVENC) transcoding on the server. */
   transcode?: { hardware: boolean };
-  /** Which *arr apps are set up (Admin hides "Run *arr sync now" without one). */
+  /** Which *arr apps are set up to add library details. */
   arr?: ArrFeatures;
 };
 

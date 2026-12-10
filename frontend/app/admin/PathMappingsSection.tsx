@@ -80,8 +80,8 @@ export function PathMappingsSection() {
       setMessage({
         ok: true,
         text: moved > 0
-          ? `Saved. ${plural(moved, "stored path was", "stored paths were")} updated, and watch history was kept. Run Sync now under Scans.`
-          : "Saved. Run Sync now under Scans so the files are found.",
+          ? `Saved. ${plural(moved, "stored path was", "stored paths were")} updated, and watch history was kept. Run Scan now under Scans.`
+          : "Saved. Run Scan now under Scans so the files are found.",
       });
       void loadRoots();
     } catch (err) {

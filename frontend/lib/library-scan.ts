@@ -25,11 +25,6 @@ export type ScanState = { running: boolean; finished_at: string | null };
 
 export type ArrFeatures = { radarr: boolean; sonarr: boolean; lidarr: boolean };
 
-/** "Run *arr sync now" only makes sense when an *arr app is set up. */
-export function showArrSync(arr: ArrFeatures | null | undefined): boolean {
-  return !!arr && (arr.radarr || arr.sonarr || arr.lidarr);
-}
-
 /** One per-file scan error. `path` is empty when the whole library failed. */
 export type ScanErrorItem = { path: string; reason: string };
 
@@ -166,8 +161,8 @@ export type ArrSyncStatus = {
   started_at: string | null;
   finished_at: string | null;
   current_app: string | null;
-  apps: Record<string, { state: string; synced?: number; errors?: number }>;
+  apps: Record<string, import("./scans-rows").ArrAppStatusLike>;
   last_error: string | null;
-  /** Which apps have a key (that app owns its library). */
-  configured: { radarr: boolean; sonarr: boolean; lidarr: boolean };
+  /** Which apps have a key and add details to the folder scan. */
+  configured: ArrFeatures;
 };

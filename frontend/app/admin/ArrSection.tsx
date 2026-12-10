@@ -144,7 +144,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
         ok: true,
         message:
           body.api_key && !cfg.has_key
-            ? `Saved. ${library} now come from ${label}, and a sync is starting.`
+            ? `Saved. A library scan was queued. ${label} adds details when it is reachable.`
             : "Saved.",
       });
     } catch (err) {
@@ -156,7 +156,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
 
   async function removeKey() {
     if (busy) return;
-    if (!window.confirm(`Remove the ${label} key? ${library} go back to the folder scan.`)) return;
+    if (!window.confirm(`Remove the ${label} key? ${library} keep their folder scan and lose the ${label} details.`)) return;
     setBusy("remove");
     setResult(null);
     try {
@@ -168,7 +168,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
         ok: true,
         message: now?.configured
           ? "Removed. The key from Setup (.env) is used again."
-          : `Removed. ${library} go back to the folder scan.`,
+          : `Removed. ${library} keep their folder scan.`,
       });
     } catch (err) {
       setResult({ ok: false, message: errorText(err, "Could not remove.") });
@@ -185,8 +185,8 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
     <div className="rounded-lg border border-line p-4">
       <h3 className="text-sm font-semibold text-ink">{label}</h3>
       <p className="mt-1 text-xs text-ink-2">
-        Setting a {label} key hands {library} from the folder scan to {label}. Remove the key to go back to the
-        folder scan.
+        Setting a {label} key adds its details (ids, monitored state, art) to {library}. The folder scan still
+        builds the library; if {label} is down the scan finishes and says so.
       </p>
 
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
@@ -204,7 +204,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
             ) : null}
           </>
         ) : (
-          <span className="text-warning">not set ({library} use the folder scan)</span>
+          <span className="text-warning">not set ({library} use the folder scan only)</span>
         )}
       </div>
 
@@ -374,7 +374,7 @@ function WebhookBlock() {
       <h3 className="text-sm font-semibold text-ink">Webhooks</h3>
       <p className="mt-1 text-xs text-ink-2">
         Optional. With a webhook, a movie, show or album shows up here seconds after the app imports it, instead of at
-        the next sync. In each app open Settings &rsaquo; Connect &rsaquo; Add &rsaquo; Webhook, paste the address,
+        the next scheduled scan. In each app open Settings &rsaquo; Connect &rsaquo; Add &rsaquo; Webhook, paste the address,
         set Method to POST, and paste the token as the Password (any user name). Radarr and Sonarr can also send it in
         a header named X-Arr-Webhook-Token.
       </p>

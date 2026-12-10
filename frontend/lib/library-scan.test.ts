@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   SCAN_POLL_MS, SCANNING_TEXT, countsText, emptyLibraryText, mvCountsText, mvScanHeadline,
-  ofTotalText, scanHeadline, scanPercent, shouldPollScan, showArrSync,
+  ofTotalText, scanHeadline, scanPercent, shouldPollScan,
 } from "./library-scan.ts";
 
 test("empty library pages say a scan is running while one is", () => {
@@ -21,14 +21,6 @@ test("empty library pages keep today's text when no scan is running", () => {
   assert.equal(emptyLibraryText("tv", false), "No TV shows in the library yet.");
   assert.equal(emptyLibraryText("artists", false), "No artists in the library yet.");
   assert.equal(emptyLibraryText("albums", false), "No albums in the library yet.");
-});
-
-test("the *arr sync button shows only when Radarr, Sonarr or Lidarr is set up", () => {
-  assert.equal(showArrSync(undefined), false);
-  assert.equal(showArrSync(null), false);
-  assert.equal(showArrSync({ radarr: false, sonarr: false, lidarr: false }), false);
-  assert.equal(showArrSync({ radarr: true, sonarr: false, lidarr: false }), true);
-  assert.equal(showArrSync({ radarr: false, sonarr: false, lidarr: true }), true);
 });
 
 test("the status block polls every 3 seconds while a scan runs and stops when idle", () => {

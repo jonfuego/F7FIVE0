@@ -29,6 +29,10 @@ import type {
 
 type Draft = Record<LibraryFolderKind, string[]>;
 
+const DETAILS_APP: Partial<Record<LibraryFolderKind, string>> = {
+  movies: "Radarr", tv: "Sonarr", music: "Lidarr",
+};
+
 const HINT: Record<LibraryFolderKind, string> = {
   movies: "The same movie in two folders shows up once, with a Version picker.",
   tv: "Shows merge across folders: seasons on two drives make one show.",
@@ -245,7 +249,9 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-sm font-medium text-ink">{lib.label}</h3>
                 <span className="text-xs text-ink-3">
-                  {lib.arr_managed ? "Managed by your *arr app; these folders aren't scanned." : HINT[kind]}
+                  {lib.arr_managed && DETAILS_APP[kind]
+                    ? `Scanned by F7FIVE0. ${DETAILS_APP[kind]} adds details when it is reachable.`
+                    : HINT[kind]}
                 </span>
               </div>
               <ul className="mt-2 space-y-1.5">
