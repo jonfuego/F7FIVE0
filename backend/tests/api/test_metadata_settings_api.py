@@ -10,8 +10,8 @@ from app.services import tmdb_key
 def _patch(monkeypatch, ok: bool = True):
     monkeypatch.setattr(settings, "tmdb_api_key", "")
     monkeypatch.setattr(tmdb_key, "check", lambda key, client=None: tmdb_key.KeyCheck(ok, "TMDB accepted the key." if ok else "TMDB rejected that key."))
-    calls = {"sync": 0, "enrich": []}
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: calls.__setitem__("sync", calls["sync"] + 1))
+    calls = {"sync": [], "enrich": []}
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full": calls["sync"].append((only, mode)))
     monkeypatch.setattr(scheduler, "schedule_enrich_movie", lambda mid: calls["enrich"].append(mid))
     return calls
 
@@ -30,7 +30,7 @@ def test_save_and_remove_key(client, db_session, monkeypatch):
     assert r.status_code == 200, r.text
     tmdb = r.json()["tmdb"]
     assert tmdb["configured"] and tmdb["source"] == "admin" and tmdb["masked"].endswith("cdef")
-    assert calls["sync"] == 1 and calls["enrich"] == [stale.id]
+    assert calls["sync"] == [(None, "full")] and calls["enrich"] == [stale.id]
     assert client.get("/api/admin/reminders").json() == []
 
     r = client.delete("/api/admin/metadata/tmdb")

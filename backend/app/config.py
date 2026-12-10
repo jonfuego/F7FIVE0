@@ -213,10 +213,9 @@ class Settings(BaseSettings):
     library_root_music_videos: str = ""
     library_root_podcasts: str = ""
 
-    # How often the folder scanner walks libraries that have no *arr
-    # (see app/services/scan_library.py). The walk is incremental: only new
-    # or changed files are probed.
-    folder_scan_interval_minutes: int = 30
+    # How often the folder scanner walks the libraries. The walk is incremental:
+    # only new or changed files are probed. Configured *arr apps add details.
+    folder_scan_interval_minutes: int = 15
 
     # Podcasts. How often the feeds of the shows people follow are checked for
     # new episodes (minutes; the scheduler never goes below 5).

@@ -280,6 +280,8 @@ def full_sync(
     db: Session,
     only: Optional[list] = None,
     on_progress: Optional[Callable[..., None]] = None,
+    *,
+    refresh: Optional[dict[str, set[int]]] = None,
 ) -> SyncStats:
     """Run a full pass across the *arr services. Returns aggregate stats.
 
@@ -289,7 +291,7 @@ def full_sync(
     runs (a failure in one, e.g. Sonarr, does not stop the others).
 
     `only` limits the pass to the named apps (still skipping any that has no
-    key). `on_progress(app, state, synced, errors, error, counts)` is told when
+    key). Apps in `refresh` fetch only the given IDs. `on_progress` is told when
     each app starts ("running"), after every saved batch, and when it ends
     ("done" or "failed"), for Admin's status. `counts` has done, total, ready,
     missing, refused and errors; `done` is the items saved.
@@ -312,7 +314,10 @@ def full_sync(
         warning = None
         state = "done"
         try:
-            runner(db, stats)
+            if refresh and label in refresh:
+                runner(db, stats, ids=sorted(refresh[label]))
+            else:
+                runner(db, stats)
             counts = progress.finish()
         except Exception as exc:
             reach = _reachability(exc)
@@ -365,22 +370,22 @@ def _warning_sentence(label: str, state: str, counts: dict, *, listed: bool) -> 
     return f"Folder scan done; {name} unreachable, details skipped."
 
 
-def _run_radarr(db: Session, stats: SyncStats) -> None:
+def _run_radarr(db: Session, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
     with RadarrClient(*arr_settings.creds("radarr")) as rc:
         rc.probe(PROBE_TIMEOUT)
-        _sync_radarr(db, rc, stats)
+        _sync_radarr(db, rc, stats, ids=ids)
 
 
-def _run_sonarr(db: Session, stats: SyncStats) -> None:
+def _run_sonarr(db: Session, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
     with SonarrClient(*arr_settings.creds("sonarr")) as sc:
         sc.probe(PROBE_TIMEOUT)
-        _sync_sonarr(db, sc, stats)
+        _sync_sonarr(db, sc, stats, ids=ids)
 
 
-def _run_lidarr(db: Session, stats: SyncStats) -> None:
+def _run_lidarr(db: Session, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
     with LidarrClient(*arr_settings.creds("lidarr")) as lc:
         lc.probe(PROBE_TIMEOUT)
-        _sync_lidarr(db, lc, stats)
+        _sync_lidarr(db, lc, stats, ids=ids)
 
 
 # ---------------------------------------------------------------------------
@@ -407,9 +412,13 @@ def _resolve_requests(db: Session, kind: str, external_id) -> None:
     )
 
 
-def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats) -> None:
-    movies = rc.list_movies()
-    _begin_app(stats, len(movies))
+def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
+    if ids is None:
+        movies = rc.list_movies()
+        _begin_app(stats, len(movies))
+    else:
+        movies = (rc.get_movie(arr_id) for arr_id in ids)
+        _begin_app(stats, len(ids))
     for payload in movies:
         _upsert_movie(db, payload, stats, throttle=True)
         _tick(stats)
@@ -597,9 +606,13 @@ def _upsert_movie(
 # ---------------------------------------------------------------------------
 # Sonarr
 # ---------------------------------------------------------------------------
-def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats) -> None:
-    series_list = sc.list_series()
-    _begin_app(stats, len(series_list))
+def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
+    if ids is None:
+        series_list = sc.list_series()
+        _begin_app(stats, len(series_list))
+    else:
+        series_list = (sc.get_series(arr_id) for arr_id in ids)
+        _begin_app(stats, len(ids))
     for s_payload in series_list:
         sonarr_series_id = s_payload.get("id")
         if sonarr_series_id is None:
@@ -854,9 +867,13 @@ def _upsert_episode(
 # ---------------------------------------------------------------------------
 # Lidarr
 # ---------------------------------------------------------------------------
-def _sync_lidarr(db: Session, lc: LidarrClient, stats: SyncStats) -> None:
-    artists = lc.list_artists()
-    _begin_app(stats, len(artists))
+def _sync_lidarr(db: Session, lc: LidarrClient, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
+    if ids is None:
+        artists = lc.list_artists()
+        _begin_app(stats, len(artists))
+    else:
+        artists = (lc.get_artist(arr_id) for arr_id in ids)
+        _begin_app(stats, len(ids))
     for a_payload in artists:
         _sync_one_artist(db, lc, a_payload, stats, throttle=True)
         db.flush()

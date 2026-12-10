@@ -494,3 +494,24 @@ def test_no_arr_job_is_registered_and_the_heartbeat_asks_for_a_pass(monkeypatch)
 def test_bad_mode_is_refused():
     with pytest.raises(ValueError):
         scheduler.request_pass(["movies"], "sideways")
+
+
+def test_scheduler_registers_one_folder_heartbeat_at_the_approved_default(monkeypatch):
+    from app.config import Settings, settings
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    default = Settings.model_fields["folder_scan_interval_minutes"].default
+    monkeypatch.setattr(settings, "folder_scan_interval_minutes", default)
+    monkeypatch.setattr(scheduler, "_scheduler", None)
+    monkeypatch.setattr(scheduler, "ensure_worker", lambda: None)
+    start = BackgroundScheduler.start
+    monkeypatch.setattr(BackgroundScheduler, "start", lambda self: start(self, paused=True))
+    try:
+        service = scheduler.start()
+        assert service.get_job("arr_full_sync") is None
+        heartbeat = service.get_job(scheduler.JOB_FOLDER_SCAN)
+        assert heartbeat.func is scheduler._heartbeat
+        assert heartbeat.trigger.interval.total_seconds() == 900
+        assert service.get_job(scheduler.JOB_PASS_WATCHDOG).func is scheduler.ensure_worker
+    finally:
+        scheduler.shutdown(wait=True)

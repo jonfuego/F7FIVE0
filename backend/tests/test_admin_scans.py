@@ -161,12 +161,11 @@ def test_the_arr_sync_post_for_one_app_runs_only_that_app(authed, monkeypatch):
     _no_arr(monkeypatch)
     _set_key(monkeypatch, "lidarr")
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_arr_sync_now", lambda apps: queued.append(apps))
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: queued.append("full"))
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full": queued.append((only, mode)))
 
     r = client.post("/api/sync/run?app=lidarr", headers=admin_h)
     assert r.status_code == 202, r.text
-    assert queued == [["lidarr"]], "no full sync, no folder scan"
+    assert queued == [(["music"], "details")], "no folder scan"
     assert r.json()["state"] == "running" and r.json()["apps"]["lidarr"]["state"] == "queued"
 
     assert client.post("/api/sync/run?app=lidarr", headers=admin_h).status_code == 409
@@ -181,7 +180,7 @@ def test_the_arr_sync_post_refuses_an_app_with_no_key_or_an_unknown_one(authed, 
     client, admin_h, _member_h = authed
     _no_arr(monkeypatch)
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_arr_sync_now", lambda apps: queued.append(apps))
+    monkeypatch.setattr(scheduler, "request_pass", lambda *args, **kwargs: queued.append((args, kwargs)))
     r = client.post("/api/sync/run?app=radarr", headers=admin_h)
     assert r.status_code == 400 and r.json()["detail"] == "app_not_configured"
     r = client.post("/api/sync/run?app=plex", headers=admin_h)
@@ -189,13 +188,13 @@ def test_the_arr_sync_post_refuses_an_app_with_no_key_or_an_unknown_one(authed, 
     assert queued == []
 
 
-def test_the_arr_sync_post_with_no_app_is_the_old_full_sync(authed, monkeypatch):
+def test_the_arr_sync_post_with_no_app_queues_one_full_pass(authed, monkeypatch):
     client, admin_h, _member_h = authed
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: queued.append("full"))
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full": queued.append((only, mode)))
     r = client.post("/api/sync/run", headers=admin_h)
     assert r.status_code == 202 and r.json() == {"status": "enqueued"}
-    assert queued == ["full"]
+    assert queued == [(None, "full")]
 
 
 def test_the_arr_sync_job_writes_running_per_app_then_idle(file_db, monkeypatch):

@@ -45,7 +45,7 @@ from app.models.podcast import Podcast, PodcastEpisode, PodcastEpisodeProgress
 from app.models.track_play import TrackPlay
 from app.models.tv import Episode, Series
 from app.models.user import User
-from app.services import arr_settings, history_keys, library_access, scan_status
+from app.services import arr_library_map, arr_settings, history_keys, library_access, scan_status
 from app.services.bio_excerpt import bio_excerpt
 from app.services.season_art import season_poster_urls
 from app.services.version_pick import sort_versions
@@ -2225,14 +2225,14 @@ def trigger_sync_now(
     db: Annotated[Session, Depends(get_db)],
     app: Annotated[Optional[list[str]], Query()] = None,
 ) -> dict:
-    """Fire an *arr sync immediately. Returns 202; the job runs async.
+    """Queue a library pass and return 202.
 
-    With no `app` it is the full sync as before (every app that has a key, then
-    a folder scan). `?app=lidarr` (repeatable) syncs just those apps and
+    With no `app`, scan all folders before updating details from configured apps.
+    `?app=lidarr` (repeatable) refreshes details for just those apps and
     nothing else: 400 for an unknown app or one with no key, 409 while an *arr
     sync is already running. Poll GET /admin/library/arr-sync to watch it."""
     if not app:
-        scheduler.trigger_full_sync_now()
+        scheduler.request_pass(only=None, mode="full")
         return {"status": "enqueued"}
     unknown = set(app) - set(arr_settings.APPS)
     if unknown:
@@ -2244,7 +2244,7 @@ def trigger_sync_now(
         raise HTTPException(status_code=409, detail="scan_running")
     db.commit()
     try:
-        scheduler.trigger_arr_sync_now(apps)
+        scheduler.request_pass(only=[arr_library_map.APP_KIND[a] for a in apps], mode="details")
     except Exception as exc:
         log.exception("could not queue the *arr sync")
         scan_status.arr_finish(db, "The sync could not be started.")

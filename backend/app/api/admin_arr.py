@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app import scheduler
 from app.api.deps import get_db, require_admin
 from app.models.user import User
-from app.services import android_app, arr_settings
+from app.services import android_app, arr_library_map, arr_settings
 from app.services.arr import LidarrClient, RadarrClient, SonarrClient
 from app.services.arr._base import ArrAuthError, ArrClientError, ArrUnreachableError, _ArrClient
 from app.config import settings
@@ -187,11 +187,11 @@ def _resolve(db: Session, app: str, body: Optional[ArrTestIn]) -> tuple[str, str
     return url, typed_key or arr_settings.api_key(app, db)
 
 
-def _owns_changed(before: bool, after: bool, *, force: bool = False) -> None:
-    """A key being set or removed moves a library between the *arr sync and the
-    folder scan. Start both so the library follows right away."""
+def _queue_on_key_change(app: ArrApp, before: str, *, force: bool = False) -> None:
+    """Refresh just this library when its effective details key changes."""
+    after = arr_settings.api_key(app)
     if force or before != after:
-        scheduler.trigger_full_sync_now()
+        scheduler.request_pass(only=[arr_library_map.APP_KIND[app]], mode="full")
 
 
 # -- webhook token (declared before /{app} routes so "webhook" is never an app) ---
@@ -283,12 +283,11 @@ def put_arr_settings(
     _admin: Annotated[User, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
-    """Save what is given. Saving a key hands this library from the folder scan
-    to the app; a sync starts at once. Nothing is checked against the app here:
-    the Test button does that."""
+    """Save what is given. Saving a key queues a scan and details for this
+    library. The Test button checks the connection separately."""
     if app not in arr_settings.REQUEST_APPS and (body.quality_profile_id is not None or body.root_folder is not None):
         raise HTTPException(status_code=422, detail="Lidarr has no request settings.")
-    before = arr_settings.configured(app)
+    before = arr_settings.api_key(app)
     arr_settings.save(
         db, app,
         url=_clean_url(body.url) if (body.url or "").strip() else ("" if body.url is not None else None),
@@ -298,7 +297,7 @@ def put_arr_settings(
     )
     db.commit()
     # A new key (or a changed one) starts a sync; so does a key appearing.
-    _owns_changed(before, arr_settings.configured(app), force=bool((body.api_key or "").strip()))
+    _queue_on_key_change(app, before, force=bool((body.api_key or "").strip()))
     log.info("%s settings saved from the admin page", app)
     return _all_out(db)
 
@@ -309,12 +308,12 @@ def delete_arr_key(
     _admin: Annotated[User, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
-    """Remove the saved API key. The library goes back to the folder scan
-    unless `.env` still has a key for this app."""
-    before = arr_settings.configured(app)
+    """Remove the saved API key. Folder scanning continues; details use the
+    `.env` fallback key if present."""
+    before = arr_settings.api_key(app)
     arr_settings.clear_key(db, app)
     db.commit()
-    _owns_changed(before, arr_settings.configured(app))
+    _queue_on_key_change(app, before)
     return _all_out(db)
 
 
@@ -325,10 +324,10 @@ def delete_arr_settings(
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
     """Remove everything saved for the app (key, URL, profile, root folder)."""
-    before = arr_settings.configured(app)
+    before = arr_settings.api_key(app)
     arr_settings.clear(db, app)
     db.commit()
-    _owns_changed(before, arr_settings.configured(app))
+    _queue_on_key_change(app, before)
     return _all_out(db)
 
 

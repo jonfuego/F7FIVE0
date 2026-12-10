@@ -74,6 +74,7 @@ _cond = threading.Condition()
 _all_mode: Optional[str] = None          # None | "details" | "full"
 _lib_mode: dict = {}                     # library -> "details" | "full"
 _refresh: set = set()                    # {(app, arr_id)} from webhooks
+_broad_details: set[str] = set()          # named requests for all details, not just webhook IDs
 _stop = False
 _worker: Optional[threading.Thread] = None
 _busy = False                            # informational only, never read to dispatch
@@ -114,7 +115,7 @@ def _arr_status(fn, *args, **kwargs) -> None:
         db.close()
 
 
-def _arr_details_body(names: list) -> None:
+def _arr_details_body(names: list, refresh: Optional[dict[str, set[int]]] = None) -> None:
     """The *arr details stage for these apps. Owns its own sessions and writes
     the *arr sync status (`arr_sync_status`) along the way. Only `run_pass`
     calls it, under the pass lock, so it never overlaps a scan."""
@@ -133,7 +134,7 @@ def _arr_details_body(names: list) -> None:
         # wrap the pass in one commit-on-exit block.
         db = SessionLocal()
         try:
-            stats = sync.full_sync(db, only=names, on_progress=progress)
+            stats = sync.full_sync(db, only=names, on_progress=progress, refresh=refresh)
             db.commit()
         finally:
             db.close()
@@ -307,10 +308,11 @@ class _Batch:
     """What the worker took from the pending state: the raw request union (kept
     so a deferred batch can be merged back unchanged), not yet resolved."""
 
-    def __init__(self, all_mode: Optional[str], lib_mode: dict, refresh: set) -> None:
+    def __init__(self, all_mode: Optional[str], lib_mode: dict, refresh: set, broad_details=()) -> None:
         self.all_mode = all_mode
         self.lib_mode = dict(lib_mode)
         self.refresh = set(refresh)
+        self.broad_details = set(broad_details)
 
     def modes(self) -> dict:
         return _effective_modes(self.all_mode, self.lib_mode)
@@ -344,7 +346,19 @@ def _execute_batch(batch: "_Batch") -> None:
     apps = [LIBRARY_APP[lib] for lib in ARR_LIBRARIES
             if lib in modes and arr_settings.configured(LIBRARY_APP[lib])]
     if apps:
-        _arr_details_body(apps)
+        # A broad request still needs its full details stage when it coalesces
+        # with a webhook for the same library.
+        targeted: dict[str, set[int]] = {}
+        if batch.all_mode is None:
+            for lib, app in LIBRARY_APP.items():
+                if lib not in batch.broad_details:
+                    ids = {arr_id for source, arr_id in batch.refresh if source == app}
+                    if ids:
+                        targeted[app] = ids
+        if targeted:
+            _arr_details_body(apps, targeted)
+        else:
+            _arr_details_body(apps)
     if has_music_videos or modes.get("music_videos") == "full":
         _run_music_videos_scan()
     # One harmless real live-channel event, proving the hub end to end: the
@@ -392,14 +406,17 @@ def request_pass(only: Optional[list] = None, mode: str = "full", refresh=()) ->
     global _all_mode
     if mode not in ("details", "full"):
         raise ValueError(f"unknown pass mode: {mode!r}")
+    refresh = {tuple(pair) for pair in refresh}
+    targeted_apps = {app for app, _ in refresh}
     with _cond:
         if only is None:
             _all_mode = max(_all_mode, mode, key=lambda m: _MODE_RANK[m])
         else:
             for name in only:
                 _lib_mode[name] = max(_lib_mode.get(name), mode, key=lambda m: _MODE_RANK[m])
-        for pair in refresh:
-            _refresh.add(tuple(pair))
+                if name in LIBRARY_APP and LIBRARY_APP[name] not in targeted_apps:
+                    _broad_details.add(name)
+        _refresh.update(refresh)
         _cond.notify_all()
     ensure_worker()
 
@@ -411,10 +428,11 @@ def _has_pending() -> bool:
 def _take_pending() -> "_Batch":
     """Swap the pending union for an empty one. Caller holds `_cond`."""
     global _all_mode
-    batch = _Batch(_all_mode, _lib_mode, _refresh)
+    batch = _Batch(_all_mode, _lib_mode, _refresh, _broad_details)
     _all_mode = None
     _lib_mode.clear()
     _refresh.clear()
+    _broad_details.clear()
     return batch
 
 
@@ -426,6 +444,7 @@ def _merge_back(batch: "_Batch") -> None:
     for name, mode in batch.lib_mode.items():
         _lib_mode[name] = max(_lib_mode.get(name), mode, key=lambda m: _MODE_RANK[m])
     _refresh.update(batch.refresh)
+    _broad_details.update(batch.broad_details)
 
 
 def _worker_loop() -> None:
@@ -518,6 +537,7 @@ def reset_queue_for_tests() -> None:
         _all_mode = None
         _lib_mode.clear()
         _refresh.clear()
+        _broad_details.clear()
         _stop = False
         _worker = None
         _busy = False
