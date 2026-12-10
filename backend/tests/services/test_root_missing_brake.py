@@ -158,3 +158,71 @@ def test_exact_half_and_parser_rejected_exists(db_session, tmp_path, monkeypatch
     stats = scan_library.FolderScanStats()
     assert root_missing_brake.allow_missing(db, str(other), {f.path for f in more[:2]}, stats, state)
     assert stats.warnings == []
+
+
+def test_new_ready_files_cannot_release_an_unproven_root(db_session, tmp_path, monkeypatch):
+    db = db_session
+    root = tmp_path / "root"
+    folder = _root(db, root)
+    original = _known(db, root, 4)
+    for mf in original:
+        Path(mf.path).unlink()
+    key = f"folder_base_baseline:{folder.id}"
+    assert len(_scan(db, monkeypatch).warnings) == 1
+
+    # The scan may discover and promote files during a braked pass.
+    for i in range(2):
+        (root / f"New arrival {i}.mkv").write_bytes(b"fake")
+    monkeypatch.setattr(scan_library, "_probe", lambda mf, stats: setattr(mf, "scan_state", ScanState.ready))
+    scan_library.scan_movies(db)
+    assert len(db.scalars(select(MediaFile).where(MediaFile.scan_state == ScanState.ready)).all()) == 6
+    db.expire_all()
+    stats = scan_library.scan_movies(db)
+    assert len(stats.warnings) == 1 and "Found 0 of 4" in stats.warnings[0]
+    assert all(mf.scan_state == ScanState.ready for mf in original)
+    assert set(db.get(AppSetting, key).value["known_ready_ids"]) == {str(mf.id) for mf in original}
+
+
+def test_save_snapshots_new_roots_before_the_first_walk(db_session, tmp_path):
+    db = db_session
+    populated, empty = tmp_path / "populated", tmp_path / "empty"
+    populated.mkdir()
+    files = _known(db, populated, 2)
+    files[1].scan_state = ScanState.pending
+    library_folders.save(db, {"movies": [str(populated), str(empty)]})
+    db.commit()
+    db.expire_all()
+    rows = {row.path: row for row in db.scalars(select(LibraryFolder))}
+    populated_key = f"folder_base_baseline:{rows[str(populated)].id}"
+    state = db.get(AppSetting, populated_key)
+    assert state is not None
+    assert state.value["state"] == "unproven"
+    assert state.value["known_ready"] == 1
+    assert state.value["known_ready_ids"] == [str(files[0].id)]
+    state = db.get(AppSetting, f"folder_base_baseline:{rows[str(empty)].id}")
+    assert state.value["state"] == "healthy"
+    assert state.value["known_ready_ids"] == []
+
+
+def test_save_keeps_membership_for_retained_and_retired_root_ids(db_session, tmp_path):
+    db = db_session
+    root = tmp_path / "root"
+    folder = _root(db, root)
+    files = _known(db, root, 2)
+    key = f"folder_base_baseline:{folder.id}"
+    library_folders.save(db, {"movies": [str(root)]})
+    state = db.get(AppSetting, key)
+    assert state is not None
+    original = state.value
+    spelling = str(root) + "/"
+    files[1].scan_state = ScanState.error
+    library_folders.save(db, {"movies": [spelling]})
+    assert db.get(LibraryFolder, folder.id).path == spelling
+    assert db.get(AppSetting, key).value == {**original, "path": spelling}
+    library_folders.save(db, {})
+    assert db.get(AppSetting, key).value == {**original, "path": spelling}
+    library_folders.save(db, {"movies": [str(root)]})
+    new = db.scalar(select(LibraryFolder))
+    assert new.id != folder.id
+    new_state = db.get(AppSetting, f"folder_base_baseline:{new.id}").value
+    assert new_state["state"] == "healthy" and new_state["known_ready_ids"] == []

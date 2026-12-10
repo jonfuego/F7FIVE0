@@ -256,6 +256,8 @@ def save(db: Session, proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     that was removed are marked missing, which takes their items out of the
     library; watch history stays, and adding the folder back restores them.
     The folder scan owns existence, so this holds whatever the *arr keys say."""
+    from app.services import root_missing_brake
+
     clean = validate(proposed)
     before = all_folders(db)
     # Match across ALL libraries of a kind. Folder ids are the identity of
@@ -331,6 +333,7 @@ def save(db: Session, proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     for mf, lib_id in restamps:
         mf.library_id = lib_id
     db.flush()
+    root_missing_brake.initialize_saved(db)
     return clean
 
 
