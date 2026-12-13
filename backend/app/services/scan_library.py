@@ -72,7 +72,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
 from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Season, Series
-from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, metadata_locks, root_missing_brake, tmdb_key
+from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, library_scope, metadata_locks, root_missing_brake, tmdb_key
 from app.services.credits import parse_credit, resolve_artist
 from app.services.path_map import translate as translate_path
 
@@ -1058,8 +1058,11 @@ def scan_tv(
     batch = _Batcher(db, "tv", stats, on_progress)
     art_done: set = set()
     baselines = root_missing_brake.prepare(db, "tv")
+    # A series that already has files in two libraries is reported and left as it is (library_scope).
+    shared = library_scope.shared_parents(db, "series")
+    stats.warnings.extend(library_scope.shared_notes(db, "series", shared))
     for _ri, root in _reachable(library_folders.folders(db, "tv"), "tv"):
-        _scan_tv_root(db, root, art_done, stats, batch, baselines)
+        _scan_tv_root(db, root, art_done, stats, batch, baselines, shared)
     db.flush()
     stats.log_summary("tv")
     batch.commit()
@@ -1072,12 +1075,42 @@ def show_folders(root: str) -> Iterator[str]:
             yield show_name
 
 
-def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
+def _leave_shared_episodes(
+    db: Session, episodes: list, shared: dict, lib_id, seen: set, stats: FolderScanStats, batch: _Batcher,
+) -> list:
+    """Files that a series spanning two libraries already owns stay with it, untouched but for the usual file
+    refresh: they are not moved onto a library-local series. Returns the files that are left to place."""
+    rest = []
+    for fe in episodes:
+        path = _store_path(fe.path)
+        ref = _existing_ref(db, path, MediaKind.episode)
+        ep = db.get(Episode, ref) if ref is not None else None
+        if ep is not None and ep.series_id in shared:
+            seen.add(path)
+            _upsert_file(db, kind=MediaKind.episode, ref_id=ep.id, path=path, stats=stats, library_id=lib_id)
+            batch.item_done()
+        else:
+            rest.append(fe)
+    return rest
+
+
+def _tv_usable(db: Session, series: Optional[Series], lib_id) -> bool:
+    """A series found by TMDB id or title is this library's only when none of its files sit in another library."""
+    return series is not None and library_scope.only_in(library_scope.series_libs(db, series.id), lib_id)
+
+
+def _scan_tv_root(
+    db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher, baselines=None,
+    shared: Optional[dict] = None,
+) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
+    shared = library_scope.shared_parents(db, "series") if shared is None else shared
     for show_name in show_folders(root):
         show_dir = os.path.join(root, show_name)
         episodes = list(discover_show(show_dir))
+        if shared:
+            episodes = _leave_shared_episodes(db, episodes, shared, lib_id, seen, stats, batch)
         if not episodes:
             continue
         title, year = _show_title_year(show_name)
@@ -1090,9 +1123,12 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
         # pulls the episode off the old per-episode series. A normal show folder
         # resolves through an episode we already indexed first, so an enriched
         # or renamed series keeps its rows instead of spawning a duplicate.
+        # Series of another library, and series spanning two, are never picked by id or title (library_scope):
+        # this folder gets a series of its own library instead.
         series = None
         if tmdb_tag:
-            series = db.scalar(select(Series).where(Series.tmdb_id == tmdb_tag))
+            held = db.scalar(select(Series).where(Series.tmdb_id == tmdb_tag))
+            series = held if _tv_usable(db, held, lib_id) else None
         if series is None and not scene_named:
             for fe in episodes:
                 ref = _existing_ref(db, _store_path(fe.path), MediaKind.episode)
@@ -1101,16 +1137,19 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
                     series = db.get(Series, ep.series_id)
                     break
         if series is None:
-            series = db.scalars(select(Series).where(
+            series = next((s for s in db.scalars(select(Series).where(
                 func.lower(Series.title) == title.lower(), Series.sonarr_id.is_(None),
-            )).first()
+            )).all() if _tv_usable(db, s, lib_id)), None)
         new = series is None
         if new:
             series = Series(title=title, added_at=_mtime(show_dir) or datetime.now(timezone.utc))
             db.add(series)
-        if tmdb_tag and series.tmdb_id is None:
-            series.tmdb_id = tmdb_tag
         db.flush()
+        if tmdb_tag and series.tmdb_id is None and db.scalar(
+            select(Series.id).where(Series.tmdb_id == tmdb_tag, Series.id != series.id)
+        ) is None:
+            series.tmdb_id = tmdb_tag
+            db.flush()
         stats.series += int(new)
 
         match = None
@@ -1321,6 +1360,11 @@ def scan_music(
     batch = _Batcher(db, "music", stats, on_progress)
     cache = _MusicCache()
     baselines = root_missing_brake.prepare(db, "music")
+    # An artist or album that already has files in two libraries is reported and left as it is (library_scope).
+    shared_artists = library_scope.shared_parents(db, "artist")
+    cache.shared_artists = set(shared_artists)
+    stats.warnings.extend(library_scope.shared_notes(db, "artist", shared_artists))
+    stats.warnings.extend(library_scope.shared_notes(db, "album"))
     for _ri, root in _reachable(library_folders.folders(db, "music"), "music"):
         _scan_music_root(db, root, cache, stats, batch, baselines)
     db.flush()
@@ -1335,10 +1379,12 @@ class _MusicCache:
     albums: dict = None  # type: ignore[assignment]
     album_art_done: set = None  # type: ignore[assignment]
     artist_art_done: set = None  # type: ignore[assignment]
+    shared_artists: set = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self.artists, self.albums = {}, {}
         self.album_art_done, self.artist_art_done = set(), set()
+        self.shared_artists = set()
 
 
 def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
@@ -1389,16 +1435,37 @@ def _import_one_track(
     # target and is not recreated on a rescan. resolve_artist rewrites the name
     # and mbid to the target's own when an alias matched.
     res_name, res_mbid, _aliased = resolve_artist(db, name=ft.artist, mbid=ft.artist_mbid)
-    akey = res_name.lower()
+
+    # A file that an artist spanning two libraries already owns stays with it: no new artist or album is made
+    # for it and its track is not moved (library_scope). Its file is refreshed as usual.
+    path = _store_path(ft.path)
+    if cache.shared_artists:
+        ref = _existing_ref(db, path, MediaKind.track)
+        owned = db.get(Track, ref) if ref is not None else None
+        owner_album = db.get(Album, owned.album_id) if owned is not None else None
+        if owner_album is not None and owner_album.artist_id in cache.shared_artists:
+            seen.add(path)
+            _upsert_file(db, kind=MediaKind.track, ref_id=owned.id, path=path, stats=stats, library_id=library_id)
+            return
+
+    # Artists and albums are matched inside one library: one that has a file in another library (including
+    # one spanning two) is never picked by MBID or name, so a library-local row is made instead. Its MBID is
+    # left empty when the other row holds it (the column is unique).
+    def _usable(row, libs_of) -> bool:
+        return row is not None and library_scope.only_in(libs_of(db, row.id), library_id)
+
+    akey = (library_id, res_name.lower())
     artist = artists.get(akey)
     if artist is None:
         if res_mbid:
-            artist = db.scalar(select(Artist).where(Artist.mbid == res_mbid))
+            held = db.scalar(select(Artist).where(Artist.mbid == res_mbid))
+            artist = held if _usable(held, library_scope.artist_libs) else None
         if artist is None:
-            artist = db.scalars(select(Artist).where(func.lower(Artist.name) == akey)).first()
+            artist = next((a for a in db.scalars(select(Artist).where(
+                func.lower(Artist.name) == res_name.lower())).all() if _usable(a, library_scope.artist_libs)), None)
         if artist is None:
             artist = Artist(name=res_name)
-            if res_mbid:
+            if res_mbid and db.scalar(select(Artist.id).where(Artist.mbid == res_mbid)) is None:
                 artist.mbid = res_mbid
             db.add(artist)
             db.flush()
@@ -1411,12 +1478,13 @@ def _import_one_track(
     album = albums.get(bkey)
     if album is None:
         if ft.album_mbid:
-            album = db.scalar(select(Album).where(Album.mbid == ft.album_mbid))
+            held = db.scalar(select(Album).where(Album.mbid == ft.album_mbid))
+            album = held if _usable(held, library_scope.album_libs) else None
         if album is None:
             album = db.scalars(select(Album).where(Album.artist_id == artist.id, func.lower(Album.title) == ft.album.lower())).first()
         if album is None:
             album = Album(artist_id=artist.id, title=ft.album)
-            if ft.album_mbid:
+            if ft.album_mbid and db.scalar(select(Album.id).where(Album.mbid == ft.album_mbid)) is None:
                 album.mbid = ft.album_mbid
             if ft.year:
                 album.release_date = date(ft.year, 1, 1)
@@ -1435,7 +1503,6 @@ def _import_one_track(
     if ft.credited_as and not album.credited_as:
         album.credited_as = ft.credited_as
 
-    path = _store_path(ft.path)
     seen.add(path)
     track = None
     ref = _existing_ref(db, path, MediaKind.track)

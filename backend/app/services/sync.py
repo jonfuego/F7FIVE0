@@ -734,13 +734,33 @@ def _match_series(
     # by an id or a title counts when it is present in the same library.
     library = library_scope.record_library(db, "sonarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
 
+    # A series whose files already sit in two libraries is never used (library_scope): it is reported, once per
+    # record, and the record meets only rows of its own library. The Sonarr id is unique, so a row that holds it
+    # and is not this library's alone cannot be adopted nor left beside a new row: the record is refused.
+    noted: set = set()
+
+    def usable(s: Optional[Series], by_id: bool = False) -> bool:
+        if s is None or library is None:
+            return s is not None
+        libs = library_scope.series_libs(db, s.id)
+        if library_scope.spans(libs) and s.id not in noted:
+            noted.add(s.id)
+            _series_conflict(stats, payload, library_scope.shared_why(db, "series", s.id, s.title, libs))
+        return not library_scope.spans(libs) and (library_scope.only_in(libs, library) if by_id else True)
+
     if sonarr_id is not None:
-        add(db.scalar(select(Series).where(Series.sonarr_id == sonarr_id)))
+        holder = db.scalar(select(Series).where(Series.sonarr_id == sonarr_id))
+        if holder is not None:
+            if not usable(holder, by_id=True):
+                if holder.id not in noted:
+                    _series_conflict(stats, payload, "the Sonarr id is held by a row whose files are in another library")
+                return None, True
+            add(holder)
     for owner in path_key.owner_rows(db, MediaKind.episode, paths):
         if not library_scope.owner_in_library(owner, library):
             continue
         ep = db.get(Episode, owner.ref_id)
-        if ep is not None:
+        if ep is not None and usable(db.get(Series, ep.series_id)):
             add(db.get(Series, ep.series_id))
     if not paths and library is not None:
         # No episode file reported (a file-less Sonarr series): the series folder it reports is how a scan
@@ -754,13 +774,15 @@ def _match_series(
             ) if ep is not None
         }
         if len(owners) == 1:
-            add(db.get(Series, next(iter(owners))))
+            only = db.get(Series, next(iter(owners)))
+            if usable(only):
+                add(only)
         elif len(owners) > 1:
             stats.ambiguous += 1
     for field_name, value in (("tvdb_id", tvdb_id), ("tmdb_id", tmdb_id)):
         if value is not None:
             s = db.scalar(select(Series).where(getattr(Series, field_name) == value))
-            if s is not None and (s.id in found or library_scope.present_in(library_scope.series_libs(db, s.id), library)):
+            if s is not None and (s.id in found or (usable(s) and library_scope.present_in(library_scope.series_libs(db, s.id), library))):
                 add(s)
     rows = list(found.values())
 
@@ -772,6 +794,7 @@ def _match_series(
                     if movie_versions._normalize_title(s.title or "") == norm
                     and not (tvdb_id is not None and s.tvdb_id is not None and s.tvdb_id != tvdb_id)
                     and not (tmdb_id is not None and s.tmdb_id is not None and s.tmdb_id != tmdb_id)
+                    and usable(s)
                     and library_scope.only_in(library_scope.series_libs(db, s.id), library)]
             if len(hits) == 1:
                 stats.matched_by_name += 1
@@ -1058,18 +1081,40 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
             found.setdefault(a.id, a)
 
     library = library_scope.record_library(db, "lidarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+
+    # An artist whose files already sit in two libraries is never used (library_scope): it is reported, once per
+    # record, and the record meets only rows of its own library. The Lidarr id is unique, so a row that holds it
+    # and is not this library's alone cannot be adopted nor left beside a new row: the record is refused.
+    noted: set = set()
+
+    def usable(a) -> bool:
+        if a is None or library is None:
+            return a is not None
+        libs = library_scope.artist_libs(db, a.id)
+        if library_scope.spans(libs) and a.id not in noted:
+            noted.add(a.id)
+            _music_conflict(stats, "artist", payload, library_scope.shared_why(db, "artist", a.id, a.name, libs))
+        return not library_scope.spans(libs)
+
     if lidarr_id is not None:
-        add(db.scalar(select(Artist).where(Artist.lidarr_id == lidarr_id)))
+        holder = db.scalar(select(Artist).where(Artist.lidarr_id == lidarr_id))
+        if holder is not None:
+            if not usable(holder) or not library_scope.only_in(library_scope.artist_libs(db, holder.id), library):
+                if holder.id not in noted:
+                    _music_conflict(stats, "artist", payload, "the Lidarr id is held by a row whose files are in another library")
+                return None, True
+            add(holder)
     for owner in path_key.owner_rows(db, MediaKind.track, paths):
         if not library_scope.owner_in_library(owner, library):
             continue
         t = db.get(Track, owner.ref_id)
         alb = db.get(Album, t.album_id) if t is not None else None
-        if alb is not None:
-            add(db.get(Artist, alb.artist_id))
+        owner_artist = db.get(Artist, alb.artist_id) if alb is not None else None
+        if usable(owner_artist):
+            add(owner_artist)
     if mbid:
         a = db.scalar(select(Artist).where(Artist.mbid == mbid))
-        if a is not None and (a.id in found or library_scope.present_in(library_scope.artist_libs(db, a.id), library)):
+        if a is not None and (a.id in found or (usable(a) and library_scope.only_in(library_scope.artist_libs(db, a.id), library))):
             add(a)
     rows = list(found.values())
     if not rows:
@@ -1077,6 +1122,7 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
         hits = [a for a in db.scalars(select(Artist).where(Artist.lidarr_id.is_(None))).all()
                 if movie_versions._normalize_title(a.name or "") == norm
                 and not (mbid and a.mbid and a.mbid != mbid)
+                and usable(a)
                 and library_scope.only_in(library_scope.artist_libs(db, a.id), library)]
         if len(hits) == 1:
             stats.matched_by_name += 1
@@ -1164,15 +1210,29 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
 
     # The album's own files say its library; with none reported, the artist's (passed in by the caller).
     library = library_scope.record_library(db, "lidarr", paths) or library
+
+    # An album whose files already sit in two libraries is never used (library_scope); it is reported once.
+    noted: set = set()
+
+    def usable(a) -> bool:
+        if a is None or library is None:
+            return a is not None
+        libs = library_scope.album_libs(db, a.id)
+        if library_scope.spans(libs) and a.id not in noted:
+            noted.add(a.id)
+            _music_conflict(stats, "album", payload, library_scope.shared_why(db, "album", a.id, a.title, libs))
+        return not library_scope.spans(libs)
+
     for owner in path_key.owner_rows(db, MediaKind.track, paths):
         if not library_scope.owner_in_library(owner, library):
             continue
         t = db.get(Track, owner.ref_id)
-        if t is not None:
-            add(db.get(Album, t.album_id))
+        owner_album = db.get(Album, t.album_id) if t is not None else None
+        if usable(owner_album):
+            add(owner_album)
     if mbid:
         a = db.scalar(select(Album).where(Album.mbid == mbid))
-        if a is not None and (a.id in found or library_scope.present_in(library_scope.album_libs(db, a.id), library)):
+        if a is not None and (a.id in found or (usable(a) and library_scope.only_in(library_scope.album_libs(db, a.id), library))):
             add(a)
     if found:
         return _decide_music(db, stats, payload, "album", list(found.values()), [("mbid", mbid)],
@@ -1183,6 +1243,7 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
     norm = movie_versions._normalize_title(title)
     hits = [a for a in db.scalars(select(Album).where(Album.artist_id == artist.id))
             if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid)
+            and usable(a)
             and library_scope.only_in(library_scope.album_libs(db, a.id), library)]
     if len(hits) > 1:
         stats.ambiguous += 1

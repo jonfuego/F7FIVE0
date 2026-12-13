@@ -17,7 +17,10 @@ rows of ITS library (spec v1 6.1 step 2 and 4, v2 3.1):
 - a row found by an external id counts only when it is present in the record's
   library or owns no file at all;
 - a title-only match counts only when the row has no file in another library;
-- a fold never merges rows whose files sit in more than one library.
+- a fold never merges rows whose files sit in more than one library;
+- a TV or music parent that already spans two libraries (made before this rule) is never chosen for a library
+  by id, path or title: the scan and the *arr details stage leave it exactly as it is, make a library-local row
+  for what they find, and report the shared row (`shared_notes`). Nothing splits or moves it.
 """
 from __future__ import annotations
 
@@ -109,3 +112,67 @@ def present_in(libs: Libs, library: Optional[uuid.UUID]) -> bool:
 def only_in(libs: Libs, library: Optional[uuid.UUID]) -> bool:
     """Found by title alone: the row has no file in another library."""
     return library is None or not libs or libs <= {library}
+
+
+def spans(libs: Libs) -> bool:
+    """True when a row's files sit in more than one library (a parent made before the per-library rule)."""
+    return len(libs) > 1
+
+
+_SHARED_LABEL = {"series": "TV series", "artist": "artist", "album": "album"}
+
+
+def library_names(db: Session, libs: Libs) -> str:
+    from app.models.library import Library
+
+    names = {lib_id: name for lib_id, name in db.execute(select(Library.id, Library.name)).all()}
+    return ", ".join(sorted(names.get(lib, str(lib)) for lib in libs))
+
+
+def shared_why(db: Session, kind: str, row_id, label: Optional[str], libs: Libs) -> str:
+    """One sentence naming a shared row and its libraries, for scan warnings and *arr conflict samples."""
+    return (f"{_SHARED_LABEL.get(kind, kind)} {label!r} ({row_id}) has files in {len(libs)} libraries "
+            f"({library_names(db, libs)}); it stays one row, and new files and details go to a row of one library")
+
+
+def shared_parents(db: Session, kind: str) -> dict:
+    """{row id: its library ids} for every series, artist or album whose files sit in more than one library.
+    One query per kind; files with no library stamp say nothing."""
+    from app.models.music import Album, Track
+    from app.models.tv import Episode
+
+    if kind == "series":
+        stmt = select(Episode.series_id, MediaFile.library_id).join(
+            MediaFile, (MediaFile.kind == MediaKind.episode) & (MediaFile.ref_id == Episode.id))
+    elif kind == "album":
+        stmt = select(Track.album_id, MediaFile.library_id).join(
+            MediaFile, (MediaFile.kind == MediaKind.track) & (MediaFile.ref_id == Track.id))
+    elif kind == "artist":
+        stmt = select(Album.artist_id, MediaFile.library_id).select_from(Album).join(
+            Track, Track.album_id == Album.id).join(
+            MediaFile, (MediaFile.kind == MediaKind.track) & (MediaFile.ref_id == Track.id))
+    else:
+        raise ValueError(kind)
+    by_row: dict = {}
+    for row_id, lib in db.execute(stmt.where(MediaFile.library_id.is_not(None)).distinct()).all():
+        by_row.setdefault(row_id, set()).add(lib)
+    return {rid: libs for rid, libs in by_row.items() if spans(libs)}
+
+
+def shared_notes(db: Session, kind: str, shared: Optional[dict] = None, cap: int = 20) -> list[str]:
+    """Report lines for the shared rows of `kind` (at most `cap`, then one line with the rest)."""
+    from app.models.music import Album, Artist
+    from app.models.tv import Series
+
+    shared = shared_parents(db, kind) if shared is None else shared
+    if not shared:
+        return []
+    model, attr = {"series": (Series, "title"), "artist": (Artist, "name"), "album": (Album, "title")}[kind]
+    labelled = sorted(
+        ((getattr(row, attr), str(row.id), shared[row.id])
+         for row in db.scalars(select(model).where(model.id.in_(list(shared)))).all()),
+        key=lambda t: (str(t[0]).lower(), t[1]))
+    notes = [shared_why(db, kind, rid, label, libs) for label, rid, libs in labelled[:cap]]
+    if len(labelled) > cap:
+        notes.append(f"{len(labelled) - cap} more {_SHARED_LABEL[kind]} rows span libraries")
+    return notes
