@@ -600,3 +600,27 @@ def test_the_whole_lidarr_artist_tree_stays_inside_its_library_on_the_first_pass
         db.flush()
         assert state() == first
         assert stats.folded == 0 and stats.conflicts == 0
+
+
+def test_the_artist_fold_itself_refuses_when_no_album_pair_would_fold(db_session):
+    """Different album titles: nothing folds below the artist, so only the artist-level check can stop the merge."""
+    db = db_session
+    a, b = _two_libraries(db, LibraryKind.music, UA, UB)
+    ar_a, _, _ = _music(db, "Blur", "Parklife", a, UA)
+    ar_b, _, _ = _music(db, "Blur", "Leisure", b, UB)
+    before = _snapshot(db)
+    with pytest.raises(CrossLibraryFold):
+        fold.fold_artist(db, ar_a, ar_b)
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Artist)) == 2 and _snapshot(db) == before
+    assert {al.artist_id for al in db.scalars(select(Album)).all()} == {ar_a.id, ar_b.id}
+
+
+def test_a_file_backed_track_keeps_its_disk_number_even_when_lidarrs_number_is_free(db_session):
+    db = db_session
+    ar, al, files = _music(db, "Blur", "Parklife", None, UA, tracks=((1, "Girls"),))
+    t1 = files[1][0]
+    f1 = _file(db, MediaKind.track, t1.id, _mpath(UA, "Blur", "Parklife", 1, "Girls"), None)
+    sync._upsert_track(db, al, _track_payload(7, "Girls & Boys", file_id=9), {9: {"id": 9, "path": f1.path}}, sync.SyncStats())
+    db.flush()
+    assert (db.get(Track, t1.id).track_number, db.get(Track, t1.id).title) == (1, "Girls & Boys")
