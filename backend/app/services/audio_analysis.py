@@ -360,6 +360,18 @@ def analysis_progress(db) -> dict:
     return {"analyzed": analyzed, "total": total}
 
 
+def ready_track_media(track_id):
+    """Ready versions in the order the analyzer picks one."""
+    from sqlalchemy import select
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+
+    return select(MediaFile).where(
+        MediaFile.kind == MediaKind.track,
+        MediaFile.ref_id == track_id,
+        MediaFile.scan_state == ScanState.ready,
+    ).order_by(MediaFile.id)
+
+
 def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
                   allow_boost: bool = False, force: bool = False) -> str:
     """Analyze ONE track: loudness, waveform, track gain -> a stamped row.
@@ -375,7 +387,6 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     from sqlalchemy import select
 
     from app.models.audio_analysis import ANALYSIS_VERSION, TrackAudioAnalysis
-    from app.models.media_file import MediaFile, MediaKind, ScanState
     from fastapi import HTTPException
 
     from app.services import media_paths
@@ -386,16 +397,7 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     if row is not None and row.analyzed_at is not None and not force:
         return STATUS_SKIPPED
 
-    mf = db.scalar(
-        select(MediaFile)
-        .where(
-            MediaFile.kind == MediaKind.track,
-            MediaFile.ref_id == track_id,
-            MediaFile.scan_state == ScanState.ready,
-        )
-        .order_by(MediaFile.id)
-        .limit(1)
-    )
+    mf = db.scalar(ready_track_media(track_id).limit(1))
     if mf is None:
         return STATUS_NO_FILE
 

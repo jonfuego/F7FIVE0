@@ -195,6 +195,7 @@ class _AppProgress:
         self._base = self._tally()
         self._saved = self.counts(0)
         self._marks = self._pending_marks()
+        self.tracks_folded = False
 
     def _tally(self) -> dict:
         s = self.stats
@@ -238,8 +239,21 @@ class _AppProgress:
         if self.done % BATCH_SIZE == 0 or time.monotonic() - self._last >= PROGRESS_EVERY_SEC:
             self.save()
 
-    def save(self) -> None:
+    def _commit(self) -> None:
         self.db.commit()
+        if self.tracks_folded:
+            self.tracks_folded = False
+            from app.scheduler import _kick_audio_analysis
+
+            try:
+                _kick_audio_analysis()
+            except Exception:
+                # The fold is already durable. Don't report its batch as rolled
+                # back if scheduling fails; the music pass also kicks at its tail.
+                log.exception("could not re-arm audio analysis after a music fold commit")
+
+    def save(self) -> None:
+        self._commit()
         self._last = time.monotonic()
         self._saved = self.counts(self.done)
         self._marks = self._pending_marks()
@@ -247,7 +261,7 @@ class _AppProgress:
 
     def finish(self) -> dict:
         """The app ran to the end: commit the last batch and return its counts."""
-        self.db.commit()
+        self._commit()
         self.total = max(self.total, self.done)
         return self.counts(self.done)
 
@@ -255,6 +269,7 @@ class _AppProgress:
         """The app failed: drop the open batch and return what was saved.
         A warning (the app went away, spec v2 5.4) is not an error of ours: no error is counted."""
         self.db.rollback()
+        self.tracks_folded = False
         s = self.stats
         del s.pending_movies[self._marks[0]:]
         del s.pending_artists[self._marks[1]:]
@@ -942,11 +957,13 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
     from app.services.fold import AlbumFoldBlocked
 
     album_fold_blocked = 0
+    tracks_changed = False
     try:
         with db.begin_nested():
             for loser in rows[1:]:
                 result = fold_fn(db, survivor, loser)
                 album_fold_blocked += result.get("album_fold_blocked", 0)
+                tracks_changed |= result["tracks_changed"]
     except AlbumFoldBlocked as exc:
         exc.journal(db)
         stats.album_fold_blocked += 1
@@ -957,6 +974,8 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
         return None, True
     stats.folded += len(rows) - 1
     stats.album_fold_blocked += album_fold_blocked
+    if tracks_changed and stats.progress is not None:
+        stats.progress.tracks_folded = True
     return db.get(model, sid), False
 
 

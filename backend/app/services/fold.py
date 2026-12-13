@@ -320,6 +320,53 @@ def _free_ids(loser, names) -> dict[str, Any]:
     return ids
 
 
+def _fold_track_analysis(db: Session, sid, lid) -> dict[str, Any]:
+    from app.models.audio_analysis import ANALYSIS_VERSION, TrackAudioAnalysis
+    from app.models.media_file import MediaFile
+    from app.services.audio_analysis import ready_track_media
+
+    rows = {row.track_id: row for row in db.scalars(select(TrackAudioAnalysis).where(
+        TrackAudioAnalysis.track_id.in_((sid, lid))))}
+    if not rows:
+        return {"kept_row_id": None, "reason": "no_rows", "invalidated": False}
+
+    ready_ids = list(db.scalars(ready_track_media(sid).with_only_columns(MediaFile.id)))
+    s_an, l_an = rows.get(sid), rows.get(lid)
+
+    def valid_stamp(row):
+        if (row is None or row.media_file_id not in ready_ids
+                or row.analysis_version != ANALYSIS_VERSION or row.analyzed_at is None):
+            return None
+        stamp = row.analyzed_at
+        return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+    s_stamp, l_stamp = valid_stamp(s_an), valid_stamp(l_an)
+    if s_an is None or l_an is None:
+        kept, dropped, reason = (s_an or l_an), None, "only_row"
+    elif l_stamp is not None and (s_stamp is None or l_stamp > s_stamp):
+        kept, dropped = l_an, s_an
+        reason = "newer_valid_row" if s_stamp is not None else "only_valid_row"
+    else:
+        kept, dropped = s_an, l_an
+        if s_stamp is None:
+            reason = "neither_valid_keep_survivor"
+        elif l_stamp is None:
+            reason = "only_valid_row"
+        else:
+            reason = "valid_tie_keep_survivor" if s_stamp == l_stamp else "newer_valid_row"
+
+    if dropped is not None:
+        db.delete(dropped)
+        db.flush()  # Free the unique track_id before repointing the winning row.
+    assert kept is not None
+    invalidated = (s_stamp if kept is s_an else l_stamp) is None
+    kept.track_id = sid
+    if invalidated:
+        kept.analyzed_at = None
+        kept.media_file_id = ready_ids[0] if ready_ids else None
+    return {"kept_row_id": str(kept.id), "reason": reason, "invalidated": invalidated}
+
+
 def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.audio_analysis import TrackAudioAnalysis, TrackSimilarity
     from app.models.media_file import MediaFile, MediaKind
@@ -348,20 +395,8 @@ def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
     # 2. plays: repointed here, because the delete would set them to NULL and lose the user's counts
     plays = db.execute(update(TrackPlay).where(TrackPlay.track_id == lid).values(track_id=sid)).rowcount or 0
 
-    # 3. analysis (one row per track): the survivor's row is for the survivor's own file
-    s_an = db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == sid))
-    l_an = db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == lid))
-    analysis = "none"
-    if l_an is not None and s_an is not None:
-        db.execute(delete(TrackAudioAnalysis).where(TrackAudioAnalysis.id == l_an.id))
-        analysis = "kept_survivors_deleted_losers"
-    elif l_an is not None:
-        owns = l_an.media_file_id is not None and db.scalar(select(MediaFile.id).where(
-            MediaFile.id == l_an.media_file_id, MediaFile.kind == MediaKind.track, MediaFile.ref_id == sid)) is not None
-        l_an.track_id = sid
-        if not owns:
-            l_an.media_file_id = None
-        analysis = "repointed" if owns else "repointed_file_cleared"
+    # 3. Judge the analysis rows only after the files have their final owner.
+    analysis = _fold_track_analysis(db, sid, lid)
     db.flush()
 
     # 4. similarity edges: repoint, but never a self edge and never a duplicate pair
@@ -406,7 +441,7 @@ def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
 
     summary = {"files_moved": len(file_ids), "file_ids": file_ids, "history_moved": hist, "plays_moved": plays,
                "analysis": analysis, "edges_moved": edges_moved, "edges_dropped": edges_dropped,
-               "queues_rewritten": queues}
+               "queues_rewritten": queues, "tracks_changed": True}
     journal(db, "track", sid, lid, loser_title=loser.title, loser_ids=ids, locks=locks, **summary)
     db.flush()
     db.expire_all()
@@ -438,7 +473,7 @@ def fold_album(db: Session, survivor, loser) -> dict[str, Any]:
     surv = {(t.disc_number, t.track_number): t for t in db.scalars(select(Track).where(Track.album_id == survivor.id)).all()
             if t.track_number is not None}
     moved = merged = 0
-    track_notes = []
+
     for lt in db.scalars(select(Track).where(Track.album_id == loser.id)).all():
         key = (lt.disc_number, lt.track_number)
         st = surv.get(key) if lt.track_number is not None else None
@@ -448,11 +483,12 @@ def fold_album(db: Session, survivor, loser) -> dict[str, Any]:
                 surv[key] = lt
             moved += 1
         else:
-            track_notes.append(fold_track(db, st, lt))
+            fold_track(db, st, lt)
             merged += 1
     db.flush()
     collections = move_collection_items(db, "album", survivor.id, loser.id)
-    summary = {"tracks_moved": moved, "tracks_merged": merged, "collections_moved": collections}
+    summary = {"tracks_moved": moved, "tracks_merged": merged, "collections_moved": collections,
+               "tracks_changed": bool(moved or merged)}
     journal(db, "album", survivor.id, loser.id, loser_title=loser.title, loser_ids=ids, locks=locks, art=art, **summary)
     db.flush()
     db.expire_all()
@@ -499,6 +535,7 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
     # albums: the same album (same mbid, or the same title with no contradicting mbid) folds; the rest move
     s_albums = db.scalars(select(Album).where(Album.artist_id == survivor.id)).all()
     moved = merged = blocked = 0
+    tracks_changed = False
     for la in db.scalars(select(Album).where(Album.artist_id == loser.id)).all():
         match = None
         for sa in s_albums:
@@ -512,11 +549,12 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
                 break
         if match is not None:
             try:
-                fold_album(db, match, la)
+                album_result = fold_album(db, match, la)
             except AlbumFoldBlocked as exc:
                 exc.journal(db)
                 blocked += 1
             else:
+                tracks_changed |= album_result["tracks_changed"]
                 merged += 1
                 continue
         if not same_name and not la.credited_as:
@@ -540,7 +578,8 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
 
     summary = {"albums_moved": moved, "albums_merged": merged, "album_fold_blocked": blocked, "alias_made": alias_made,
                "aliases_repointed": aliases, "merge_records_repointed": merges,
-               "releases_moved": len(releases), "collections_moved": collections}
+               "releases_moved": len(releases), "collections_moved": collections,
+               "tracks_changed": tracks_changed}
     journal(db, "artist", survivor.id, loser.id, loser_name=loser.name, loser_ids=ids, locks=locks, art=art, **summary)
     db.flush()
     db.expire_all()

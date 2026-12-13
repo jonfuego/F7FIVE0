@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
 
 from app.db import Base
 from app.models.art import ArtOverride
-from app.models.audio_analysis import TrackAudioAnalysis, TrackSimilarity
+from app.models.audio_analysis import ANALYSIS_VERSION, TrackAudioAnalysis, TrackSimilarity
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.metadata_lock import MetadataLock
 from app.models.music import (
@@ -74,8 +74,10 @@ def test_track_fold_keeps_plays_analysis_similarity_queue_and_files(db_session):
         _play(db, u, L, ms * 3, done=False)
     before = {u.id: _plays(db, u) for u in (u1, u2)}
     now = datetime.now(timezone.utc)
-    db.add(TrackAudioAnalysis(track_id=S.id, media_file_id=sf.id, integrated_lufs=-10.0, analyzed_at=now))
-    db.add(TrackAudioAnalysis(track_id=L.id, media_file_id=lf.id, integrated_lufs=-20.0, analyzed_at=now))
+    db.add(TrackAudioAnalysis(track_id=S.id, media_file_id=sf.id, integrated_lufs=-10.0,
+                              analyzed_at=now, analysis_version=ANALYSIS_VERSION))
+    db.add(TrackAudioAnalysis(track_id=L.id, media_file_id=lf.id, integrated_lufs=-20.0,
+                              analyzed_at=now, analysis_version=ANALYSIS_VERSION))
     # edges: S->L would become a self edge; L->O1 and S->O1 would duplicate; O2->L moves; L->O2 moves too
     for a, b in ((S, L), (L, other1), (S, other1), (other2, L), (L, other2)):
         db.add(TrackSimilarity(track_id=a.id, similar_track_id=b.id, score=0.5))
@@ -104,30 +106,72 @@ def test_track_fold_keeps_plays_analysis_similarity_queue_and_files(db_session):
     q = db.get(PlaybackQueue, u1.id)
     assert q.items[0]["track_id"] == str(sid) and out["queues_rewritten"] == 1
     j = app_settings.get(db, fold.JOURNAL_KEY)["entries"][-1]
-    assert j["kind"] == "track" and j["analysis"] == "kept_survivors_deleted_losers" and j["plays_moved"] == 2
+    assert j["kind"] == "track" and j["analysis"]["kept_row_id"] == str(an[0].id) and j["plays_moved"] == 2
 
 
-def test_track_fold_repoints_a_lone_analysis_row_and_clears_a_file_that_is_not_the_survivors(db_session):
+@pytest.mark.parametrize("s_case,l_case,pick,requeued", [
+    ("missing", "valid", "l", False),
+    ("valid", "missing", "s", False),
+    ("valid", "newer", "l", False),
+    ("newer", "valid", "s", False),
+    ("valid", "valid", "s", False),
+    ("old_version", "valid", "l", False),
+    ("valid", "new_version", "s", False),
+    ("unstamped", "valid", "l", False),
+    ("foreign", "valid", "l", False),
+    ("wrong_kind", "valid", "l", False),
+    ("null_file", "valid", "l", False),
+    ("old_version", "unstamped", "s", True),
+    ("missing", "missing", "s", True),
+    (None, "valid", "l", False),
+    (None, "foreign", "l", True),
+    ("missing", None, "s", True),
+    (None, None, None, False),
+])
+def test_track_fold_analysis_validity(db_session, s_case, l_case, pick, requeued):
     db = db_session
-    _, alb = _album(db)
-    S, sf = _track(db, alb, 1)
-    L, lf = _track(db, alb, 2)
-    db.add(TrackAudioAnalysis(track_id=L.id, media_file_id=lf.id, integrated_lufs=-9.0))
-    db.flush()
-    fold.fold_track(db, S, L)
-    row = db.scalar(select(TrackAudioAnalysis))
-    # the loser's file moved to the survivor, so the analysis may keep pointing at it
-    assert row.track_id == S.id and row.media_file_id == lf.id
+    _, album = _album(db)
+    survivor, sf = _track(db, album, 1)
+    loser, lf = _track(db, album, 2)
+    _, stranger_file = _track(db, album, 3)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = {}
+    for key, track, own_file, case, lufs in (
+        ("s", survivor, sf, s_case, -10), ("l", loser, lf, l_case, -20),
+    ):
+        if case is None:
+            continue
+        if case == "missing":
+            own_file.scan_state = ScanState.missing
+        if case == "wrong_kind":
+            own_file.kind = MediaKind.movie
+        file_id = stranger_file.id if case == "foreign" else own_file.id
+        version_shift = {"old_version": -1, "new_version": 1}.get(case, 0)
+        stamp = None if case == "unstamped" else now + timedelta(days=case == "newer")
+        row = TrackAudioAnalysis(
+            track_id=track.id, media_file_id=None if case == "null_file" else file_id,
+            analysis_version=ANALYSIS_VERSION + version_shift, analyzed_at=stamp, integrated_lufs=lufs,
+        )
+        db.add(row)
+        db.flush()
+        rows[key] = (row.id, row.media_file_id, row.integrated_lufs)
+    ready_ids = [f.id for f in (sf, lf) if f.kind == MediaKind.track and f.scan_state == ScanState.ready]
+    sid = survivor.id
 
-    # a media_file_id that belongs to some other track is cleared
-    S2, _ = _track(db, alb, 5)
-    L2, _ = _track(db, alb, 6)
-    stranger, stranger_file = _track(db, alb, 7)
-    db.add(TrackAudioAnalysis(track_id=L2.id, media_file_id=stranger_file.id))
-    db.flush()
-    out = fold.fold_track(db, S2, L2)
-    assert out["analysis"] == "repointed_file_cleared"
-    assert db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == S2.id)).media_file_id is None
+    fold.fold_track(db, survivor, loser)
+
+    remaining = db.scalars(select(TrackAudioAnalysis)).all()
+    if pick is None:
+        assert remaining == []
+        return
+    row, = remaining
+    expected_id, expected_file, expected_lufs = rows[pick]
+    assert row.track_id == sid and row.id == expected_id and row.integrated_lufs == expected_lufs
+    assert (row.analyzed_at is None) == requeued
+    assert row.media_file_id == (min(ready_ids, default=None) if requeued else expected_file)
+    entry = app_settings.get(db, fold.JOURNAL_KEY)["entries"][-1]["analysis"]
+    assert entry["kept_row_id"] == str(expected_id)
+    assert entry["invalidated"] == requeued and entry["reason"]
 
 
 def test_a_failed_track_fold_rolls_back_the_plays(db_session, monkeypatch):

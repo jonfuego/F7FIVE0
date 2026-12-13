@@ -375,10 +375,9 @@ def _execute_batch(batch: "_Batch") -> None:
         live_hub.publish("library.scan_finished", {"music_videos": has_music_videos})
     except Exception:
         log.exception("publishing library.scan_finished raised")
-    # Audio analysis runs AFTER the scan so freshly imported tracks are in the
-    # working set. It only ever processes one track per step and reschedules
-    # itself, so it stays low-priority and never blocks the scan path.
-    _kick_audio_analysis()
+    # Catch newly imported tracks even when there were no fold commits.
+    if "music" in modes:
+        _kick_audio_analysis()
 
 
 def run_pass(batch: "_Batch") -> str:
@@ -778,11 +777,11 @@ def _run_audio_analysis_step() -> None:
     """Analyze ONE un-analyzed track, then reschedule the next step.
 
     Low-priority, strictly one track at a time: the job finds the first track
-    with no `track_audio_analysis` row, runs the SHARED analysis engine on it
+    without a stamped analysis row, runs the SHARED analysis engine on it
     (the same `services.audio_analysis` code the `analyze-audio` CLI uses),
     recomputes that track's album gain and similarity edges, commits, and
     queues the next step a short delay later. When nothing is left it stops, so
-    an idle library costs nothing. A later folder scan re-arms it for new music.
+    an idle library costs nothing. Music passes and track fold commits re-arm it.
     """
     try:
         from app.services import audio_analysis as aa
