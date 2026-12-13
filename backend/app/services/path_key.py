@@ -40,3 +40,17 @@ def owner_rows(db: Session, kind: MediaKind, paths: Iterable[str]) -> list[Media
     return list(db.scalars(
         select(MediaFile).where(MediaFile.kind == kind, _sql_key(MediaFile.path).in_(keys))
     ).all())
+
+
+def owner_rows_under(db: Session, kind: MediaKind, folder: Optional[str]) -> list[MediaFile]:
+    r"""The `media_files` rows of `kind` whose path lies inside `folder` (by key, at a separator boundary:
+    `TV\Fargo` holds `TV\Fargo\S01E01.mkv`, not `TV\Fargo 2\S01E01.mkv`)."""
+    key = arr_path_key(db, folder)
+    if not key:
+        return []
+    return list(db.scalars(
+        select(MediaFile).where(
+            MediaFile.kind == kind,
+            _sql_key(MediaFile.path).startswith(key + "\\", autoescape=True),
+        )
+    ).all())

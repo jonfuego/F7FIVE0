@@ -487,13 +487,20 @@ def _match_movie(
 
     mf = payload.get("movieFile") or {}
     paths = [mf["path"]] if mf.get("path") else []
-    # The record's library (library_scope): only rows of that library are candidates, except the row that
-    # already carries this Radarr id (an id is an identity; a fold of it with another library is refused below).
+    # The record's library (library_scope): only rows of that library are candidates, the row that carries this
+    # Radarr id included. That id is unique, so a row of another library that holds it cannot be adopted (it
+    # would be that library's entry) and cannot be left beside a new row: the record is refused and counted.
+    # With no known library nothing is limited, as before.
     library = library_scope.record_library(
         db, "radarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
 
     if radarr_id is not None:
-        add(db.scalar(select(Movie).where(Movie.radarr_id == radarr_id)))
+        holder = db.scalar(select(Movie).where(Movie.radarr_id == radarr_id))
+        if holder is not None:
+            if not library_scope.present_in(library_scope.movie_libs(db, holder.id), library):
+                _movie_conflict(db, stats, payload, "the Radarr id is held by a row whose files are in another library")
+                return None, True
+            add(holder)
     for owner in path_key.owner_rows(db, MediaKind.movie, paths):
         if library_scope.owner_in_library(owner, library):
             add(db.get(Movie, owner.ref_id))
@@ -735,6 +742,21 @@ def _match_series(
         ep = db.get(Episode, owner.ref_id)
         if ep is not None:
             add(db.get(Series, ep.series_id))
+    if not paths and library is not None:
+        # No episode file reported (a file-less Sonarr series): the series folder it reports is how a scan
+        # series is found. Only episode files stamped with this very library count, and only when they all
+        # belong to one series; several owners are ambiguous and decide nothing.
+        owners = {
+            ep.series_id for ep in (
+                db.get(Episode, o.ref_id)
+                for o in path_key.owner_rows_under(db, MediaKind.episode, payload.get("path"))
+                if o.library_id == library
+            ) if ep is not None
+        }
+        if len(owners) == 1:
+            add(db.get(Series, next(iter(owners))))
+        elif len(owners) > 1:
+            stats.ambiguous += 1
     for field_name, value in (("tvdb_id", tvdb_id), ("tmdb_id", tmdb_id)):
         if value is not None:
             s = db.scalar(select(Series).where(getattr(Series, field_name) == value))

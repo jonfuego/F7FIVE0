@@ -283,10 +283,15 @@ def test_the_series_title_fallback_skips_a_series_with_episodes_in_another_libra
 
 
 def test_the_series_title_fallback_adopts_the_unique_eligible_series(db_session):
+    # The scan series' files sit in a folder other than the one Sonarr reports, so the series-folder match
+    # (test_arr_match_known_library) does not apply and the title decides.
     db = db_session
     a, b = _two_libraries(db, LibraryKind.tv, TA, TB)
     sa, _ = _series(db, "Fargo", a, TA)
     _series(db, "Fargo", b, TB)
+    for f in db.scalars(select(MediaFile).where(MediaFile.library_id == a.id)).all():
+        f.path = f.path.replace("\\Fargo\\", "\\Fargo (scan)\\")
+    db.flush()
     stats = sync.SyncStats()
     out = sync._upsert_series(db, {"id": 5, "title": "Fargo", "path": f"{TA}\\Fargo"}, stats, paths=[])
     assert out.id == sa.id and stats.matched_by_name == 1 and stats.ambiguous == 0
