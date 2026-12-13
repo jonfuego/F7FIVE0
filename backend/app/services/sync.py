@@ -441,6 +441,19 @@ def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats, *, ids: Option
     db.flush()
 
 
+def _id_free(db: Session, model, field_name: str, value, row) -> bool:
+    """True when no OTHER row of `model` holds this unique external id. A row of another library may own it
+    (library_scope): this row then stays without it instead of breaking the unique index."""
+    return db.scalar(select(model.id).where(
+        getattr(model, field_name) == value, model.id != row.id).limit(1)) is None
+
+
+def _owns_file(db: Session, track_id) -> bool:
+    """True when a `media_files` row (the folder scan's) belongs to this track."""
+    return db.scalar(select(MediaFile.id).where(
+        MediaFile.kind == MediaKind.track, MediaFile.ref_id == track_id).limit(1)) is not None
+
+
 def _movie_conflict(db: Session, stats: SyncStats, payload: dict, why: str) -> None:
     stats.conflicts += 1
     if len(stats.conflict_samples) < 20:
@@ -464,7 +477,7 @@ def _match_movie(
     certain duplicates and are folded; rows with different non-null ids of the
     same kind are different items and are never merged.
     """
-    from app.services import movie_versions, path_key
+    from app.services import fold, library_scope, movie_versions, path_key
 
     found: dict = {}
 
@@ -472,21 +485,28 @@ def _match_movie(
         if m is not None:
             found.setdefault(m.id, m)
 
-    if radarr_id is not None:
-        add(db.scalar(select(Movie).where(Movie.radarr_id == radarr_id)))
     mf = payload.get("movieFile") or {}
     paths = [mf["path"]] if mf.get("path") else []
+    # The record's library (library_scope): only rows of that library are candidates, except the row that
+    # already carries this Radarr id (an id is an identity; a fold of it with another library is refused below).
+    library = library_scope.record_library(
+        db, "radarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+
+    if radarr_id is not None:
+        add(db.scalar(select(Movie).where(Movie.radarr_id == radarr_id)))
     for owner in path_key.owner_rows(db, MediaKind.movie, paths):
-        add(db.get(Movie, owner.ref_id))
-    if tmdb_id is not None:
-        add(db.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id)))
-    if imdb_id is not None:
-        add(db.scalar(select(Movie).where(Movie.imdb_id == imdb_id)))
+        if library_scope.owner_in_library(owner, library):
+            add(db.get(Movie, owner.ref_id))
+    for field_name, value in (("tmdb_id", tmdb_id), ("imdb_id", imdb_id)):
+        if value is not None:
+            m = db.scalar(select(Movie).where(getattr(Movie, field_name) == value))
+            if m is not None and (m.id in found or library_scope.present_in(library_scope.movie_libs(db, m.id), library)):
+                add(m)
     rows = list(found.values())
 
     if not rows:
-        # Title and year, only against rows no *arr app has claimed. One hit is
-        # adopted (counted apart); several are ambiguous and nothing is merged.
+        # Title and year, only against rows no *arr app has claimed and that hold no file in another library
+        # (spec v2 3.1). One hit is adopted (counted apart); several are ambiguous and nothing is merged.
         title, year = payload.get("title"), payload.get("year")
         if title and year:
             norm = movie_versions._normalize_title(title)
@@ -494,7 +514,8 @@ def _match_movie(
                 select(Movie).where(Movie.radarr_id.is_(None), Movie.year == year)
             ).all() if movie_versions._normalize_title(m.title or "") == norm
                 and not (tmdb_id is not None and m.tmdb_id is not None and m.tmdb_id != tmdb_id)
-                and not (imdb_id is not None and m.imdb_id is not None and m.imdb_id != imdb_id)]
+                and not (imdb_id is not None and m.imdb_id is not None and m.imdb_id != imdb_id)
+                and library_scope.only_in(library_scope.movie_libs(db, m.id), library)]
             if len(hits) == 1:
                 stats.matched_by_name += 1
                 return hits[0], False
@@ -524,6 +545,9 @@ def _match_movie(
             for loser in rows[1:]:
                 movie_versions._fold(db, survivor, loser)
                 stats.folded += 1
+    except fold.CrossLibraryFold:
+        _movie_conflict(db, stats, payload, "candidates hold files in different libraries")
+        return None, True
     except Exception:
         log.exception("could not fold duplicate movies for radarr id %s", radarr_id)
         stats.fold_failed += 1
@@ -551,12 +575,13 @@ def _upsert_movie(
         movie = Movie()
         db.add(movie)
 
-    # Never overwrite a different id and never null one the row has.
+    # Never overwrite a different id and never null one the row has. An external id another row holds stays
+    # there (it is unique): that row belongs to another library or was refused above.
     if radarr_id is not None:
         movie.radarr_id = radarr_id
-    if tmdb_id is not None and movie.tmdb_id is None:
+    if tmdb_id is not None and movie.tmdb_id is None and _id_free(db, Movie, "tmdb_id", tmdb_id, movie):
         movie.tmdb_id = tmdb_id
-    if imdb_id is not None and movie.imdb_id is None:
+    if imdb_id is not None and movie.imdb_id is None and _id_free(db, Movie, "imdb_id", imdb_id, movie):
         movie.imdb_id = imdb_id
     locked = metadata_locks.locked_fields(db, "movie", movie.id)
     if "title" not in locked:
@@ -689,7 +714,7 @@ def _match_series(
     """Series twin of `_match_movie` (spec v2 3.1): collect every candidate by Sonarr id (I),
     by the series that owns an episode file at a reported path (P) and by external id (X),
     then adopt one, fold certain duplicates, or leave two different series alone."""
-    from app.services import fold, movie_versions, path_key
+    from app.services import fold, library_scope, movie_versions, path_key
 
     found: dict = {}
 
@@ -697,16 +722,24 @@ def _match_series(
         if s is not None:
             found.setdefault(s.id, s)
 
+    # The record's library, from the files and folders Sonarr reports (library_scope). Paths come first: the
+    # series that owns an episode file at a reported path, in that library, anchors the match; a row found only
+    # by an id or a title counts when it is present in the same library.
+    library = library_scope.record_library(db, "sonarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+
     if sonarr_id is not None:
         add(db.scalar(select(Series).where(Series.sonarr_id == sonarr_id)))
     for owner in path_key.owner_rows(db, MediaKind.episode, paths):
+        if not library_scope.owner_in_library(owner, library):
+            continue
         ep = db.get(Episode, owner.ref_id)
         if ep is not None:
             add(db.get(Series, ep.series_id))
-    if tvdb_id is not None:
-        add(db.scalar(select(Series).where(Series.tvdb_id == tvdb_id)))
-    if tmdb_id is not None:
-        add(db.scalar(select(Series).where(Series.tmdb_id == tmdb_id)))
+    for field_name, value in (("tvdb_id", tvdb_id), ("tmdb_id", tmdb_id)):
+        if value is not None:
+            s = db.scalar(select(Series).where(getattr(Series, field_name) == value))
+            if s is not None and (s.id in found or library_scope.present_in(library_scope.series_libs(db, s.id), library)):
+                add(s)
     rows = list(found.values())
 
     if not rows:
@@ -716,7 +749,8 @@ def _match_series(
             hits = [s for s in db.scalars(select(Series).where(Series.sonarr_id.is_(None))).all()
                     if movie_versions._normalize_title(s.title or "") == norm
                     and not (tvdb_id is not None and s.tvdb_id is not None and s.tvdb_id != tvdb_id)
-                    and not (tmdb_id is not None and s.tmdb_id is not None and s.tmdb_id != tmdb_id)]
+                    and not (tmdb_id is not None and s.tmdb_id is not None and s.tmdb_id != tmdb_id)
+                    and library_scope.only_in(library_scope.series_libs(db, s.id), library)]
             if len(hits) == 1:
                 stats.matched_by_name += 1
                 return hits[0], False
@@ -742,6 +776,9 @@ def _match_series(
             for loser in rows[1:]:
                 fold.fold_series(db, survivor, loser)
                 stats.folded += 1
+    except fold.CrossLibraryFold:
+        _series_conflict(stats, payload, "candidates hold files in different libraries")
+        return None, True
     except Exception:
         log.exception("could not fold duplicate series for sonarr id %s", sonarr_id)
         stats.fold_failed += 1
@@ -770,9 +807,9 @@ def _upsert_series(
     # Never overwrite a different id and never null one the row has.
     if sonarr_id is not None:
         series.sonarr_id = sonarr_id
-    if tvdb_id is not None and series.tvdb_id is None:
+    if tvdb_id is not None and series.tvdb_id is None and _id_free(db, Series, "tvdb_id", tvdb_id, series):
         series.tvdb_id = tvdb_id
-    if tmdb_id is not None and series.tmdb_id is None:
+    if tmdb_id is not None and series.tmdb_id is None and _id_free(db, Series, "tmdb_id", tmdb_id, series):
         series.tmdb_id = tmdb_id
     locked = metadata_locks.locked_fields(db, "series", series.id)
     if "title" not in locked:
@@ -853,7 +890,7 @@ def _upsert_episode(
         episode.title = payload.get("title")
     if "overview" not in locked:
         episode.overview = payload.get("overview")
-    if payload.get("tvdbId") and episode.tvdb_id is None:
+    if payload.get("tvdbId") and episode.tvdb_id is None and _id_free(db, Episode, "tvdb_id", payload.get("tvdbId"), episode):
         episode.tvdb_id = payload.get("tvdbId")
     air = payload.get("airDateUtc") or payload.get("airDate")
     if air and "air_date" not in locked:
@@ -914,7 +951,12 @@ def _sync_one_artist(
     )
     if artist is None:
         return None
+    # The artist's library (its reported files and folder) is the default for its albums and tracks.
+    from app.services import library_scope
 
+    library = library_scope.record_library(
+        db, "lidarr", [*[f["path"] for f in track_files if f.get("path")],
+                       a_payload.get("path"), a_payload.get("rootFolderPath")])
     for alb_payload in lc.list_albums(lidarr_artist_id):
         lidarr_album_id = alb_payload.get("id")
         tracks = lc.list_tracks(lidarr_album_id) if lidarr_album_id is not None else []
@@ -922,11 +964,12 @@ def _sync_one_artist(
             db, artist, alb_payload, stats, throttle=throttle,
             paths=[files_by_id[t["trackFileId"]]["path"] for t in tracks
                    if t.get("trackFileId") in files_by_id and files_by_id[t["trackFileId"]].get("path")],
+            library=library,
         )
         if album is None or lidarr_album_id is None:
             continue
         for trk_payload in tracks:
-            _upsert_track(db, album, trk_payload, files_by_id, stats)
+            _upsert_track(db, album, trk_payload, files_by_id, stats, library=library)
     return artist
 
 
@@ -954,7 +997,7 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
     rows.sort(key=lambda r: rank_fn(db, r))
     survivor = rows[0]
     sid = survivor.id
-    from app.services.fold import AlbumFoldBlocked
+    from app.services.fold import AlbumFoldBlocked, CrossLibraryFold
 
     album_fold_blocked = 0
     tracks_changed = False
@@ -967,6 +1010,9 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
     except AlbumFoldBlocked as exc:
         exc.journal(db)
         stats.album_fold_blocked += 1
+        return None, True
+    except CrossLibraryFold:
+        _music_conflict(stats, what, payload, "candidates hold files in different libraries")
         return None, True
     except Exception:
         log.exception("could not fold duplicate %ss for lidarr %s", what, payload.get("id"))
@@ -981,7 +1027,7 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
 
 def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
                   lidarr_id, mbid, name: str, paths: list[str]):
-    from app.services import fold, movie_versions, path_key
+    from app.services import fold, library_scope, movie_versions, path_key
 
     found: dict = {}
 
@@ -989,21 +1035,27 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
         if a is not None:
             found.setdefault(a.id, a)
 
+    library = library_scope.record_library(db, "lidarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
     if lidarr_id is not None:
         add(db.scalar(select(Artist).where(Artist.lidarr_id == lidarr_id)))
     for owner in path_key.owner_rows(db, MediaKind.track, paths):
+        if not library_scope.owner_in_library(owner, library):
+            continue
         t = db.get(Track, owner.ref_id)
         alb = db.get(Album, t.album_id) if t is not None else None
         if alb is not None:
             add(db.get(Artist, alb.artist_id))
     if mbid:
-        add(db.scalar(select(Artist).where(Artist.mbid == mbid)))
+        a = db.scalar(select(Artist).where(Artist.mbid == mbid))
+        if a is not None and (a.id in found or library_scope.present_in(library_scope.artist_libs(db, a.id), library)):
+            add(a)
     rows = list(found.values())
     if not rows:
         norm = movie_versions._normalize_title(name)
         hits = [a for a in db.scalars(select(Artist).where(Artist.lidarr_id.is_(None))).all()
                 if movie_versions._normalize_title(a.name or "") == norm
-                and not (mbid and a.mbid and a.mbid != mbid)]
+                and not (mbid and a.mbid and a.mbid != mbid)
+                and library_scope.only_in(library_scope.artist_libs(db, a.id), library)]
         if len(hits) == 1:
             stats.matched_by_name += 1
             return hits[0], False
@@ -1047,7 +1099,7 @@ def _upsert_artist(
     # Never overwrite a different id and never null one the row has.
     if lidarr_id is not None:
         artist.lidarr_id = lidarr_id
-    if mbid and artist.mbid is None:
+    if mbid and artist.mbid is None and _id_free(db, Artist, "mbid", mbid, artist):
         artist.mbid = mbid
     locked = metadata_locks.locked_fields(db, "artist", artist.id)
     if "name" not in locked:
@@ -1078,8 +1130,9 @@ def _upsert_artist(
     return artist
 
 
-def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats, mbid, paths: list[str]):
-    from app.services import fold, movie_versions, path_key
+def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats, mbid, paths: list[str],
+                 library=None):
+    from app.services import fold, library_scope, movie_versions, path_key
 
     found: dict = {}
 
@@ -1087,12 +1140,18 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
         if a is not None:
             found.setdefault(a.id, a)
 
+    # The album's own files say its library; with none reported, the artist's (passed in by the caller).
+    library = library_scope.record_library(db, "lidarr", paths) or library
     for owner in path_key.owner_rows(db, MediaKind.track, paths):
+        if not library_scope.owner_in_library(owner, library):
+            continue
         t = db.get(Track, owner.ref_id)
         if t is not None:
             add(db.get(Album, t.album_id))
     if mbid:
-        add(db.scalar(select(Album).where(Album.mbid == mbid)))
+        a = db.scalar(select(Album).where(Album.mbid == mbid))
+        if a is not None and (a.id in found or library_scope.present_in(library_scope.album_libs(db, a.id), library)):
+            add(a)
     if found:
         return _decide_music(db, stats, payload, "album", list(found.values()), [("mbid", mbid)],
                              fold.fold_album, fold.album_rank, Album)
@@ -1101,7 +1160,8 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
         return None, False
     norm = movie_versions._normalize_title(title)
     hits = [a for a in db.scalars(select(Album).where(Album.artist_id == artist.id))
-            if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid)]
+            if movie_versions._normalize_title(a.title or "") == norm and not (mbid and a.mbid and a.mbid != mbid)
+            and library_scope.only_in(library_scope.album_libs(db, a.id), library)]
     if len(hits) > 1:
         stats.ambiguous += 1
         return None, True
@@ -1110,10 +1170,10 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
 
 def _upsert_album(
     db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats,
-    *, throttle: bool = False, paths: Optional[list[str]] = None,
+    *, throttle: bool = False, paths: Optional[list[str]] = None, library=None,
 ) -> Optional[Album]:
     mbid = _nullify_sentinel(payload.get("foreignAlbumId"))
-    album, refused = _match_album(db, artist, payload, stats, mbid, paths or [])
+    album, refused = _match_album(db, artist, payload, stats, mbid, paths or [], library)
     if refused:
         return None
     if album is None:
@@ -1121,7 +1181,7 @@ def _upsert_album(
         db.add(album)
 
     album.artist_id = artist.id
-    if mbid and album.mbid is None:
+    if mbid and album.mbid is None and _id_free(db, Album, "mbid", mbid, album):
         album.mbid = mbid
     locked = metadata_locks.locked_fields(db, "album", album.id)
     if "title" not in locked:
@@ -1184,10 +1244,16 @@ def _upsert_track(
     payload: dict[str, Any],
     files_by_id: dict[int, dict[str, Any]],
     stats: SyncStats,
+    library=None,
 ) -> Optional[Track]:
     """Layer one Lidarr track's details onto a row. Never touches `media_files`.
-    Returns None when the record is left alone (an id conflict)."""
-    from app.services import fold, path_key
+    Returns None when the record is left alone (an id conflict).
+
+    Identity comes from the MBID and from the file at the reported path (same library only). The album's
+    disc and track number is the weakest signal: it names the row only when nothing stronger does, and it is
+    never used to join two tracks that each own a file. A track that owns a file keeps the numbering the disk
+    gave it, and no track is moved onto a slot another track holds (`uq_tracks_album_disc_track`)."""
+    from app.services import fold, library_scope, path_key
 
     mbid = _nullify_sentinel(payload.get("foreignTrackId"))
     # Lidarr returns trackNumber as a string (e.g. "1", "A1" for vinyl sides).
@@ -1199,9 +1265,10 @@ def _upsert_track(
     file_path = None
     if payload.get("hasFile") and file_id and file_id in files_by_id:
         file_path = files_by_id[file_id].get("path")
+    library = library_scope.record_library(db, "lidarr", [file_path]) or library
 
-    # Collect every candidate (spec v2 3.1): the MBID row, the row that owns the file at the reported
-    # path, and the row at this album's disc and track number. Then decide.
+    # Collect every candidate (spec v2 3.1): the MBID row and the row that owns the file at the reported
+    # path first; the row at this album's disc and track number only when neither found anything.
     found: dict = {}
 
     def add(t) -> None:
@@ -1209,13 +1276,18 @@ def _upsert_track(
             found.setdefault(t.id, t)
 
     if mbid:
-        add(db.scalar(select(Track).where(Track.mbid == mbid)))
+        t = db.scalar(select(Track).where(Track.mbid == mbid))
+        if t is not None and library_scope.present_in(library_scope.track_libs(db, t.id), library):
+            add(t)
     if file_path:
         for owner in path_key.owner_rows(db, MediaKind.track, [file_path]):
-            add(db.get(Track, owner.ref_id))
-    if track_number is not None:
-        add(db.scalar(select(Track).where(
-            Track.album_id == album.id, Track.disc_number == disc_number, Track.track_number == track_number)))
+            if library_scope.owner_in_library(owner, library):
+                add(db.get(Track, owner.ref_id))
+    if not found and track_number is not None:
+        slot = db.scalar(select(Track).where(
+            Track.album_id == album.id, Track.disc_number == disc_number, Track.track_number == track_number))
+        if slot is not None and library_scope.present_in(library_scope.track_libs(db, slot.id), library):
+            add(slot)
     rows = list(found.values())
     track = None
     if rows:
@@ -1223,24 +1295,36 @@ def _upsert_track(
                                        fold.fold_track, fold.track_rank, Track)
         if refused:
             return None
-    if track is None:
+    created = track is None
+    if created:
+        # A slot another row holds (it was set aside above for its library) must not be taken a second time:
+        # a track with no number never collides.
+        slot_held = track_number is not None and db.scalar(select(Track.id).where(
+            Track.album_id == album.id, Track.disc_number == disc_number,
+            Track.track_number == track_number).limit(1)) is not None
         track = Track(
             album_id=album.id,
             title=payload.get("title") or "Untitled",
-            track_number=track_number,
+            track_number=None if slot_held else track_number,
             disc_number=disc_number,
         )
         db.add(track)
 
-    if mbid and track.mbid is None:
+    if mbid and track.mbid is None and _id_free(db, Track, "mbid", mbid, track):
         track.mbid = mbid
     locked = metadata_locks.locked_fields(db, "track", track.id)
     if "title" not in locked:
         track.title = payload.get("title") or track.title or "Untitled"
-    if "track_number" not in locked:
-        track.track_number = track_number
-    if "disc_number" not in locked:
-        track.disc_number = disc_number
+    if not created and not _owns_file(db, track.id):
+        # A file-less row takes Lidarr's numbering unless another track on its album already holds that slot.
+        taken = track_number is not None and db.scalar(select(Track.id).where(
+            Track.album_id == track.album_id, Track.disc_number == disc_number,
+            Track.track_number == track_number, Track.id != track.id).limit(1)) is not None
+        if not taken:
+            if "track_number" not in locked:
+                track.track_number = track_number
+            if "disc_number" not in locked:
+                track.disc_number = disc_number
     track.duration_sec = _ms_to_seconds(payload.get("duration"))
 
     db.flush()

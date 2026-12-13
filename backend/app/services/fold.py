@@ -171,6 +171,7 @@ def fold_series(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.playback import WatchHistory
     from app.models.tv import Episode, Season
 
+    assert_same_library(db, "series", survivor, loser)
     # 1. External ids: free the loser's unique values first, then the survivor fills what it lacks.
     ids = {n: getattr(loser, n) for n in ("sonarr_id", "tvdb_id", "tmdb_id")}
     for n in ids:
@@ -275,6 +276,26 @@ class AlbumFoldBlocked(FoldError):
                 record_ids=[str(record_id) for record_id in self.record_ids])
 
 
+class CrossLibraryFold(FoldError):
+    """The rows hold files in more than one library; folding them would merge two libraries' entries."""
+
+    def __init__(self, kind: str, libs):
+        super().__init__(f"{kind} rows hold files in {len(libs)} libraries")
+        self.kind, self.libs = kind, libs
+
+
+def assert_same_library(db: Session, kind: str, *rows) -> None:
+    """Raise `CrossLibraryFold` unless the files of all `rows` (kind: movie, series, artist, album, track)
+    sit in at most one library. Runs before a fold changes anything, so the caller's savepoint has nothing to undo."""
+    from app.services import library_scope
+
+    libs: set = set()
+    for row in rows:
+        libs |= library_scope.LIBS_OF[kind](db, row.id)
+    if len(libs) > 1:
+        raise CrossLibraryFold(kind, libs)
+
+
 def active_album_undos(db: Session):
     from app.models.music import ArtistMerge
 
@@ -374,6 +395,7 @@ def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.track_play import TrackPlay
     from app.models.music import Track
 
+    assert_same_library(db, "track", survivor, loser)
     sid, lid = survivor.id, loser.id
     ids = _free_ids(loser, ("mbid",))
     db.flush()
@@ -453,6 +475,7 @@ def fold_track(db: Session, survivor, loser) -> dict[str, Any]:
 def fold_album(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.music import Album, Track
 
+    assert_same_library(db, "album", survivor, loser)
     album_ids = {str(survivor.id), str(loser.id)}
     record_ids = [record_id for record_id, moved in active_album_undos(db) if album_ids.intersection(moved)]
     if record_ids:
@@ -507,6 +530,7 @@ def fold_artist(db: Session, survivor, loser) -> dict[str, Any]:
     from app.models.music import Album, Artist, ArtistAlias, ArtistMerge, MusicVideo, MusicVideoRelease
     from app.services import artist_merge
 
+    assert_same_library(db, "artist", survivor, loser)
     same_name = _norm(loser.name) == _norm(survivor.name)
     ids = _free_ids(loser, ("mbid", "lidarr_id"))
     db.flush()

@@ -1,0 +1,111 @@
+"""Which library a row lives in, and the one rule that keeps libraries apart.
+
+A movie, series, artist, album or track has no library column. Its library is
+the set of `media_files.library_id` of the files it owns (null means "not
+stamped yet": unknown, treated as compatible). The folder scan keeps rows of
+different libraries apart (`scan_library._match_movie`, Jon's 2026-10-18 rule:
+a copy in another library is a separate entry). The *arr details stage and
+every fold must do the same, so a Radarr, Sonarr or Lidarr record only meets
+rows of ITS library (spec v1 6.1 step 2 and 4, v2 3.1):
+
+- the library of an *arr record is the library whose folder holds the paths it
+  reports (the same lookup the scan stamps files with), else an explicit
+  `arr_library_map` root; unknown means no limit (an install with one library,
+  or none, behaves as before);
+- a row that owns a file at a reported path counts only when that file is in
+  the record's library;
+- a row found by an external id counts only when it is present in the record's
+  library or owns no file at all;
+- a title-only match counts only when the row has no file in another library;
+- a fold never merges rows whose files sit in more than one library.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Iterable, Optional
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.media_file import MediaFile, MediaKind
+from app.services import arr_library_map, library_folders
+from app.services.path_map import translate as translate_path
+
+Libs = set  # a set of non-null library ids
+
+
+def record_library(db: Session, app: str, paths: Iterable[Optional[str]]) -> Optional[uuid.UUID]:
+    """The library an *arr record belongs to, from the paths it reports (a file, its folder, its root).
+    None when no path says (no limit)."""
+    cleaned = [p for p in paths if p]
+    if not cleaned:
+        return None
+    for p in cleaned:
+        lib = library_folders.library_for_path(db, translate_path(p, db) or p)
+        if lib is not None:
+            return lib
+    mapped = arr_library_map.get_map(db, app)
+    if mapped:
+        for p in cleaned:
+            target = arr_library_map._norm(translate_path(p, db) or p)
+            best_id, best_len = None, -1
+            for root, lib_id in mapped.items():
+                if (target == root or target.startswith(root + "\\")) and len(root) > best_len:
+                    best_id, best_len = lib_id, len(root)
+            if best_id is not None:
+                try:
+                    return uuid.UUID(str(best_id))
+                except (ValueError, TypeError):
+                    continue
+    return None
+
+
+def _libs(db: Session, kind: MediaKind, ref_clause) -> Libs:
+    return {lib for lib in db.scalars(
+        select(MediaFile.library_id).where(MediaFile.kind == kind, ref_clause).distinct()
+    ).all() if lib is not None}
+
+
+def movie_libs(db: Session, movie_id) -> Libs:
+    return _libs(db, MediaKind.movie, MediaFile.ref_id == movie_id)
+
+
+def series_libs(db: Session, series_id) -> Libs:
+    from app.models.tv import Episode
+
+    return _libs(db, MediaKind.episode, MediaFile.ref_id.in_(select(Episode.id).where(Episode.series_id == series_id)))
+
+
+def track_libs(db: Session, track_id) -> Libs:
+    return _libs(db, MediaKind.track, MediaFile.ref_id == track_id)
+
+
+def album_libs(db: Session, album_id) -> Libs:
+    from app.models.music import Track
+
+    return _libs(db, MediaKind.track, MediaFile.ref_id.in_(select(Track.id).where(Track.album_id == album_id)))
+
+
+def artist_libs(db: Session, artist_id) -> Libs:
+    from app.models.music import Album, Track
+
+    return _libs(db, MediaKind.track, MediaFile.ref_id.in_(
+        select(Track.id).join(Album, Album.id == Track.album_id).where(Album.artist_id == artist_id)))
+
+
+LIBS_OF = {"movie": movie_libs, "series": series_libs, "track": track_libs, "album": album_libs, "artist": artist_libs}
+
+
+def owner_in_library(owner: MediaFile, library: Optional[uuid.UUID]) -> bool:
+    """A file found at a reported path counts when it is stamped with the record's library (or not stamped)."""
+    return library is None or owner.library_id is None or owner.library_id == library
+
+
+def present_in(libs: Libs, library: Optional[uuid.UUID]) -> bool:
+    """Found by an external id: the row has a file in the record's library, or no file at all."""
+    return library is None or not libs or library in libs
+
+
+def only_in(libs: Libs, library: Optional[uuid.UUID]) -> bool:
+    """Found by title alone: the row has no file in another library."""
+    return library is None or not libs or libs <= {library}

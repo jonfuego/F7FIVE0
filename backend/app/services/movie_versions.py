@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models.media_file import MediaFile, MediaKind
 from app.models.movie import Movie
+from app.services.fold import CrossLibraryFold
 
 log = logging.getLogger("f7five0.movie_versions")
 
@@ -98,7 +99,10 @@ def merge_twins(db: Session) -> int:
                 # conflicting rows in this pass or a later pass. The TMDB ID
                 # is already preserved by the survivor ordering.
                 imdb_id = secondary.imdb_id if primary.imdb_id is None else None
-                _fold(db, primary, secondary)
+                try:
+                    _fold(db, primary, secondary)
+                except CrossLibraryFold:
+                    continue   # files in two libraries: separate entries stay separate (nothing was changed)
                 if imdb_id is not None:
                     primary.imdb_id = imdb_id  # _fold flushed the unique ID's old owner
                 merged.add(secondary.id)
@@ -115,6 +119,7 @@ def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
     from app.models.playback import WatchHistory
     from app.services import fold
 
+    fold.assert_same_library(db, "movie", primary, secondary)   # before anything moves
     log.info(
         "merging twin movies: %s (%s) into %s (%s)",
         secondary.title, secondary.id, primary.title, primary.id,
