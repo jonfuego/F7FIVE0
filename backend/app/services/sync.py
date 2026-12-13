@@ -101,6 +101,9 @@ class SyncStats:
     # title (nothing merged), certain duplicates folded, folds that failed.
     conflicts: int = 0
     conflict_samples: list = field(default_factory=list)
+    # Records not matched at all because their library could not be identified in an install with several
+    # libraries of that kind (library_scope.resolve_record_library). Also counted in `conflicts`, with a sample.
+    unresolved_library: int = 0
     matched_by_name: int = 0
     ambiguous: int = 0
     folded: int = 0
@@ -124,6 +127,12 @@ class SyncStats:
             self.files_upserted, self.files_probed, self.files_missing,
             self.files_pruned, self.files_refused, self.errors,
         )
+        if self.unresolved_library:
+            log.warning(
+                "*arr details: %d record(s) deferred, library not identified; first %d: %s",
+                self.unresolved_library, min(3, len(self.conflict_samples)),
+                " | ".join(s for s in self.conflict_samples if "deferred" in s)[:1500],
+            )
 
 
 def schedule_pending_enrichment(stats: Optional[SyncStats]) -> None:
@@ -491,8 +500,14 @@ def _match_movie(
     # Radarr id included. That id is unique, so a row of another library that holds it cannot be adopted (it
     # would be that library's entry) and cannot be left beside a new row: the record is refused and counted.
     # With no known library nothing is limited, as before.
-    library = library_scope.record_library(
+    # With several movie libraries and none identifiable, the record is deferred: not matched at all (no details,
+    # no fold, no new row), counted and reported with the path that did not map. The next sync retries it.
+    library, unresolved = library_scope.resolve_record_library(
         db, "radarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+    if unresolved:
+        _movie_conflict(db, stats, payload, unresolved)
+        stats.unresolved_library += 1
+        return None, True
 
     if radarr_id is not None:
         holder = db.scalar(select(Movie).where(Movie.radarr_id == radarr_id))
@@ -732,7 +747,12 @@ def _match_series(
     # The record's library, from the files and folders Sonarr reports (library_scope). Paths come first: the
     # series that owns an episode file at a reported path, in that library, anchors the match; a row found only
     # by an id or a title counts when it is present in the same library.
-    library = library_scope.record_library(db, "sonarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+    library, unresolved = library_scope.resolve_record_library(
+        db, "sonarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+    if unresolved:  # several TV libraries and none identifiable: deferred, nothing matched (see _match_movie)
+        _series_conflict(stats, payload, unresolved)
+        stats.unresolved_library += 1
+        return None, True
 
     # A series whose files already sit in two libraries is never used (library_scope): it is reported, once per
     # record, and the record meets only rows of its own library. The Sonarr id is unique, so a row that holds it
@@ -1080,7 +1100,12 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
         if a is not None:
             found.setdefault(a.id, a)
 
-    library = library_scope.record_library(db, "lidarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+    library, unresolved = library_scope.resolve_record_library(
+        db, "lidarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
+    if unresolved:  # several music libraries and none identifiable: deferred, nothing matched (see _match_movie)
+        _music_conflict(stats, "artist", payload, unresolved)
+        stats.unresolved_library += 1
+        return None, True
 
     # An artist whose files already sit in two libraries is never used (library_scope): it is reported, once per
     # record, and the record meets only rows of its own library. The Lidarr id is unique, so a row that holds it

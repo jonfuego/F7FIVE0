@@ -10,8 +10,10 @@ rows of ITS library (spec v1 6.1 step 2 and 4, v2 3.1):
 
 - the library of an *arr record is the library whose folder holds the paths it
   reports (the same lookup the scan stamps files with), else an explicit
-  `arr_library_map` root; unknown means no limit (an install with one library,
-  or none, behaves as before);
+  `arr_library_map` root; unknown means no limit in an install with one library of that kind (or none),
+  which behaves as before. With two or more libraries of the kind, a record whose library cannot be
+  identified is DEFERRED (`resolve_record_library`): it is not matched at all, no details are attached, no row
+  is made, and it is counted and reported with the path that did not map. The next sync retries it;
 - a row that owns a file at a reported path counts only when that file is in
   the record's library;
 - a row found by an external id counts only when it is present in the record's
@@ -61,6 +63,42 @@ def record_library(db: Session, app: str, paths: Iterable[Optional[str]]) -> Opt
                 except (ValueError, TypeError):
                     continue
     return None
+
+
+def kind_library_count(db: Session, app: str) -> int:
+    """How many libraries hold the kind of media this *arr app owns (Radarr movies, Sonarr TV, Lidarr music)."""
+    from sqlalchemy import func
+
+    from app.models.library import Library, LibraryKind
+
+    kind = arr_library_map.APP_KIND.get(app)
+    if kind is None:
+        return 0
+    return int(db.scalar(select(func.count()).select_from(Library).where(Library.kind == LibraryKind(kind))) or 0)
+
+
+def resolve_record_library(
+    db: Session, app: str, paths: Iterable[Optional[str]],
+) -> tuple[Optional[uuid.UUID], Optional[str]]:
+    """(library, why_unresolved) for an *arr record.
+
+    The library is `record_library`'s answer. `why_unresolved` is set only when no library could be identified
+    AND the install has more than one library of the app's kind: then the record must be deferred, because
+    "no limit" would let it meet rows of every library. In an install with one library of the kind (or none) the
+    answer stays (None, None): that one library is the scope, as before. The text names the reported paths so
+    the folder or the root mapping can be fixed; the next sync retries the record on its own."""
+    paths = list(paths)
+    library = record_library(db, app, paths)
+    if library is not None or kind_library_count(db, app) < 2:
+        return library, None
+    seen: list[str] = []
+    for p in paths:
+        if p and p not in seen:
+            seen.append(p)
+    shown = "; ".join(f"'{p}'" for p in seen[:3]) if seen else "no path reported"
+    return None, (f"deferred: its library cannot be identified ({shown} is in no library folder and no "
+                  f"{app.capitalize()} root mapping covers it); fix the library folders or the root mapping, "
+                  f"the next sync retries it")
 
 
 def _libs(db: Session, kind: MediaKind, ref_clause) -> Libs:

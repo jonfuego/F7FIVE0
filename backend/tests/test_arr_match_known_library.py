@@ -136,22 +136,28 @@ def test_a_radarr_id_row_with_a_file_in_the_records_library_among_others_is_stil
     assert out.id == holder.id and stats.conflicts == 0
 
 
-def test_an_unresolved_radarr_library_keeps_the_old_id_first_adoption(db_session):
+def test_an_unresolved_radarr_library_is_deferred_not_adopted_by_id(db_session):
+    # Jon 2026-12-13: with several libraries, a record whose library is unknown is not matched at all.
     db = db_session
     a, b = _two_libraries(db, LibraryKind.movies, MA, MB)
     holder, _ = _movie(db, "Heat", 1995, b, "Heat\\Heat.mkv", MB, radarr_id=5)
+    before = _snapshot(db)
     stats = sync.SyncStats()
     out = sync._upsert_movie(db, _payload(5, "Heat", 1995, ELSEWHERE), stats)   # path in no library folder
-    assert out.id == holder.id and stats.conflicts == 0 and _count(db, Movie) == 1
+    assert out is None and stats.unresolved_library == 1 and stats.conflicts == 1
+    assert ELSEWHERE in stats.conflict_samples[0] and "Heat" in stats.conflict_samples[0]
+    assert _count(db, Movie) == 1 and _snapshot(db) == before
 
 
-def test_a_record_with_no_paths_at_all_keeps_the_old_id_first_adoption(db_session):
+def test_a_record_with_no_paths_at_all_is_deferred_with_several_libraries(db_session):
     db = db_session
     a, b = _two_libraries(db, LibraryKind.movies, MA, MB)
-    holder, _ = _movie(db, "Heat", 1995, b, "Heat\\Heat.mkv", MB, radarr_id=5)
+    _movie(db, "Heat", 1995, b, "Heat\\Heat.mkv", MB, radarr_id=5)
+    before = _snapshot(db)
     stats = sync.SyncStats()
     out = sync._upsert_movie(db, {"id": 5, "title": "Heat", "year": 1995}, stats)
-    assert out.id == holder.id and stats.conflicts == 0
+    assert out is None and stats.unresolved_library == 1 and "no path reported" in stats.conflict_samples[0]
+    assert _snapshot(db) == before
 
 
 def test_a_radarr_id_row_in_the_records_library_is_adopted_with_its_path_owner_as_before(db_session):
@@ -251,14 +257,15 @@ def test_a_sibling_folder_with_the_same_prefix_is_not_the_series_folder(db_sessi
     assert out.id != other.id and _count(db, Series) == 2
 
 
-def test_an_unresolved_library_never_lets_the_folder_decide(db_session):
+def test_an_unresolved_library_defers_the_record_and_never_lets_the_folder_decide(db_session):
     db = db_session
     a, b = _two_libraries(db, LibraryKind.tv, TA, TB)
     scan, _ = _series(db, "Fargo Scan", a, ELSEWHERE, folder="Fargo")   # files under a folder no library holds
     stats = sync.SyncStats()
     out = sync._upsert_series(db, _spayload(7, "Fargo", ELSEWHERE, "Fargo"), stats, paths=[])
     db.flush()
-    assert out.id != scan.id and _count(db, Series) == 2 and db.get(Series, scan.id).sonarr_id is None
+    assert out is None and stats.unresolved_library == 1 and _count(db, Series) == 1
+    assert db.get(Series, scan.id).sonarr_id is None
 
 
 def test_files_stamped_with_no_library_never_let_the_folder_decide(db_session):
