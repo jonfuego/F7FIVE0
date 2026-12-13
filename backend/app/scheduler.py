@@ -790,8 +790,21 @@ def _run_audio_analysis_step() -> None:
             if not pending:
                 log.info("audio analysis: nothing to do")
                 return
-            tid = pending[0]
-            status = aa.analyze_track(db, tid)
+            # `pending` only holds tracks with a ready file. One can still come
+            # back `no_file` (its path is outside the library roots); that writes
+            # nothing and costs no ffmpeg, so step past it to the next track in
+            # the same run instead of retrying it forever. It stays eligible for
+            # the next re-arm.
+            tid = status = None
+            for candidate in pending:
+                status = aa.analyze_track(db, candidate)
+                if status != aa.STATUS_NO_FILE:
+                    tid = candidate
+                    break
+            if tid is None:
+                log.info("audio analysis: %d track(s) wait for a readable file",
+                         len(pending))
+                return
             db.commit()
             if status == aa.STATUS_ANALYZED:
                 aa.recompute_album_gains(db, [tid])

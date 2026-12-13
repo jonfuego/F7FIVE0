@@ -319,25 +319,37 @@ STATUS_FAILED = "failed"
 
 
 def tracks_needing_analysis(db) -> list:
-    """Track ids that have NO analysis row yet (the automatic job's working set).
+    """Track ids the automatic job can analyze now (its working set).
 
     A track is "needing analysis" when no `track_audio_analysis` row exists for
     it, or the row exists but was never stamped `analyzed_at` (a half-written or
-    failed row). Returns ids ordered by track id for a stable, resumable walk.
-    This is the exact set the scheduler job fills; it never re-touches tracks
-    the CLI already analyzed.
+    failed row, or one a track fold invalidated), AND it has at least one ready
+    media file. A track with no ready file cannot be analyzed, so it must not
+    sit at the head of the queue: it is left out here and comes back by itself
+    the next time the set is read after a scan makes a file ready (nothing is
+    stored, so nothing can be dropped for good). Returns ids ordered by track id
+    for a stable, resumable walk. It never re-touches tracks the CLI already
+    analyzed.
     """
-    from sqlalchemy import select
+    from sqlalchemy import exists, select
 
     from app.models.audio_analysis import TrackAudioAnalysis
+    from app.models.media_file import MediaFile, MediaKind, ScanState
     from app.models.music import Track
 
     analyzed_ids = set(db.scalars(
         select(TrackAudioAnalysis.track_id)
         .where(TrackAudioAnalysis.analyzed_at.isnot(None))
     ))
-    all_ids = list(db.scalars(select(Track.id).order_by(Track.id)))
-    return [tid for tid in all_ids if tid not in analyzed_ids]
+    has_ready_file = exists().where(
+        MediaFile.kind == MediaKind.track,
+        MediaFile.ref_id == Track.id,
+        MediaFile.scan_state == ScanState.ready,
+    )
+    candidate_ids = list(db.scalars(
+        select(Track.id).where(has_ready_file).order_by(Track.id)
+    ))
+    return [tid for tid in candidate_ids if tid not in analyzed_ids]
 
 
 def analysis_progress(db) -> dict:
