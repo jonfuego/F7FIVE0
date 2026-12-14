@@ -1381,21 +1381,29 @@ ALIAS_NOTES_CAP = 20
 
 def _alias_notes(db: Session, cache: "_MusicCache") -> list[str]:
     """Report lines for merge aliases that were not used because their target artist is in another library (or
-    in two). The scan files such tracks under a row of their own library. Every one is logged; Admin gets the
-    first ALIAS_NOTES_CAP and a line saying where the rest are."""
+    in two). The scan files such tracks under a row of their own library. One line per refused alias (the credit
+    that was routed, its target and the library), naming the source, the target, the libraries, how many files
+    and one example file. Every line is logged; Admin gets the first ALIAS_NOTES_CAP and a line saying where the
+    rest are."""
+    def label(item: dict) -> str:
+        return library_scope.library_names(db, {item["library_id"]})
+
+    ordered = sorted(cache.alias_refused.values(),
+                     key=lambda i: (str(i["source"]).lower(), str(i["mbid"] or ""), str(i["target"]).lower(), label(i)))
     lines = [
-        f"merge alias target artist {name!r} ({target_id}) has files in {library_scope.library_names(db, libs)}, "
-        f"not in {library_scope.library_names(db, {lib_id})}; the alias is not used for the files of "
-        f"{library_scope.library_names(db, {lib_id})}, which are filed under a row of that library"
-        for (target_id, lib_id), (name, libs) in sorted(cache.alias_refused.items(), key=lambda kv: (str(kv[1][0]).lower(), str(kv[0])))
+        f"merge alias {item['source']!r}{' (mbid ' + item['mbid'] + ')' if item['mbid'] else ''} -> artist "
+        f"{item['target']!r} ({item['target_id']}) is not used: the target has files in "
+        f"{library_scope.library_names(db, item['libs'])}, not in {label(item)}; {item['files']} file(s) of "
+        f"{label(item)} credited to {item['source']!r} are filed under a row of that library (first: {item['first']})"
+        for item in ordered
     ]
     for line in lines:
         log.warning("music folder scan: %s", line)
     if len(lines) > ALIAS_NOTES_CAP:
         rest = len(lines) - ALIAS_NOTES_CAP
         lines = lines[:ALIAS_NOTES_CAP] + [
-            f"{rest} more merge alias target(s) are in another library; every one is in the server log "
-            f"(f7five0.scan_library, 'merge alias target artist')"]
+            f"{rest} more merge alias(es) not used because their target is in another library; every one is in the "
+            f"server log (f7five0.scan_library, 'merge alias')"]
     return lines
 
 
@@ -1406,8 +1414,9 @@ class _MusicCache:
     album_art_done: set = None  # type: ignore[assignment]
     artist_art_done: set = None  # type: ignore[assignment]
     shared_artists: set = None  # type: ignore[assignment]
-    # (alias target artist id, library id) -> (target name, the libraries its files are in): merge aliases whose
-    # target is in another library, so the alias was not used for that library's files.
+    # (credit text lowercased, credit mbid, alias target artist id, library id) -> one refused alias: the credit that
+    # was routed, its target, the libraries the target's files are in, how many files of this library used it and
+    # the first of them. One entry per source alias, so two aliases to one target are two entries.
     alias_refused: dict = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
@@ -1467,11 +1476,19 @@ def _import_one_track(
     res_name, res_mbid, _aliased = resolve_artist(db, name=ft.artist, mbid=ft.artist_mbid)
     # The alias target counts only when it has no file outside this file's library (the lookups below enforce it:
     # a target of another library, or one spanning two, is never picked, and a row of this library is made under
-    # the target's name). The alias that was not used is reported once per target and library (scan_music).
-    if _aliased is not None and library_id is not None and (_aliased.id, library_id) not in cache.alias_refused:
-        alias_libs = library_scope.artist_libs(db, _aliased.id)
-        if not library_scope.only_in(alias_libs, library_id):
-            cache.alias_refused[(_aliased.id, library_id)] = (_aliased.name, alias_libs)
+    # the target's name). The alias that was not used is reported once per source credit, target and library
+    # (scan_music), with the number of files and the first one.
+    if _aliased is not None and library_id is not None:
+        rkey = ((ft.artist or "").strip().lower(), ft.artist_mbid or "", _aliased.id, library_id)
+        refused = cache.alias_refused.get(rkey)
+        if refused is not None:
+            refused["files"] += 1
+        else:
+            alias_libs = library_scope.artist_libs(db, _aliased.id)
+            if not library_scope.only_in(alias_libs, library_id):
+                cache.alias_refused[rkey] = {
+                    "source": ft.artist, "mbid": ft.artist_mbid, "target": _aliased.name, "target_id": _aliased.id,
+                    "libs": alias_libs, "library_id": library_id, "files": 1, "first": ft.path}
 
     # A file that an artist spanning two libraries already owns stays with it: no new artist or album is made
     # for it and its track is not moved (library_scope). Its file is refreshed as usual.

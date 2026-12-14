@@ -535,3 +535,338 @@ def test_the_scan_summary_logs_its_warnings(db_session, caplog):
     with caplog.at_level(logging.WARNING, logger=scan_library.log.name):
         stats.log_summary("music")
     assert any("artist 'X'" in r.getMessage() for r in caplog.records)
+
+
+# ===========================================================================
+# Follow-ups of 2026-12-14 (Jon's answers of 2026-12-13, and the review of 9d0522b..84797c0)
+# ===========================================================================
+# ---------------------------------------------------------------------------
+# F1. A refused alias in *arr sync makes the library-local row under the alias TARGET's name
+# ---------------------------------------------------------------------------
+def test_a_refused_alias_in_sync_makes_the_local_row_under_the_targets_name(db_session, alias_into_b):
+    db = db_session
+    _lib_a, _lib_b, target = alias_into_b
+    out = sync._upsert_artist(db, _alias_payload(UA + r"\Alias"), sync.SyncStats())
+    db.flush()
+    assert out.id != target.id and out.name == "Main" and out.lidarr_id == 31
+    again = sync._upsert_artist(db, _alias_payload(UA + r"\Alias"), sync.SyncStats())
+    db.flush()
+    assert again.id == out.id and again.name == "Main" and _count(db, Artist) == 2
+
+
+def test_a_refused_alias_in_sync_then_a_scan_of_the_same_library_makes_one_row(db_session, scan_alias):
+    db = db_session
+    root_a, _root_b, lib_a, _lib_b, target = scan_alias
+    stats = sync.SyncStats()
+    local = sync._upsert_artist(db, {"id": 31, "artistName": "Alias", "path": str(root_a / "Alias")}, stats)
+    db.flush()
+    assert local.id != target.id and stats.alias_refused == 1
+    _new_song(root_a, 2)
+
+    scanned = scan_library.scan_music(db)
+    db.flush()
+
+    assert _count(db, Artist) == 2, "the sync row is found by the scan, no second row is made"
+    assert scanned.artists == 0 and scanned.tracks == 1
+    assert _count_tracks_of(db, local.id) == 1 and _count_tracks_of(db, target.id) == 1
+    assert db.get(Artist, local.id).lidarr_id == 31 and db.get(Artist, local.id).name == "Main"
+
+
+# ---------------------------------------------------------------------------
+# F2. The music-video scan's alias path gets the library check
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def mv_alias(db_session, tmp_path, system_user, monkeypatch):
+    """Two music-video libraries. 'Main' already has a video in B; the alias 'Alias' -> 'Main' was saved by a merge."""
+    from app.models.music import MusicVideo, MusicVideoRelease
+    from app.services import scan_music_videos
+
+    db = db_session
+    root_a, root_b = tmp_path / "mv-a", tmp_path / "mv-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    lib_a = _library(db, "Videos A", LibraryKind.music_videos, root_a, 0)
+    lib_b = _library(db, "Videos B", LibraryKind.music_videos, root_b, 1)
+    target = Artist(name="Main")
+    db.add(target)
+    db.flush()
+    rel = MusicVideoRelease(artist_id=target.id, title="Hits", source_subpath="Hits")
+    db.add(rel)
+    db.flush()
+    mv = MusicVideo(release_id=rel.id, artist_id=target.id, title="Old", source_subpath="01 - Old.mp4", disc_number=1)
+    db.add(mv)
+    db.flush()
+    existing = root_b / "Main" / "Hits" / "01 - Old.mp4"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"\0" * 16)
+    _file(db, MediaKind.music_video, mv.id, str(existing), lib_b)
+    db.add(ArtistAlias(name_key="alias", source_name="Alias", target_artist_id=target.id))
+    db.add(ArtistAlias(name_key="alias two", source_name="Alias Two", target_artist_id=target.id))
+    db.flush()
+    monkeypatch.setattr(scan_music_videos, "grab_frame", lambda *_a, **_k: None)
+    return scan_music_videos, root_a, root_b, lib_a, lib_b, target
+
+
+def _mv_video(root, artist_folder, name="01 - New.mp4"):
+    path = root / artist_folder / "Hits" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\0" * 16)
+    return path
+
+
+def _mv_artist_of(db, path_suffix):
+    from app.models.music import MusicVideo
+
+    mf = db.scalar(select(MediaFile).where(MediaFile.kind == MediaKind.music_video, MediaFile.path.like(f"%{path_suffix}")))
+    return db.get(Artist, db.get(MusicVideo, mf.ref_id).artist_id)
+
+
+def test_the_music_video_scan_does_not_file_a_library_a_folder_under_an_alias_target_of_library_b(db_session, mv_alias):
+    db = db_session
+    scan_mv, root_a, _root_b, _lib_a, _lib_b, target = mv_alias
+    _mv_video(root_a, "Alias")
+
+    stats = scan_mv.scan(db)
+    db.flush()
+
+    artist = _mv_artist_of(db, r"Alias\Hits\01 - New.mp4".replace("\\", os.sep))
+    assert artist.id != target.id and artist.name == "Main", "a row of Library A, made under the target's name"
+    assert _count(db, Artist) == 2 and stats.artists_upserted == 1
+    assert len(stats.warnings) == 1
+    note = stats.warnings[0]
+    assert "Alias" in note and "Main" in note and str(target.id) in note and "Videos A" in note and "Videos B" in note
+
+    again = scan_mv.scan(db)                    # a rerun finds the local row and reports it again
+    db.flush()
+    assert _count(db, Artist) == 2 and again.artists_upserted == 0 and len(again.warnings) == 1
+
+
+def test_the_music_video_scan_still_files_a_same_library_folder_under_the_alias_target(db_session, mv_alias):
+    db = db_session
+    scan_mv, _root_a, root_b, _lib_a, _lib_b, target = mv_alias
+    _mv_video(root_b, "Alias")
+
+    stats = scan_mv.scan(db)
+    db.flush()
+
+    assert _mv_artist_of(db, r"Alias\Hits\01 - New.mp4".replace("\\", os.sep)).id == target.id
+    assert _count(db, Artist) == 1 and stats.warnings == []
+
+
+def test_two_music_video_aliases_to_one_target_are_each_reported(db_session, mv_alias):
+    db = db_session
+    scan_mv, root_a, _root_b, _lib_a, _lib_b, target = mv_alias
+    _mv_video(root_a, "Alias")
+    _mv_video(root_a, "Alias Two")
+
+    stats = scan_mv.scan(db)
+    db.flush()
+
+    assert len(stats.warnings) == 2
+    assert any("'Alias'" in w for w in stats.warnings) and any("'Alias Two'" in w for w in stats.warnings)
+    assert _count(db, Artist) == 2, "both folders file under the one row of Library A"
+
+
+# ---------------------------------------------------------------------------
+# F3. A Lidarr artist with files in two music libraries keeps each library's albums with a row of that library
+# ---------------------------------------------------------------------------
+class _TwoLibLidarr:
+    def __init__(self, files, albums, tracks):
+        self.files, self.albums, self.tracks = files, albums, tracks
+
+    def list_track_files(self, _id):
+        return self.files
+
+    def list_albums(self, _id):
+        return self.albums
+
+    def list_tracks(self, album_id):
+        return self.tracks.get(album_id, [])
+
+
+def _track_payload(num, title="Tune"):
+    return {"id": num, "title": title, "trackNumber": "1", "mediumNumber": 1, "hasFile": True, "trackFileId": num}
+
+
+@pytest.fixture()
+def two_libs_with_b_album(db_session):
+    """Library B already holds 'Old B' with album 'Album B' (mbid mb-album-b) and one file."""
+    db = db_session
+    lib_a = _library(db, "Library A", LibraryKind.music, UA, 0)
+    lib_b = _library(db, "Library B", LibraryKind.music, UB, 1)
+    old = Artist(name="Old B")
+    db.add(old)
+    db.flush()
+    album = Album(artist_id=old.id, title="Album B", mbid="mb-album-b")
+    db.add(album)
+    db.flush()
+    track = Track(album_id=album.id, title="Tune B", track_number=1, disc_number=1)
+    db.add(track)
+    db.flush()
+    _file(db, MediaKind.track, track.id, UB + r"\Artist\Album B\Tune B.flac", lib_b)
+    return lib_a, lib_b, old, album
+
+
+def test_an_existing_library_b_album_is_not_pulled_under_the_library_a_artist(db_session, two_libs_with_b_album):
+    """GPT's probe: the Library B album was reparented to the Library A artist, which then spanned both libraries."""
+    db = db_session
+    lib_a, lib_b, old, old_album = two_libs_with_b_album
+    path_a, path_b = UA + r"\Artist\Album A\Tune A.flac", UB + r"\Artist\Album B\Tune B.flac"
+    lidarr = _TwoLibLidarr(
+        [{"id": 101, "path": path_a}, {"id": 102, "path": path_b}],
+        [{"id": 201, "title": "Album A", "foreignAlbumId": "mb-album-a"},
+         {"id": 202, "title": "Album B", "foreignAlbumId": "mb-album-b"}],
+        {201: [_track_payload(101, "Tune A")], 202: [_track_payload(102, "Tune B")]})
+    stats = sync.SyncStats()
+
+    artist = sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, stats, throttle=False)
+    db.flush()
+
+    assert artist is not None and artist.id != old.id
+    assert db.get(Album, old_album.id).artist_id == old.id, "the Library B album stays with its Library B artist"
+    assert library_scope.artist_libs(db, old.id) == {lib_b.id}
+    assert [a.title for a in db.scalars(select(Album).where(Album.artist_id == artist.id))] == ["Album A"]
+    assert not library_scope.spans(library_scope.artist_libs(db, artist.id))
+    assert all(a.artist_id in (artist.id, old.id) for a in db.scalars(select(Album)).all())
+    assert any("Album B" in item and "Library B" in item for item in stats.conflict_items), "the album left in place is reported"
+
+
+def test_a_new_library_b_album_of_a_two_library_artist_goes_to_a_row_of_library_b(db_session):
+    db = db_session
+    lib_a = _library(db, "Library A", LibraryKind.music, UA, 0)
+    lib_b = _library(db, "Library B", LibraryKind.music, UB, 1)
+    lidarr = _TwoLibLidarr(
+        [{"id": 101, "path": UA + r"\Artist\Album A\Tune A.flac"}, {"id": 102, "path": UB + r"\Artist\Album B\Tune B.flac"}],
+        [{"id": 201, "title": "Album A"}, {"id": 202, "title": "Album B"}],
+        {201: [_track_payload(101, "Tune A")], 202: [_track_payload(102, "Tune B")]})
+    stats = sync.SyncStats()
+
+    artist = sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, stats, throttle=False)
+    db.flush()
+
+    album_a = db.scalar(select(Album).where(Album.title == "Album A"))
+    album_b = db.scalar(select(Album).where(Album.title == "Album B"))
+    assert album_a.artist_id == artist.id and album_b.artist_id != artist.id
+    local = db.get(Artist, album_b.artist_id)
+    assert local.name == "Artist" and local.lidarr_id is None
+    assert _count(db, Track) == 2 and db.scalar(select(Track).where(Track.album_id == album_b.id)) is not None
+    assert any("Album B" in item and "Library B" in item for item in stats.conflict_items)
+    # A rerun adds nothing.
+    sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, sync.SyncStats(), throttle=False)
+    db.flush()
+    assert _count(db, Artist) == 2 and _count(db, Album) == 2 and _count(db, Track) == 2
+    assert lib_a is not None and lib_b is not None
+
+
+def test_a_track_whose_file_is_in_another_library_than_its_album_is_left_alone_and_reported(db_session):
+    db = db_session
+    _library(db, "Library A", LibraryKind.music, UA, 0)
+    _library(db, "Library B", LibraryKind.music, UB, 1)
+    lidarr = _TwoLibLidarr(
+        [{"id": 101, "path": UA + r"\Artist\Mixed\Tune A.flac"}, {"id": 102, "path": UB + r"\Artist\Mixed\Tune B.flac"}],
+        [{"id": 201, "title": "Mixed"}],
+        {201: [_track_payload(101, "Tune A"), {**_track_payload(102, "Tune B"), "trackNumber": "2"}]})
+    stats = sync.SyncStats()
+
+    sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, stats, throttle=False)
+    db.flush()
+
+    assert [t.title for t in db.scalars(select(Track))] == ["Tune A"]
+    assert any("Tune B" in item and "Library B" in item for item in stats.conflict_items)
+
+
+def test_one_music_library_syncs_albums_and_tracks_as_before(db_session):
+    db = db_session
+    _library(db, "Music", LibraryKind.music, UA, 0)
+    lidarr = _TwoLibLidarr(
+        [{"id": 101, "path": UA + r"\Artist\Album A\Tune A.flac"}],
+        [{"id": 201, "title": "Album A"}], {201: [_track_payload(101, "Tune A")]})
+    stats = sync.SyncStats()
+    artist = sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, stats, throttle=False)
+    db.flush()
+    assert _count(db, Artist) == 1 and _count(db, Album) == 1 and _count(db, Track) == 1 and stats.conflicts == 0
+    assert db.scalar(select(Album)).artist_id == artist.id
+
+
+# ---------------------------------------------------------------------------
+# F4. The music scan names every refused alias (source, target, library), not one line per target
+# ---------------------------------------------------------------------------
+def test_two_aliases_to_one_target_are_each_named_in_the_scan_report(db_session, scan_alias, monkeypatch):
+    db = db_session
+    root_a, _root_b, _lib_a, _lib_b, target = scan_alias
+    db.add(ArtistAlias(name_key="alias two", source_name="Alias Two", target_artist_id=target.id))
+    db.flush()
+    monkeypatch.setattr(scan_library, "read_tags", lambda p: {
+        "albumartist": "Alias Two" if "Alias Two" in p else "Alias", "album": "Great Album"})
+    _new_song(root_a, 2)
+    _new_song(root_a, 3)
+    other = root_a / "Alias Two" / "Great Album (2001)" / "04 - Song 4.flac"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"\0" * 16)
+
+    stats = scan_library.scan_music(db)
+    db.flush()
+
+    notes = [w for w in stats.warnings if "alias" in w]
+    assert len(notes) == 2, notes
+    one = next(n for n in notes if "'Alias'" in n)
+    two = next(n for n in notes if "'Alias Two'" in n)
+    assert "2 file(s)" in one and "1 file(s)" in two, "files of one alias are counted in its line"
+    assert "Song 2" in one or "02 - Song 2.flac" in one or "03 - Song 3.flac" in one, "an example file is named"
+    assert all("Main" in n and str(target.id) in n and "Library A" in n and "Library B" in n for n in notes)
+
+
+def test_every_refused_alias_is_logged_past_the_admin_cap(db_session, scan_alias, monkeypatch, caplog):
+    db = db_session
+    root_a, _root_b, _lib_a, _lib_b, target = scan_alias
+    count = scan_library.ALIAS_NOTES_CAP + 5
+    for i in range(count):
+        db.add(ArtistAlias(name_key=f"alias {i:02d}", source_name=f"Alias {i:02d}", target_artist_id=target.id))
+        path = root_a / f"Alias {i:02d}" / "Great Album (2001)" / "01 - Song 1.flac"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\0" * 16)
+    db.flush()
+    monkeypatch.setattr(scan_library, "read_tags", lambda p: {
+        "albumartist": os.path.basename(os.path.dirname(os.path.dirname(p))), "album": "Great Album"})
+
+    with caplog.at_level(logging.WARNING, logger=scan_library.log.name):
+        stats = scan_library.scan_music(db)
+    db.flush()
+
+    shown = [w for w in stats.warnings if "alias" in w]
+    assert len(shown) == scan_library.ALIAS_NOTES_CAP + 1, "Admin gets the cap and one line for the rest"
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    for i in range(count):
+        assert f"'Alias {i:02d}'" in logged, f"alias {i} is not in the log"
+
+
+# ---------------------------------------------------------------------------
+# F5. The webhook refresh logs its refusals and deferrals
+# ---------------------------------------------------------------------------
+def test_refresh_artist_logs_what_it_left_alone(db_session, alias_into_b, monkeypatch, caplog):
+    db = db_session
+    _lib_a, _lib_b, target = alias_into_b
+
+    class _Client(_Lidarr):
+        def __init__(self, *_a):
+            super().__init__(UA)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get_artist(self, _id):
+            return _alias_payload(UA + r"\Alias")
+
+    monkeypatch.setattr(sync.arr_settings, "configured", lambda app: True)
+    monkeypatch.setattr(sync.arr_settings, "creds", lambda app: ("http://lidarr.invalid", "key"))
+    monkeypatch.setattr(sync, "LidarrClient", _Client)
+
+    with caplog.at_level(logging.WARNING, logger=sync.log.name):
+        out = sync.refresh_artist(db, 31)
+
+    assert out is not None and out.id != target.id
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "1 merge alias" in text and "Lidarr artist 31 ('Alias')" in text and str(target.id) in text

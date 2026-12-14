@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app import scheduler
@@ -1044,16 +1044,25 @@ def _sync_one_artist(
     for alb_payload in lc.list_albums(lidarr_artist_id):
         lidarr_album_id = alb_payload.get("id")
         tracks = lc.list_tracks(lidarr_album_id) if lidarr_album_id is not None else []
-        album = _upsert_album(
-            db, artist, alb_payload, stats, throttle=throttle,
-            paths=[files_by_id[t["trackFileId"]]["path"] for t in tracks
-                   if t.get("trackFileId") in files_by_id and files_by_id[t["trackFileId"]].get("path")],
-            library=library,
-        )
+        album_paths = [files_by_id[t["trackFileId"]]["path"] for t in tracks
+                       if t.get("trackFileId") in files_by_id and files_by_id[t["trackFileId"]].get("path")]
+        album = _upsert_album(db, artist, alb_payload, stats, throttle=throttle, paths=album_paths, library=library)
         if album is None or lidarr_album_id is None:
             continue
+        # The album's library is its own files' (else the artist's). A track whose file is in another library
+        # is not attached to this album, and no row is made for it here (the scan files it under its library).
+        album_library = library_scope.record_library(db, "lidarr", album_paths) or library
         for trk_payload in tracks:
-            _upsert_track(db, album, trk_payload, files_by_id, stats, library=library)
+            file_path = (files_by_id.get(trk_payload.get("trackFileId")) or {}).get("path") if trk_payload.get("hasFile") else None
+            track_library = library_scope.record_library(db, "lidarr", [file_path]) if file_path else None
+            if track_library is not None and album_library is not None and track_library != album_library:
+                _music_conflict(
+                    stats, "track", trk_payload,
+                    f"its file {file_path!r} is in {library_scope.library_names(db, {track_library})}, not in the "
+                    f"library of its album {alb_payload.get('title')!r} "
+                    f"({library_scope.library_names(db, {album_library})}); the track is left alone")
+                continue
+            _upsert_track(db, album, trk_payload, files_by_id, stats, library=album_library)
     return artist
 
 
@@ -1223,13 +1232,19 @@ def _upsert_artist(
     # as if no alias existed. When the alias is used, the sync's fields go onto the target row, which keeps its
     # own mbid / name.
     _res_name, _res_mbid, target = resolve_artist(db, name=name, mbid=mbid)
-    if target is not None and _alias_target_usable(db, stats, payload, target, scope[0]):
-        artist = target
-        stats.artists_upserted += 1
-        stats.pending_artists.append(artist.id)
-        return artist
+    alias_name = None
+    if target is not None:
+        if _alias_target_usable(db, stats, payload, target, scope[0]):
+            artist = target
+            stats.artists_upserted += 1
+            stats.pending_artists.append(artist.id)
+            return artist
+        # Refused: the record's own row of this library is made, matched and named after the alias TARGET, the
+        # same as the folder scan names it (scan_library._import_one_track), so a later scan of the library finds
+        # this row instead of making a second one.
+        alias_name = target.name
 
-    artist, refused = _match_artist(db, payload, stats, lidarr_id, mbid, name, paths or [], scope=scope)
+    artist, refused = _match_artist(db, payload, stats, lidarr_id, mbid, alias_name or name, paths or [], scope=scope)
     if refused:
         return None
     if artist is None:
@@ -1243,7 +1258,7 @@ def _upsert_artist(
         artist.mbid = mbid
     locked = metadata_locks.locked_fields(db, "artist", artist.id)
     if "name" not in locked:
-        artist.name = payload.get("artistName") or artist.name or "Unknown Artist"
+        artist.name = alias_name or payload.get("artistName") or artist.name or "Unknown Artist"
     if "overview" not in locked:
         artist.overview = payload.get("overview")
     artist.genres = _genres(payload)
@@ -1323,6 +1338,65 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
     return (hits[0] if hits else None), False
 
 
+def _album_parent(db: Session, artist: Artist, album: Optional[Album], payload: dict, stats: SyncStats,
+                  paths: list[str], library) -> Artist:
+    """The artist row an album of this Lidarr artist is filed under. Albums and tracks stay with a row of their own
+    library: a Lidarr artist can report files in two music libraries, and its one row (chosen from every path) is
+    in only one of them. An album that is already filed (with files in the other library) stays under its artist
+    and the artist is not moved onto it; a new album of the other library goes to a row of that library (found by
+    name, else made). Both are reported. With one music library nothing changes."""
+    from app.services import library_scope
+
+    if album is not None and album.artist_id == artist.id:
+        return artist
+    album_library = library_scope.record_library(db, "lidarr", paths) or library
+    # The Lidarr artist's row stands in `library` (chosen from every reported path) even before it owns a file.
+    libs = set(library_scope.artist_libs(db, artist.id))
+    if library is not None:
+        libs.add(library)
+    if album is not None:
+        libs |= library_scope.album_libs(db, album.id)
+    if album_library is not None:
+        libs.add(album_library)
+    if not library_scope.spans(libs):
+        return artist
+    title = payload.get("title") or "Untitled"
+    if album is not None:
+        parent = db.get(Artist, album.artist_id) or artist
+        _music_conflict(
+            stats, "album", payload,
+            f"album {title!r} ({album.id}) has files in {library_scope.library_names(db, library_scope.album_libs(db, album.id))} "
+            f"and stays under its artist {parent.name!r} ({parent.id}); the Lidarr artist's row ({artist.id}) has files in "
+            f"{library_scope.library_names(db, library_scope.artist_libs(db, artist.id))}")
+        return parent
+    local = _library_local_artist(db, artist, album_library)
+    _music_conflict(
+        stats, "album", payload,
+        f"album {title!r} is in {library_scope.library_names(db, {album_library})}, but the artist's row ({artist.id}) has files in "
+        f"{library_scope.library_names(db, library_scope.artist_libs(db, artist.id))}; the album is filed under the artist row "
+        f"{local.id} of {library_scope.library_names(db, {album_library})}")
+    return local
+
+
+def _library_local_artist(db: Session, artist: Artist, library) -> Artist:
+    """A row of `library` carrying the artist's name: an existing one with no Lidarr id and no file in another
+    library (one with files in `library` first), else a new one. It has no Lidarr or MusicBrainz id: the Lidarr
+    artist's own row keeps them."""
+    from app.services import library_scope
+
+    name = artist.name or "Unknown Artist"
+    rows = [a for a in db.scalars(select(Artist).where(
+        func.lower(Artist.name) == name.lower(), Artist.id != artist.id, Artist.lidarr_id.is_(None))).all()
+        if library_scope.only_in(library_scope.artist_libs(db, a.id), library)]
+    rows.sort(key=lambda a: library not in library_scope.artist_libs(db, a.id))
+    if rows:
+        return rows[0]
+    local = Artist(name=name)
+    db.add(local)
+    db.flush()
+    return local
+
+
 def _upsert_album(
     db: Session, artist: Artist, payload: dict[str, Any], stats: SyncStats,
     *, throttle: bool = False, paths: Optional[list[str]] = None, library=None,
@@ -1331,11 +1405,17 @@ def _upsert_album(
     album, refused = _match_album(db, artist, payload, stats, mbid, paths or [], library)
     if refused:
         return None
+    parent = _album_parent(db, artist, album, payload, stats, paths or [], library)
+    if album is None and parent is not artist:
+        # A row of the other library took the album before: find it again there, not by the Lidarr artist.
+        album, refused = _match_album(db, parent, payload, stats, mbid, paths or [], library)
+        if refused:
+            return None
     if album is None:
-        album = Album(artist_id=artist.id, title=payload.get("title") or "Untitled")
+        album = Album(artist_id=parent.id, title=payload.get("title") or "Untitled")
         db.add(album)
 
-    album.artist_id = artist.id
+    album.artist_id = parent.id
     if mbid and album.mbid is None and _id_free(db, Album, "mbid", mbid, album):
         album.mbid = mbid
     locked = metadata_locks.locked_fields(db, "album", album.id)
@@ -1840,6 +1920,8 @@ def refresh_artist(db: Session, lidarr_id: int, stats: Optional[SyncStats] = Non
         payload = lc.get_artist(lidarr_id)
         stats = stats if stats is not None else SyncStats()
         artist = _sync_one_artist(db, lc, payload, stats, throttle=False)
+    # The refresh logs its own summary, so a refused alias or a deferred record is listed one per line here too.
+    stats.log_summary()
     return artist
 
 
