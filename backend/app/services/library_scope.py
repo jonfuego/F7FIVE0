@@ -8,12 +8,14 @@ a copy in another library is a separate entry). The *arr details stage and
 every fold must do the same, so a Radarr, Sonarr or Lidarr record only meets
 rows of ITS library (spec v1 6.1 step 2 and 4, v2 3.1):
 
-- the library of an *arr record is the library whose folder holds the paths it
-  reports (the same lookup the scan stamps files with), else an explicit
-  `arr_library_map` root; unknown means no limit in an install with one library of that kind (or none),
-  which behaves as before. With two or more libraries of the kind, a record whose library cannot be
-  identified is DEFERRED (`resolve_record_library`): it is not matched at all, no details are attached, no row
-  is made, and it is counted and reported with the path that did not map. The next sync retries it;
+- the library of an *arr record is the library whose folder holds the paths it reports (the same lookup the scan
+  stamps files with), else an explicit `arr_library_map` root; only libraries of the app's own kind count (Radarr
+  movies, Sonarr TV, Lidarr music), so a folder or a mapping of another kind never resolves a record. Unknown means
+  no limit in an install with one library of that kind (or none), which behaves as before. With two or more
+  libraries of the kind, a record whose library cannot be identified is DEFERRED (`resolve_record_library`): it is
+  not matched at all, no details are attached, no row is made, and it is counted and reported with the path that did
+  not map. The next sync retries it. A Lidarr merge alias is no way around this: the alias target goes through the
+  same scope (sync `_upsert_artist`, the scan's `_import_one_track`);
 - a row that owns a file at a reported path counts only when that file is in
   the record's library;
 - a row found by an external id counts only when it is present in the record's
@@ -39,29 +41,42 @@ from app.services.path_map import translate as translate_path
 Libs = set  # a set of non-null library ids
 
 
+def _app_kind(app: str) -> Optional[str]:
+    return arr_library_map.APP_KIND.get(app)
+
+
 def record_library(db: Session, app: str, paths: Iterable[Optional[str]]) -> Optional[uuid.UUID]:
     """The library an *arr record belongs to, from the paths it reports (a file, its folder, its root).
-    None when no path says (no limit)."""
+    Only libraries of the app's own kind count (Radarr movies, Sonarr TV, Lidarr music): a folder of another kind
+    never resolves a record, and neither does a root mapping that points at a library of another kind.
+    None when no path says (no limit, or unresolved: see `resolve_record_library`)."""
+    from app.models.library import Library, LibraryKind
+
     cleaned = [p for p in paths if p]
     if not cleaned:
         return None
+    kind = _app_kind(app)
     for p in cleaned:
-        lib = library_folders.library_for_path(db, translate_path(p, db) or p)
+        lib = library_folders.library_for_path(db, translate_path(p, db) or p, kind=kind)
         if lib is not None:
             return lib
     mapped = arr_library_map.get_map(db, app)
     if mapped:
+        of_kind = None if kind is None else set(db.scalars(select(Library.id).where(Library.kind == LibraryKind(kind))).all())
         for p in cleaned:
             target = arr_library_map._norm(translate_path(p, db) or p)
             best_id, best_len = None, -1
             for root, lib_id in mapped.items():
                 if (target == root or target.startswith(root + "\\")) and len(root) > best_len:
-                    best_id, best_len = lib_id, len(root)
+                    try:
+                        parsed = uuid.UUID(str(lib_id))
+                    except (ValueError, TypeError):
+                        continue
+                    if of_kind is not None and parsed not in of_kind:
+                        continue
+                    best_id, best_len = parsed, len(root)
             if best_id is not None:
-                try:
-                    return uuid.UUID(str(best_id))
-                except (ValueError, TypeError):
-                    continue
+                return best_id
     return None
 
 
@@ -96,9 +111,26 @@ def resolve_record_library(
         if p and p not in seen:
             seen.append(p)
     shown = "; ".join(f"'{p}'" for p in seen[:3]) if seen else "no path reported"
+    wrong = _wrong_kind_note(db, app, seen[:3])
     return None, (f"deferred: its library cannot be identified ({shown} is in no library folder and no "
-                  f"{app.capitalize()} root mapping covers it); fix the library folders or the root mapping, "
+                  f"{app.capitalize()} root mapping covers it{wrong}); fix the library folders or the root mapping, "
                   f"the next sync retries it")
+
+
+def _wrong_kind_note(db: Session, app: str, paths: list[str]) -> str:
+    """When a reported path sits under a library folder of ANOTHER kind (a Radarr path under a TV folder), say
+    so: that folder does not count for this app, and it is the likeliest thing to fix. Empty when none does."""
+    from app.models.library import Library
+
+    kind = _app_kind(app)
+    notes: list[str] = []
+    for p in paths:
+        lib_id = library_folders.library_for_path(db, translate_path(p, db) or p)
+        lib = db.get(Library, lib_id) if lib_id is not None else None
+        if lib is not None and kind is not None and lib.kind.value != kind:
+            notes.append(f"'{p}' is under the folder of {lib.name!r}, a {lib.kind.value} library that "
+                         f"{app.capitalize()} cannot use")
+    return "; " + "; ".join(notes) if notes else ""
 
 
 def _libs(db: Session, kind: MediaKind, ref_clause) -> Libs:

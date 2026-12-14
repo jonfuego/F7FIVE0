@@ -97,14 +97,20 @@ def _library_for_kind(db: Session, kind: str) -> Optional[Library]:
     ).first()
 
 
-def library_for_path(db: Session, path: Optional[str]) -> Optional[uuid.UUID]:
+def library_for_path(db: Session, path: Optional[str], kind: Optional[str] = None) -> Optional[uuid.UUID]:
     """The id of the library whose folder contains `path` (longest match), or
     None. Compares the stored path (already drive->UNC translated by the scanner)
     against each folder in both its raw and translated form, so a folder typed as
-    a drive letter still matches a media path stored as a UNC path."""
+    a drive letter still matches a media path stored as a UNC path.
+
+    With `kind` ("movies", "tv", "music") only folders of libraries of that kind count: a path that is
+    only under a folder of another kind has no library. An *arr app passes its own kind (library_scope)."""
     if not path:
         return None
-    rows = db.execute(select(LibraryFolder.library_id, LibraryFolder.path)).all()
+    stmt = select(LibraryFolder.library_id, LibraryFolder.path)
+    if kind is not None:
+        stmt = stmt.join(Library, Library.id == LibraryFolder.library_id).where(Library.kind == LibraryKind(kind))
+    rows = db.execute(stmt).all()
     if not rows:
         return None
     target = _key(path)
