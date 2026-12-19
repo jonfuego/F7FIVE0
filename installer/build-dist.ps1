@@ -7,6 +7,7 @@
   installs into C:\F7FIVE0):
 
     backend\     FastAPI source + requirements.txt + requirements.lock (no venv, no tests)
+    wheels\      the locked Python packages as Windows x64 / CPython 3.12 wheels (offline install)
     web\         Next.js standalone bundle, launched via `node server-wrapper.js`
     installer\   install.ps1 / uninstall.ps1 / remote-access.ps1 / update.ps1 / common.ps1 / tunnel-logic.ps1 / pathmap-logic.ps1
     android\     F7FIVE0-<version>.apk (+ -armv7) and .sha256 files, when
@@ -24,6 +25,8 @@ param(
     [string] $Version = "0.0.0-dev",
     [switch] $Compile,
     [switch] $SkipWebBuild,
+    # Leave the offline Python wheelhouse (dist\wheels) out. Local builds only.
+    [switch] $SkipWheels,
     # Folder holding the signed phone APK(s) from scripts\release-apk.ps1 and
     # their .sha256 files. Release builds pass it (the workflow downloads them
     # from the draft release); -RequireApk makes a missing APK fatal.
@@ -68,6 +71,18 @@ if (-not (Test-Path $launcher)) { throw "web launcher missing: $launcher" }
 Copy-Item $launcher (Join-Path $Dist "web\server-wrapper.js") -Force
 
 Mirror (Join-Path $Repo "backend") (Join-Path $Dist "backend") @(".venv", "__pycache__", ".pytest_cache", "tests", "_reports") @("*.pyc")
+
+# The backend's Python packages as wheels (Windows x64, CPython 3.12, checked
+# against the hashes in requirements.lock), so a fresh install does not depend
+# on PyPI. install.ps1 installs from <install>\wheels with --no-index and falls
+# back to the internet when the folder is missing. -SkipWheels is for quick local
+# builds only; a release must carry them.
+if (-not $SkipWheels) {
+    $py = (Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $py) { throw "python not found on PATH: it builds the offline wheelhouse (use -SkipWheels for a local build without it)" }
+    & $py.Source (Join-Path $Repo "scripts\build_wheelhouse.py") --lock (Join-Path $Repo "backend\requirements.lock") --out (Join-Path $Dist "wheels")
+    if ($LASTEXITCODE -ne 0) { throw "wheelhouse build failed ($LASTEXITCODE)" }
+}
 Mirror (Join-Path $Repo "scripts") (Join-Path $Dist "scripts") @() @("dev-*.ps1", "publish.ps1")
 New-Item -ItemType Directory -Path (Join-Path $Dist "installer") | Out-Null
 foreach ($f in @("install.ps1", "uninstall.ps1", "common.ps1", "tunnel-logic.ps1", "pathmap-logic.ps1", "remote-access.ps1", "update.ps1", "downloads.manifest.psd1")) {

@@ -77,6 +77,8 @@ Source: "{srcexe}"; DestDir: "{app}\data\updates\setup"; DestName: "F7FIVE0-Setu
 Type: filesandordirs; Name: "{app}\web"
 Type: filesandordirs; Name: "{app}\backend\app"
 Type: filesandordirs; Name: "{app}\backend\alembic"
+; The offline Python wheelhouse is replaced with the new version's, not added to.
+Type: filesandordirs; Name: "{app}\wheels"
 
 [INI]
 Filename: "{app}\F7FIVE0.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:{code:GetPort}"

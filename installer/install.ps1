@@ -1041,40 +1041,68 @@ if (-not (Test-Path $VenvPy)) {
 # Install the hash-pinned lock (SEC-P0-1): --require-hashes refuses any dist
 # whose SHA-256 is not pinned, so a swapped or tampered wheel fails the
 # install rather than running with SYSTEM/service authority.
+# Setup ships the locked packages as wheels in <install>\wheels (built by
+# scripts\build_wheelhouse.py), so a fresh install needs no PyPI access: pip
+# runs with --no-index and the same hashes. A missing or unusable wheelhouse
+# (a source zip, an older Setup) falls back to the internet install.
 # Run pip in its own process with a heartbeat like PostgreSQL's, so a slow
 # download never looks like a hang. --timeout/--retries make a dead
 # connection end in an error; the hard cap stops anything else that sticks.
 # pip's own output goes to logs\pip-install-*.log (shown here on failure).
-$pipStamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$pipOut = Join-Path $LogsDir "pip-install-$pipStamp.log"
-$pipErr = Join-Path $LogsDir "pip-install-$pipStamp.err.log"
 $pipLock = Join-Path $BackendDir "requirements.lock"
-$pipArgs = "-m pip install --disable-pip-version-check --no-input --progress-bar off --timeout 60 --retries 5 --require-hashes -r `"$pipLock`""
-$pipMaxSeconds = 45 * 60
-$pipStart = Get-Date
-$pipProc = Start-Process -FilePath $VenvPy -ArgumentList $pipArgs -NoNewWindow -PassThru -RedirectStandardOutput $pipOut -RedirectStandardError $pipErr
-$null = $pipProc.Handle
-$nextBeat = 30
-while (-not $pipProc.WaitForExit(1000)) {
-    $elapsed = [int]((Get-Date) - $pipStart).TotalSeconds
-    if ($elapsed -ge $pipMaxSeconds) {
-        try { $pipProc.Kill() } catch { }
-        Fail "Python packages did not finish installing in $([int]($pipMaxSeconds / 60)) minutes. Check the internet connection, then run Setup again. pip's output is in $pipOut."
+$wheelDir = Join-Path $SourceDir "wheels"
+$haveWheels = $false
+if (Test-Path -LiteralPath $wheelDir) {
+    $haveWheels = $null -ne (Get-ChildItem -LiteralPath $wheelDir -Filter "*.whl" -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+function Invoke-PipLockInstall([string]$Mode) {
+    # $Mode "bundled": no network, wheels from $wheelDir. "online": PyPI.
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $out = Join-Path $LogsDir "pip-install-$stamp-$Mode.log"
+    $err = Join-Path $LogsDir "pip-install-$stamp-$Mode.err.log"
+    $pipArgs = "-m pip install --disable-pip-version-check --no-input --progress-bar off --require-hashes -r `"$pipLock`""
+    if ($Mode -eq "bundled") {
+        $pipArgs += " --no-index --find-links `"$wheelDir`""
+    } else {
+        $pipArgs += " --timeout 60 --retries 5"
     }
-    if ($elapsed -ge $nextBeat) {
-        Info ("still installing Python packages ({0}:{1:00} elapsed)" -f [int][math]::Floor($elapsed / 60), ($elapsed % 60))
-        $nextBeat += 30
+    $maxSeconds = 45 * 60
+    $start = Get-Date
+    $proc = Start-Process -FilePath $VenvPy -ArgumentList $pipArgs -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $proc.Handle
+    $nextBeat = 30
+    while (-not $proc.WaitForExit(1000)) {
+        $elapsed = [int]((Get-Date) - $start).TotalSeconds
+        if ($elapsed -ge $maxSeconds) {
+            try { $proc.Kill() } catch { }
+            Fail "Python packages did not finish installing in $([int]($maxSeconds / 60)) minutes. Check the internet connection, then run Setup again. pip's output is in $out."
+        }
+        if ($elapsed -ge $nextBeat) {
+            Info ("still installing Python packages ({0}:{1:00} elapsed)" -f [int][math]::Floor($elapsed / 60), ($elapsed % 60))
+            $nextBeat += 30
+        }
+    }
+    return [pscustomobject]@{ Rc = $proc.ExitCode; Out = $out; Err = $err }
+}
+$pipRes = $null
+if ($haveWheels) {
+    Info "installing the Python packages from the copy bundled with Setup (no download)"
+    $pipRes = Invoke-PipLockInstall "bundled"
+    if ($pipRes.Rc -ne 0) {
+        Warn "The bundled Python packages did not install (pip exit $($pipRes.Rc), output in $($pipRes.Out)). Trying the internet instead."
+        $pipRes = $null
     }
 }
-$pipRc = $pipProc.ExitCode
+if (-not $pipRes) { $pipRes = Invoke-PipLockInstall "online" }
+$pipRc = $pipRes.Rc
 if ($pipRc -ne 0) {
-    foreach ($f in @($pipErr, $pipOut)) {
+    foreach ($f in @($pipRes.Err, $pipRes.Out)) {
         if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) {
             Warn "pip output ($f), last lines:"
             Get-Content $f -Tail 25 | ForEach-Object { Info $_ }
         }
     }
-    Fail "pip install failed ($pipRc). Full output: $pipOut"
+    Fail "pip install failed ($pipRc). Full output: $($pipRes.Out)"
 }
 # Compile now: a -ServiceUser account can't write __pycache__ in backend\.
 Invoke-VenvPy -m compileall -q (Join-Path $BackendDir "app") | Out-Null
