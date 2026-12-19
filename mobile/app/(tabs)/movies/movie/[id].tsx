@@ -6,6 +6,7 @@ import { markUnwatched, markWatched } from "@/api/media";
 import { personName } from "@/api/types";
 import { useMovie, useProgress } from "@/api/queries";
 import { useApi } from "@/state/auth";
+import { IS_TV } from "@/state/config";
 import { invalidateWatchState } from "@/state/query";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { Artwork } from "@/ui/Artwork";
@@ -86,6 +87,9 @@ export default function MovieDetailScreen(): React.ReactElement {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={resumeAt ? `Resume from ${formatTime(resumeAt)}` : "Play movie"}
+                    // On a TV the remote starts on Play; without a preferred focus it starts wherever the
+                    // last screen left it (the bottom bar or the back arrow).
+                    hasTVPreferredFocus={IS_TV}
                     onPress={() => router.push(`/watch/${fileId}${resumeAt ? `?resume=${resumeAt}` : ""}`)}
                     style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
                   >

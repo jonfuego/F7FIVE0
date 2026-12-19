@@ -16,6 +16,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useTVEventHandler,
   View,
 } from "react-native";
 import Video, {
@@ -42,7 +43,7 @@ import {
 } from "@/cast";
 import { useDownloads } from "@/download/DownloadProvider";
 import { useApi } from "@/state/auth";
-import { deviceName } from "@/state/config";
+import { deviceName, IS_TV } from "@/state/config";
 import { getSetting, setSetting } from "@/state/settings";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { Icon } from "@/ui/Icon";
@@ -56,6 +57,7 @@ import {
   subtitleLabel,
 } from "./streamChoices";
 import { pinnedVideoTrack, type PinnedTrack } from "./rungPin";
+import { REMOTE_BACK_SEC, REMOTE_FORWARD_SEC, remoteAction } from "./tvRemote";
 import { activeMarker, clampSeek, formatClock, hlsBaseOffset, upNextState } from "./transport";
 import { videoController } from "@/player/playerController";
 
@@ -427,6 +429,45 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
     scheduleHide();
   }, [scheduleHide]);
 
+  // TV remote: Play/Pause, fast-forward and rewind work with the controls hidden, and an arrow or
+  // Select brings hidden controls back (src/video/tvRemote.ts). Phones never get these events.
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+  useTVEventHandler((evt: { eventType?: string }) => {
+    if (!IS_TV || castingRef.current) return;
+    switch (remoteAction(evt?.eventType, controlsVisibleRef.current)) {
+      case "show":
+        setControlsVisible(true);
+        scheduleHide();
+        break;
+      case "togglePause":
+        setPaused((p) => !p);
+        setControlsVisible(true);
+        scheduleHide();
+        break;
+      case "pause":
+        setPaused(true);
+        setControlsVisible(true);
+        break;
+      case "resume":
+        setPaused(false);
+        scheduleHide();
+        break;
+      case "forward":
+        seekAbs(positionRef.current + REMOTE_FORWARD_SEC);
+        setControlsVisible(true);
+        scheduleHide();
+        break;
+      case "back":
+        seekAbs(positionRef.current - REMOTE_BACK_SEC);
+        setControlsVisible(true);
+        scheduleHide();
+        break;
+      default:
+        break;
+    }
+  });
+
   // Apply a picker change: persist quality per device, then re-sign (audio and
   // quality force a new remux; subtitles that are burned/off also re-sign).
   const applyChoices = useCallback(
@@ -589,6 +630,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
               color="#fff"
               size={56}
               fill
+              hasTVPreferredFocus={IS_TV}
             />
             <Pressable
               onPress={() => {
