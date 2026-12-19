@@ -92,8 +92,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "./plugins/withAndroidReleaseSigning.js",
     // Official builds ship one ABI (F7FIVE0_ABIS, set by release-apk.ps1).
     "./plugins/withAbiFilter.js",
-    // Android Auto media support (crit 44): automotive_app_desc + car metadata.
-    "./plugins/withAndroidAuto.js",
+    // Android Auto media support is for phones; a TV should not advertise
+    // automotive metadata or export the autolinked browser service.
+    ...(IS_TV ? ["./plugins/withoutAndroidAutoOnTv.js"] : ["./plugins/withAndroidAuto.js"]),
     // Plain-http servers on the LAN (Android blocks cleartext by default).
     "./plugins/withCleartext.js",
     // Chromecast (phone only). Wires the react-native-google-cast options

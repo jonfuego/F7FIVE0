@@ -31,6 +31,17 @@ describe("release-apk.ps1 -Tv", () => {
 });
 
 describe("app.config.ts", () => {
+  it("does not export Android Auto from TV: phone alone adds its metadata and TV removes the autolinked service", () => {
+    expect(config).toContain('IS_TV ? ["./plugins/withoutAndroidAutoOnTv.js"] : ["./plugins/withAndroidAuto.js"]');
+    const plugin = readFileSync(join(mobile, "plugins", "withoutAndroidAutoOnTv.js"), "utf8");
+    expect(plugin).toContain('"expo.modules.f7five0auto.F7FIVE0BrowserService"');
+    expect(plugin).toContain('"tools:node": "remove"');
+    expect(plugin).toContain('"xmlns:tools"');
+    expect(plugin).toContain('withAndroidManifest');
+    const auto = readFileSync(join(mobile, "plugins", "withAndroidAuto.js"), "utf8");
+    expect(auto).toContain('"com.google.android.gms.car.application"');
+  });
+
   it("gives the TV build a launcher banner, and only the TV build", () => {
     expect(config).toMatch(/"@react-native-tvos\/config-tv", \{[^}]*isTV: IS_TV[^}]*androidTVBanner: "\.\/assets\/tv-banner\.png"/s);
     const png = readFileSync(join(mobile, "assets", "tv-banner.png"));
