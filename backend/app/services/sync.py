@@ -1762,7 +1762,10 @@ def refresh_movie(db: Session, radarr_id: int, stats: Optional[SyncStats] = None
     with RadarrClient(*arr_settings.creds("radarr")) as rc:
         payload = rc.get_movie(radarr_id)
     stats = stats if stats is not None else SyncStats()
-    return _upsert_movie(db, payload, stats)
+    movie = _upsert_movie(db, payload, stats)
+    # Like refresh_artist: a webhook refresh logs its own summary, so a record left alone is listed here too.
+    stats.log_summary()
+    return movie
 
 
 def refresh_series(db: Session, sonarr_id: int) -> Optional[Series]:
@@ -1777,6 +1780,7 @@ def refresh_series(db: Session, sonarr_id: int) -> Optional[Series]:
             db, payload, stats, paths=[f["path"] for f in episode_files if f.get("path")],
         )
         if series is None:
+            stats.log_summary()
             return None
         files_by_id = {f["id"]: f for f in episode_files}
         for ep_payload in episodes:
@@ -1793,6 +1797,7 @@ def refresh_series(db: Session, sonarr_id: int) -> Optional[Series]:
                 db.add(Season(series_id=series.id, season_number=season_num))
                 db.flush()
             _upsert_episode(db, series, ep_payload, files_by_id, stats)
+    stats.log_summary()
     return series
 
 
