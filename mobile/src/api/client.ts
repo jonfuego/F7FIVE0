@@ -5,6 +5,8 @@
  *    the injected TokenStore (SecureStore in the app).
  *  - Concurrent 401s trigger exactly ONE refresh (single-flight); all waiters
  *    share the same in-flight refresh promise.
+ *  - A refresh never undoes a sign-in or sign-out that happened while it was
+ *    in flight: it works on the session it started with (see `epoch`).
  *  - Network errors never clear the session (they throw NetworkError).
  *  - Only a definitive 401 from the refresh call (or a missing refresh
  *    token) signs the user out (clears the store, calls onLogout, throws
@@ -68,6 +70,11 @@ interface TokenPair {
 export class ApiClient {
   private accessToken: string | null = null;
   private refreshPromise: Promise<string> | null = null;
+  /** Counts sign-ins and sign-outs. A refresh remembers it at the start; if it
+   * changed, the person signed in (or out) while the refresh was waiting, and
+   * the refresh must not clear that session, call onLogout or overwrite its
+   * tokens with an older chain's. */
+  private epoch = 0;
   private readonly baseUrlSource: string | (() => string);
   private readonly store: TokenStore;
   private readonly fetchImpl: typeof fetch;
@@ -148,6 +155,7 @@ export class ApiClient {
       throw new ApiError(res.status, `login_failed_${res.status}`);
     }
     const body = (await res.json()) as TokenPair;
+    this.epoch += 1;
     this.accessToken = body.access_token;
     await this.store.setRefresh(body.refresh_token);
   }
@@ -156,11 +164,13 @@ export class ApiClient {
    * outside this client, which needs a native module the client stays free of).
    * Same effect as login(): access token in memory, refresh token in the store. */
   async adoptSession(pair: { access_token: string; refresh_token: string }): Promise<void> {
+    this.epoch += 1;
     this.accessToken = pair.access_token;
     await this.store.setRefresh(pair.refresh_token);
   }
 
   async logout(): Promise<void> {
+    this.epoch += 1;
     const refresh = await this.store.getRefresh();
     if (refresh) {
       try {
@@ -199,16 +209,21 @@ export class ApiClient {
   }
 
   private async doRefresh(): Promise<string> {
-    const refresh = await this.store.getRefresh();
-    if (!refresh) {
-      // No refresh token at all -> definitive: send to login.
-      await this.clearSession();
-      this.onLogout?.();
-      throw new AuthError("no_refresh_token");
-    }
+    const epoch = this.epoch;
     let res: Response | null = null;
     for (let retriesUsed = 0; ; retriesUsed += 1) {
+      // Read the token on every attempt: whoever stored a newer one (a 409
+      // retry after another caller rotated it, a sign-in) wins.
+      const refresh = await this.store.getRefresh();
+      if (this.epoch !== epoch) return this.supersededRefresh();
+      if (!refresh) {
+        // No refresh token at all -> definitive: send to login.
+        await this.clearSession();
+        this.onLogout?.();
+        throw new AuthError("no_refresh_token");
+      }
       const { outcome, response } = await this.refreshOnce(refresh);
+      if (this.epoch !== epoch) return this.supersededRefresh();
       const decision = decideRefresh(outcome, retriesUsed);
       if (decision === "refreshed") {
         res = response;
@@ -232,9 +247,18 @@ export class ApiClient {
       );
     }
     const body = (await res!.json()) as TokenPair;
+    if (this.epoch !== epoch) return this.supersededRefresh();
     this.accessToken = body.access_token;
     await this.store.setRefresh(body.refresh_token);
     return this.accessToken;
+  }
+
+  /** A sign-in or sign-out happened while this refresh was running. Leave that
+   * session alone: after a sign-in the caller retries with the new access
+   * token; after a sign-out there is nothing to retry with. */
+  private supersededRefresh(): string {
+    if (this.accessToken) return this.accessToken;
+    throw new AuthError("session_changed");
   }
 
   /** One refresh call, reduced to an outcome the pure helper can judge. */

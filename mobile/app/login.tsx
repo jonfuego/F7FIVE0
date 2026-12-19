@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { Eye, EyeOff } from "lucide-react-native";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -48,6 +49,7 @@ function confirmCleartext(address: string): Promise<boolean> {
 
 export default function LoginScreen(): React.ReactElement {
   const { signIn, signInWithPasskey } = useAuth();
+  const router = useRouter();
   const [server, setServer] = useState(getApiBase());
   // Filled in from the server this copy was downloaded from (APK stamp).
   const [prefilled] = useState(() => serverFilledFromStamp() && getApiBase() !== "");
@@ -82,6 +84,16 @@ export default function LoginScreen(): React.ReactElement {
   }, [server, deviceCanPasskey]);
   const showPasskey = deviceCanPasskey && serverPasskeys;
 
+  // Leave by our own hand as well as the root gate's: a signed-in session must
+  // never sit on this screen. A failed navigation is not a failed sign-in.
+  const leaveLogin = useCallback(() => {
+    try {
+      router.replace("/");
+    } catch {
+      /* the root gate navigates on the status change */
+    }
+  }, [router]);
+
   const onPasskey = useCallback(async () => {
     if (busy || passkeyBusy) return;
     setError(null);
@@ -90,6 +102,7 @@ export default function LoginScreen(): React.ReactElement {
       if (!(await confirmCleartext(server))) return;
       setServer(await saveServerUrl(server));
       await signInWithPasskey();
+      leaveLogin();
     } catch (e) {
       // Fall back to the password form on a cancelled or failed passkey.
       const msg = e instanceof Error ? e.message : "unknown";
@@ -103,7 +116,7 @@ export default function LoginScreen(): React.ReactElement {
     } finally {
       setPasskeyBusy(false);
     }
-  }, [busy, passkeyBusy, server, signInWithPasskey]);
+  }, [busy, passkeyBusy, leaveLogin, server, signInWithPasskey]);
 
   const submit = useCallback(async () => {
     if (busy) return;
@@ -125,12 +138,13 @@ export default function LoginScreen(): React.ReactElement {
       }
       setServer(await saveServerUrl(server));
       await signIn(username.trim().toLowerCase(), password);
+      leaveLogin();
     } catch (e) {
       setError(messageFor(e));
     } finally {
       setBusy(false);
     }
-  }, [busy, server, username, password, signIn]);
+  }, [busy, server, username, password, signIn, leaveLogin]);
 
   return (
     <SafeAreaView style={styles.safe}>

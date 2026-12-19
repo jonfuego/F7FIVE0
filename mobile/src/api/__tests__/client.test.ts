@@ -326,3 +326,192 @@ describe("ApiClient.login lockout", () => {
     expect((err as InstanceType<typeof LoginThrottledError>).retryAfterSeconds).toBeNull();
   });
 });
+
+describe("a refresh never undoes a sign-in that happened while it was waiting", () => {
+  /** A token store whose first read is held until the test releases it, the
+   * way a slow SecureStore read lets a sign-in finish in between. */
+  function heldStore() {
+    let value: string | null = null;
+    let clearCount = 0;
+    let release!: (v: string | null) => void;
+    let first = true;
+    return {
+      get value() {
+        return value;
+      },
+      get clearCount() {
+        return clearCount;
+      },
+      release: (v: string | null) => release(v),
+      async getRefresh() {
+        if (first) {
+          first = false;
+          return new Promise<string | null>((r) => {
+            release = r;
+          });
+        }
+        return value;
+      },
+      async setRefresh(t: string) {
+        value = t;
+      },
+      async clear() {
+        clearCount += 1;
+        value = null;
+      },
+    };
+  }
+
+  it("a stale 401 that found no refresh token does not sign out the new session", async () => {
+    const store = heldStore();
+    let loggedOut = 0;
+    let accessSeen: string | null = null;
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/auth/login")) {
+        return jsonResponse(200, { access_token: "access-login", refresh_token: "refresh-login" });
+      }
+      const auth = new Headers(init?.headers).get("authorization");
+      if (!auth) return jsonResponse(401, {});
+      accessSeen = auth;
+      return jsonResponse(200, { ok: true });
+    }) as unknown as typeof fetch;
+    const client = new ApiClient({
+      baseUrl: "http://x",
+      tokenStore: store,
+      fetchImpl,
+      sleepImpl: async () => {},
+      onLogout: () => {
+        loggedOut += 1;
+      },
+    });
+
+    // A request made before sign-in gets its 401 and starts a refresh, which
+    // is now waiting on the (slow) token store.
+    const early = client.request("/api/library/songs");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // The person signs in meanwhile.
+    await client.login("jon", "pw");
+    expect(client.hasSession()).toBe(true);
+
+    // The store read finally answers with what it saw before the sign-in.
+    store.release(null);
+    const res = await early;
+
+    expect(loggedOut).toBe(0);
+    expect(store.clearCount).toBe(0);
+    expect(store.value).toBe("refresh-login");
+    expect(client.hasSession()).toBe(true);
+    expect(res.status).toBe(200);
+    expect(accessSeen).toBe("Bearer access-login");
+  });
+
+  it("a refresh answered after a sign-in does not overwrite the new tokens", async () => {
+    let value: string | null = "refresh-old";
+    const store = {
+      async getRefresh() {
+        return value;
+      },
+      async setRefresh(t: string) {
+        value = t;
+      },
+      async clear() {
+        value = null;
+      },
+    };
+    let answerRefresh!: (r: Response) => void;
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Promise<Response>((r) => {
+          answerRefresh = r;
+        });
+      }
+      if (url.endsWith("/api/auth/login")) {
+        return jsonResponse(200, { access_token: "access-login", refresh_token: "refresh-login" });
+      }
+      const auth = new Headers(init?.headers).get("authorization");
+      return jsonResponse(auth === "Bearer access-login" ? 200 : 401, {});
+    }) as unknown as typeof fetch;
+    const client = new ApiClient({ baseUrl: "http://x", tokenStore: store, fetchImpl, sleepImpl: async () => {} });
+
+    const early = client.request("/api/library/songs");
+    await new Promise((r) => setTimeout(r, 0));
+    await client.login("jon", "pw");
+    answerRefresh(jsonResponse(200, { access_token: "access-old-chain", refresh_token: "refresh-old-chain" }));
+    await early;
+
+    expect(value).toBe("refresh-login");
+    expect(client.authHeaders().authorization).toBe("Bearer access-login");
+  });
+
+  it("a refresh that was running when the person signed out does not sign them back in", async () => {
+    let value: string | null = "refresh-old";
+    const store = {
+      async getRefresh() {
+        return value;
+      },
+      async setRefresh(t: string) {
+        value = t;
+      },
+      async clear() {
+        value = null;
+      },
+    };
+    let answerRefresh!: (r: Response) => void;
+    const fetchImpl = jest.fn(async (url: string) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Promise<Response>((r) => {
+          answerRefresh = r;
+        });
+      }
+      if (url.endsWith("/api/auth/logout")) return jsonResponse(204, {});
+      return jsonResponse(401, {});
+    }) as unknown as typeof fetch;
+    const client = new ApiClient({ baseUrl: "http://x", tokenStore: store, fetchImpl, sleepImpl: async () => {} });
+
+    const early = client.request("/api/library/songs").catch((e) => e);
+    await new Promise((r) => setTimeout(r, 0));
+    await client.logout();
+    answerRefresh(jsonResponse(200, { access_token: "late", refresh_token: "late-refresh" }));
+    const err = await early;
+
+    expect(err).toBeInstanceOf(AuthError);
+    expect(value).toBeNull();
+    expect(client.hasSession()).toBe(false);
+  });
+});
+
+describe("a 409 refresh_in_progress is retried, not a sign-out", () => {
+  it("retries with the token now in the store and refreshes", async () => {
+    const store = memStore("refresh-0");
+    let refreshCalls = 0;
+    const sent: string[] = [];
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        refreshCalls += 1;
+        sent.push(JSON.parse(String(init?.body)).refresh_token);
+        if (refreshCalls === 1) {
+          store.value = "refresh-from-the-winner"; // another caller stored its result
+          return jsonResponse(409, { detail: "refresh_in_progress" });
+        }
+        return jsonResponse(200, TOKENS);
+      }
+      return jsonResponse(refreshCalls < 2 ? 401 : 200, { ok: true });
+    }) as unknown as typeof fetch;
+    let loggedOut = false;
+    const client = new ApiClient({
+      baseUrl: "http://x",
+      tokenStore: store,
+      fetchImpl,
+      sleepImpl: async () => {},
+      onLogout: () => {
+        loggedOut = true;
+      },
+    });
+    const res = await client.request("/api/library/songs");
+    expect(res.status).toBe(200);
+    expect(sent).toEqual(["refresh-0", "refresh-from-the-winner"]);
+    expect(loggedOut).toBe(false);
+    expect(store.clearCount).toBe(0);
+  });
+});

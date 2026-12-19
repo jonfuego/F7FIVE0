@@ -40,6 +40,12 @@ describe("decideRefresh", () => {
     expect(decideRefresh(timeout, 2)).toBe("keep-session");
   });
 
+  it("409 refresh_in_progress is try again, never a sign-out", () => {
+    expect(decideRefresh(res(409), 0)).toBe("retry");
+    expect(decideRefresh(res(409), 1)).toBe("retry");
+    expect(decideRefresh(res(409), 2)).toBe("keep-session");
+  });
+
   it("408 and 429 are treated as try again", () => {
     expect(decideRefresh(res(408), 0)).toBe("retry");
     expect(decideRefresh(res(429), 0)).toBe("retry");

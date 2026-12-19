@@ -14,6 +14,7 @@ import { DownloadProvider } from "@/download/DownloadProvider";
 import { AndroidAutoBridge } from "@/player/AndroidAutoBridge";
 import { PlayerProvider } from "@/player/PlayerProvider";
 import { AuthProvider, useApi, useAuth } from "@/state/auth";
+import { authRedirect } from "@/state/authRoute";
 import {
   APP_VERSION,
   clientPlatform,
@@ -84,13 +85,8 @@ function AuthGate(): React.ReactElement {
   const router = useRouter();
 
   useEffect(() => {
-    if (status === "loading") return;
-    const inAuth = segments[0] === "login";
-    if (status === "signedOut" && !inAuth) {
-      router.replace("/login");
-    } else if (status === "signedIn" && inAuth) {
-      router.replace("/");
-    }
+    const target = authRedirect(status, segments);
+    if (target) router.replace(target);
   }, [status, segments, router]);
 
   if (status === "loading") return <Loading />;
