@@ -15,6 +15,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Required env vars for app.config.Settings. Set BEFORE importing the app.
+# The app is production unless told otherwise; the suite runs with weak secrets
+# and the API docs, so it opts into development explicitly.
+os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret")
 os.environ.setdefault("STREAM_HMAC_SECRET", "test-stream-secret")

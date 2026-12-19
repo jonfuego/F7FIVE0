@@ -67,8 +67,10 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    # Core
-    environment: str = "development"
+    # Core. Production unless ENVIRONMENT says otherwise: an install whose .env
+    # lacks the line must never open /api/docs or accept weak signing secrets.
+    # Development is an explicit opt-in (ENVIRONMENT=development).
+    environment: str = "production"
     log_level: str = "INFO"
 
     # Database
@@ -323,6 +325,12 @@ class Settings(BaseSettings):
     # Cloudflare
     cloudflare_tunnel_name: str = "f7five0"
     cloudflare_tunnel_uuid: str = ""
+
+    @property
+    def is_development(self) -> bool:
+        """True only for an explicit ENVIRONMENT=development (case and spaces
+        ignored). Gates the API docs, the OpenAPI schema and dev CORS."""
+        return self.environment.strip().lower() == "development"
 
     @model_validator(mode="after")
     def _check_signing_secrets(self) -> "Settings":
