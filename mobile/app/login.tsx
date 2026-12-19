@@ -24,6 +24,7 @@ import { keyboardAvoidBehavior } from "@/lib/keyboardBehavior";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { IconButton } from "@/ui/IconButton";
+import { TV_FOCUS } from "@/ui/tvFocus";
 
 const messageFor = loginMessage;
 
@@ -178,9 +179,10 @@ export default function LoginScreen(): React.ReactElement {
                 disabled={passkeyBusy || busy}
                 accessibilityRole="button"
                 accessibilityLabel="Sign in with passkey"
-                style={({ pressed }) => [
+                style={({ pressed, focused }) => [
                   styles.passkeyButton,
                   pressed && styles.passkeyButtonPressed,
+                  focused && styles.focusRing,
                   (passkeyBusy || busy) && styles.buttonBusy,
                 ]}
               >
@@ -245,7 +247,12 @@ export default function LoginScreen(): React.ReactElement {
             disabled={busy || passkeyBusy}
             accessibilityRole="button"
             accessibilityLabel="Sign in"
-            style={({ pressed }) => [styles.button, pressed && styles.buttonPressed, busy && styles.buttonBusy]}
+            style={({ pressed, focused }) => [
+              styles.button,
+              pressed && styles.buttonPressed,
+              focused && styles.focusRing,
+              busy && styles.buttonBusy,
+            ]}
           >
             {busy ? (
               <ActivityIndicator color={colors.onHive} />
@@ -291,6 +298,12 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   error: { ...typography.body, color: colors.danger, textAlign: "center" },
+  // Visible ring while the D-pad (or a keyboard) has the button; touch never sets `focused`.
+  focusRing: {
+    borderWidth: TV_FOCUS.ringWidth,
+    borderColor: TV_FOCUS.ringColor,
+    transform: [{ scale: TV_FOCUS.scale }],
+  },
   button: {
     minHeight: MIN_TOUCH + 4,
     backgroundColor: colors.accent,

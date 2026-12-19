@@ -1,0 +1,25 @@
+// D-pad focus on the sign-in screen (tester release item 6). On a TV the remote moves focus
+// between the three fields and the buttons; a button with no focus style is invisible to the
+// person holding the remote. Reads the source, so it fails when a button loses its ring.
+import { readFileSync } from "fs";
+import { join } from "path";
+
+const login = readFileSync(join(__dirname, "..", "..", "app", "login.tsx"), "utf8").replace(/\s+/g, " ");
+
+describe("sign-in screen on a TV", () => {
+  it("draws a focus ring on the Sign in button and the passkey button", () => {
+    // The style callback of each button reads `focused` and applies the shared TV ring.
+    const callbacks = login.match(/style=\{\(\{ pressed, focused \}\) => \[ styles\.(button|passkeyButton),/g) ?? [];
+    expect(callbacks).toHaveLength(2);
+    expect(login.match(/focused && styles\.focusRing/g) ?? []).toHaveLength(2);
+    expect(login).toContain("focusRing: { borderWidth: TV_FOCUS.ringWidth, borderColor: TV_FOCUS.ringColor, transform: [{ scale: TV_FOCUS.scale }], }");
+  });
+
+  it("keeps the field order the remote walks: server, username, password, then the buttons", () => {
+    const at = (needle: string) => login.indexOf(needle);
+    expect(at('accessibilityLabel="Server"')).toBeGreaterThan(-1);
+    expect(at('accessibilityLabel="Server"')).toBeLessThan(at("ref={usernameRef}"));
+    expect(at("ref={usernameRef}")).toBeLessThan(at("ref={passwordRef}"));
+    expect(at("ref={passwordRef}")).toBeLessThan(at('accessibilityLabel="Sign in"'));
+  });
+});
