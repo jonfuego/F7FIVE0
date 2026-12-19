@@ -18,6 +18,31 @@ from pathlib import Path
 # The app is production unless told otherwise; the suite runs with weak secrets
 # and the API docs, so it opts into development explicitly.
 os.environ.setdefault("ENVIRONMENT", "development")
+# No inherited URL may reach app.db (which constructs an engine on import) until
+# the target has passed the destructive-test gate below.
+from sqlalchemy.engine import make_url
+
+
+def _validate_test_database_url(raw: str, opt_in: str | None) -> None:
+    """Refuse any target except in-memory SQLite or an explicitly opted-in local scratch DB."""
+    import re
+
+    try:
+        url = make_url(raw)
+    except Exception as exc:
+        raise RuntimeError("unsafe test DATABASE_URL: invalid URL") from exc
+    if url.drivername == "sqlite" and url.database == ":memory:":
+        return
+    if (url.drivername not in ("postgresql", "postgresql+psycopg")
+            or opt_in != "I_ACCEPT_DESTRUCTIVE_TEST_DB"
+            or url.host != "127.0.0.1" or url.port != 55433
+            or not re.fullmatch(r"f7five0_test_[a-z0-9_]+", url.database or "")):
+        raise RuntimeError("unsafe test DATABASE_URL: requires explicit F7FIVE0_TEST_DB_WRITE opt-in, "
+                           "127.0.0.1:55433 and f7five0_test_* database")
+
+
+_validate_test_database_url(os.environ.get("DATABASE_URL", "sqlite:///:memory:"),
+                            os.environ.get("F7FIVE0_TEST_DB_WRITE"))
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret")
 os.environ.setdefault("STREAM_HMAC_SECRET", "test-stream-secret")
@@ -130,14 +155,14 @@ def _postgres_engine(_engine, Base):
     so a model/migration difference fails here. Server defaults stay. The
     migrations seed a few rows (the system user, settings); the SQLite run starts
     empty, so they are wiped once and every test starts from the same state.
-    A database named exactly `f7five0` is refused.
+    Only an explicitly opted-in loopback scratch database is accepted.
     """
     from alembic import command
     from alembic.config import Config
 
-    name = (_engine.url.database or "").lower()
-    if name == "f7five0":
-        pytest.exit("refusing to run the suite against the f7five0 database", returncode=2)
+    # Defense in depth: check again immediately before Alembic and row deletion.
+    _validate_test_database_url(_engine.url.render_as_string(hide_password=False),
+                                os.environ.get("F7FIVE0_TEST_DB_WRITE"))
     cfg = Config()
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     cfg.set_main_option("sqlalchemy.url", _engine.url.render_as_string(hide_password=False).replace("%", "%%"))
