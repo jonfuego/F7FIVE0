@@ -731,6 +731,9 @@ def test_an_existing_library_b_album_is_not_pulled_under_the_library_a_artist(db
     assert not library_scope.spans(library_scope.artist_libs(db, artist.id))
     assert all(a.artist_id in (artist.id, old.id) for a in db.scalars(select(Album)).all())
     assert any("Album B" in item and "Library B" in item for item in stats.conflict_items), "the album left in place is reported"
+    # Lidarr's album payload has no path: the album folder comes from its track-file path.
+    assert any(i["kind"] == "refused" and i["item"] == "album" and
+               UB + r"\Artist\Album B" in i["paths"] for i in stats.left_alone)
 
 
 def test_a_new_library_b_album_of_a_two_library_artist_goes_to_a_row_of_library_b(db_session):
@@ -753,6 +756,8 @@ def test_a_new_library_b_album_of_a_two_library_artist_goes_to_a_row_of_library_
     assert local.name == "Artist" and local.lidarr_id is None
     assert _count(db, Track) == 2 and db.scalar(select(Track).where(Track.album_id == album_b.id)) is not None
     assert any("Album B" in item and "Library B" in item for item in stats.conflict_items)
+    assert any(i["item"] == "album" and UB + r"\Artist\Album B" in i["paths"]
+               for i in stats.left_alone), "the new album's folder must be shown, not paths=[]"
     # A rerun adds nothing.
     sync._sync_one_artist(db, lidarr, {"id": 31, "artistName": "Artist", "path": UA + r"\Artist"}, sync.SyncStats(), throttle=False)
     db.flush()
@@ -775,6 +780,8 @@ def test_a_track_whose_file_is_in_another_library_than_its_album_is_left_alone_a
 
     assert [t.title for t in db.scalars(select(Track))] == ["Tune A"]
     assert any("Tune B" in item and "Library B" in item for item in stats.conflict_items)
+    assert any(i["item"] == "track" and UB + r"\Artist\Mixed\Tune B.flac" in i["paths"]
+               for i in stats.left_alone), "the refused track's file path must be shown, not paths=[]"
 
 
 def test_one_music_library_syncs_albums_and_tracks_as_before(db_session):

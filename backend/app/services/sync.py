@@ -24,6 +24,7 @@ row it enriches is visible.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import re
 import time
@@ -1096,7 +1097,8 @@ def _sync_one_artist(
                     stats, "track", trk_payload,
                     f"its file {file_path!r} is in {library_scope.library_names(db, {track_library})}, not in the "
                     f"library of its album {alb_payload.get('title')!r} "
-                    f"({library_scope.library_names(db, {album_library})}); the track is left alone")
+                    f"({library_scope.library_names(db, {album_library})}); the track is left alone",
+                    paths=[file_path])
                 continue
             _upsert_track(db, album, trk_payload, files_by_id, stats, library=album_library)
     return artist
@@ -1349,7 +1351,8 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
         libs = library_scope.album_libs(db, a.id)
         if library_scope.spans(libs) and a.id not in noted:
             noted.add(a.id)
-            _music_conflict(stats, "album", payload, library_scope.shared_why(db, "album", a.id, a.title, libs))
+            _music_conflict(stats, "album", payload, library_scope.shared_why(db, "album", a.id, a.title, libs),
+                            paths=[ntpath.dirname(p) for p in paths if p])
         return not library_scope.spans(libs)
 
     for owner in path_key.owner_rows(db, MediaKind.track, paths):
@@ -1409,14 +1412,16 @@ def _album_parent(db: Session, artist: Artist, album: Optional[Album], payload: 
             stats, "album", payload,
             f"album {title!r} ({album.id}) has files in {library_scope.library_names(db, library_scope.album_libs(db, album.id))} "
             f"and stays under its artist {parent.name!r} ({parent.id}); the Lidarr artist's row ({artist.id}) has files in "
-            f"{library_scope.library_names(db, library_scope.artist_libs(db, artist.id))}")
+            f"{library_scope.library_names(db, library_scope.artist_libs(db, artist.id))}",
+            paths=[ntpath.dirname(p) for p in paths if p])
         return parent
     local = _library_local_artist(db, artist, album_library)
     _music_conflict(
         stats, "album", payload,
         f"album {title!r} is in {library_scope.library_names(db, {album_library})}, but the artist's row ({artist.id}) has files in "
         f"{library_scope.library_names(db, library_scope.artist_libs(db, artist.id))}; the album is filed under the artist row "
-        f"{local.id} of {library_scope.library_names(db, {album_library})}")
+        f"{local.id} of {library_scope.library_names(db, {album_library})}",
+        paths=[ntpath.dirname(p) for p in paths if p])
     return local
 
 
