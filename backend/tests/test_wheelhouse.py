@@ -93,6 +93,15 @@ def test_install_ps1_installs_from_the_bundled_wheels_with_no_index():
     s = _text("installer/install.ps1")
     assert '$wheelDir = Join-Path $SourceDir "wheels"' in s
     assert "--no-index --find-links" in s
+    # Refuse even a hash-matching source archive in the offline folder.
+    bundled_line = next(l for l in s.splitlines() if "--no-index --find-links" in l and "pipArgs" in l)
+    assert "--only-binary=:all:" in bundled_line
+    # Before either fallback path, say hash mismatch loudly instead of silently
+    # exchanging a failed offline package for a downloaded one.
+    fallback = s.index('if (-not $pipRes) { $pipRes = Invoke-PipLockInstall "online" }')
+    failure = s.index('if ($pipRes.Rc -ne 0)', s.index('Invoke-PipLockInstall "bundled"'))
+    assert failure < s.index('HASH MISMATCH POSSIBLE', failure) < fallback
+    assert s.index('HASH MISMATCH cannot be ruled out', failure) < fallback
     # The hashed lock still governs the bundled install.
     assert s.count("--require-hashes -r") == 1
     # Online fallback when the folder is absent or the bundled install fails.

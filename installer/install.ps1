@@ -1062,7 +1062,7 @@ function Invoke-PipLockInstall([string]$Mode) {
     $err = Join-Path $LogsDir "pip-install-$stamp-$Mode.err.log"
     $pipArgs = "-m pip install --disable-pip-version-check --no-input --progress-bar off --require-hashes -r `"$pipLock`""
     if ($Mode -eq "bundled") {
-        $pipArgs += " --no-index --find-links `"$wheelDir`""
+        $pipArgs += " --only-binary=:all: --no-index --find-links `"$wheelDir`""
     } else {
         $pipArgs += " --timeout 60 --retries 5"
     }
@@ -1089,9 +1089,13 @@ if ($haveWheels) {
     Info "installing the Python packages from the copy bundled with Setup (no download)"
     $pipRes = Invoke-PipLockInstall "bundled"
     if ($pipRes.Rc -ne 0) {
-        Warn "The bundled Python packages did not install (pip exit $($pipRes.Rc), output in $($pipRes.Out)). Trying the internet instead."
+        Warn "BUNDLED PACKAGE FAILURE — HASH MISMATCH POSSIBLE: check $($pipRes.Out) and $($pipRes.Err) before the online fallback; a hash mismatch means the supplied package is not trusted."
+        Warn "The bundled Python packages did not install (pip exit $($pipRes.Rc)). Trying the hash-pinned internet install instead."
         $pipRes = $null
     }
+}
+if (-not $haveWheels) {
+    Warn "Bundled Python packages are missing; no local wheel hashes were checked (HASH MISMATCH cannot be ruled out). Using the hash-pinned internet install."
 }
 if (-not $pipRes) { $pipRes = Invoke-PipLockInstall "online" }
 $pipRc = $pipRes.Rc
