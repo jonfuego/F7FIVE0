@@ -40,6 +40,13 @@ router = APIRouter()
 # See app/models/user.py Session.rotated_at / grace_used.
 ROTATION_GRACE_SECONDS = 60
 
+# Two refreshes that present the same token this close to its rotation are a
+# race (two tabs, a retry, a duplicate request), not a replay. The later one is
+# answered 409 `refresh_in_progress` with nothing revoked: the winner's new
+# token is already on its way to the same client, which retries with it. A
+# spent token presented after this window is reuse and ends its family.
+REFRESH_RACE_SECONDS = 10
+
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     """Treat a stored session timestamp as UTC-aware.
@@ -102,6 +109,27 @@ def _reuse_detected(
     db.commit()
     evict_session_caches(revoked)
     raise HTTPException(status_code=401, detail="refresh_token_revoked")
+
+
+def _refresh_race(db: Session, *, user_id: uuid.UUID, request: Request) -> None:
+    """A duplicate of a refresh that is being, or has just been, answered:
+    record it, revoke nothing, answer 409. Always raises."""
+    _log_auth_event(db, user_id=user_id, event="refresh_race", request=request)
+    db.commit()
+    raise HTTPException(
+        status_code=409, detail="refresh_in_progress", headers={"Retry-After": "1"},
+    )
+
+
+def _reuse_or_race(
+    db: Session, *, session: UserSession, now: datetime, request: Request,
+) -> None:
+    """A spent token that cannot be accepted: a race when it was rotated a
+    moment ago, reuse (its family revoked) otherwise. Always raises."""
+    rotated_at = _as_utc(session.rotated_at)
+    if rotated_at is not None and (now - rotated_at).total_seconds() <= REFRESH_RACE_SECONDS:
+        _refresh_race(db, user_id=session.user_id, request=request)
+    _reuse_detected(db, session=session, now=now, request=request)
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +323,7 @@ def refresh(
                 .returning(UserSession.id)
             ).first()
             if claimed is None:
-                _reuse_detected(db, session=session, now=now, request=request)
+                _reuse_or_race(db, session=session, now=now, request=request)
             tokens = _issue_tokens(
                 db, user=user, device_label=session.device_label,
                 client_type=session.client_type or "browser",
@@ -310,8 +338,9 @@ def refresh(
         # Any other revoked token — a second grace use, one presented past the
         # window, or one revoked by logout / password change / admin action
         # (rotated_at is null) — is reuse. Treat as compromise of that chain:
-        # revoke the active sessions of its family (other sign-ins stay).
-        _reuse_detected(db, session=session, now=now, request=request)
+        # revoke the active sessions of its family (other sign-ins stay). One
+        # rotated a moment ago is a race instead (REFRESH_RACE_SECONDS).
+        _reuse_or_race(db, session=session, now=now, request=request)
 
     if _as_utc(session.expires_at) <= now:
         session.revoked_at = now
@@ -337,8 +366,8 @@ def refresh(
     # The session is claimed with one conditional UPDATE (revoked_at IS NULL),
     # so of two concurrent refreshes with the same token exactly one rotates.
     # The loser sees the row already taken: that is a second use of a token
-    # that was just spent, so it takes the reuse path (its family revoked)
-    # and never mints a second successor.
+    # that was just spent. It never mints a second successor; it is answered
+    # as a race (409, nothing revoked) and retries with the winner's token.
     prior_client_type = session.client_type or "browser"
     claimed = db.execute(
         update(UserSession)
@@ -347,7 +376,9 @@ def refresh(
         .returning(UserSession.id)
     ).first()
     if claimed is None:
-        _reuse_detected(db, session=session, now=now, request=request)
+        # Taken between our read and our claim: a concurrent refresh (or a
+        # revoke; the retry then finds a revoked token and takes the reuse path).
+        _refresh_race(db, user_id=session.user_id, request=request)
     tokens = _issue_tokens(
         db, user=user, device_label=session.device_label,
         client_type=prior_client_type,

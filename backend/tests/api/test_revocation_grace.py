@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from app.api import deps
 from app.db import get_db
@@ -162,6 +163,11 @@ def test_refresh_reuse_kills_the_whole_chain_at_once(api):
     client.post("/api/auth/refresh", json={"refresh_token": stolen_chain["refresh_token"]})  # the one grace use
     spent = _session_of(db, user, stolen_chain["refresh_token"])
     assert spent.grace_used is True
+    # A replay long after the rotation (a replay within a few seconds is a race).
+    db.execute(update(UserSession).where(UserSession.id == spent.id)
+               .values(rotated_at=datetime.now(timezone.utc) - timedelta(seconds=30)))
+    db.commit()
+    deps._session_cache.clear()
     reuse = client.post("/api/auth/refresh", json={"refresh_token": stolen_chain["refresh_token"]})
     assert reuse.status_code == 401 and reuse.json()["detail"] == "refresh_token_revoked"
     # Every token of the chain dies on its next request ...

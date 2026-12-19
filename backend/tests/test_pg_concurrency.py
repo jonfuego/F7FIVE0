@@ -179,12 +179,13 @@ def test_concurrent_refresh_exactly_one_rotation(pg_app, pg_engine, pg_user, mon
     responses = _fire(pg_app, THREADS, lambda c: c.post("/api/auth/refresh", json={"refresh_token": token}))
     codes = sorted(r.status_code for r in responses)
     assert codes.count(200) == 1, codes
-    assert codes.count(401) == THREADS - 1, codes
+    assert codes.count(409) == THREADS - 1, codes
     total, active, events = _counts(pg_engine, pg_user)
     assert total == 2, "exactly one successor may exist"
     assert events.get("refresh_rotated") == 1
-    assert events.get("refresh_reuse_detected") == THREADS - 1
-    assert active == 0, "the losers took the reuse path, which revokes every active session"
+    assert events.get("refresh_race") == THREADS - 1
+    assert events.get("refresh_reuse_detected") is None
+    assert active == 1, "the losers are a race: nothing is revoked, the winner's token lives"
 
 
 def test_concurrent_grace_use_exactly_one_success(pg_app, pg_engine, pg_user, monkeypatch):
@@ -197,7 +198,7 @@ def test_concurrent_grace_use_exactly_one_success(pg_app, pg_engine, pg_user, mo
     responses = _fire(pg_app, THREADS, lambda c: c.post("/api/auth/refresh", json={"refresh_token": token}))
     codes = sorted(r.status_code for r in responses)
     assert codes.count(200) == 1, codes
-    assert codes.count(401) == THREADS - 1, codes
+    assert codes.count(409) == THREADS - 1, codes
     total, _active, events = _counts(pg_engine, pg_user)
     assert total == 3, "login + one rotation + exactly one grace successor"
     assert events.get("refresh_grace_used") == 1

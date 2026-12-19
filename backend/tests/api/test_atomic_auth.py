@@ -80,7 +80,7 @@ def _race_on_user_lookup(db, monkeypatch, competing_write):
     return fired
 
 
-def test_rotation_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch):
+def test_rotation_loser_is_answered_as_a_race_and_mints_nothing(api, monkeypatch):
     client, db = api
     user = _user(db)
     token = _login(client)["refresh_token"]
@@ -100,13 +100,15 @@ def test_rotation_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch)
     fired = _race_on_user_lookup(db, monkeypatch, winner_takes_it)
     resp = client.post("/api/auth/refresh", json={"refresh_token": token})
     assert fired["n"] == 1
-    assert resp.status_code == 401
-    assert resp.json()["detail"] == "refresh_token_revoked"
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "refresh_in_progress"
 
     rows = _sessions(db, user)
     assert len(rows) == 2, "the loser must not mint a successor"
-    assert all(r.revoked_at is not None for r in rows), "reuse revokes the whole family"
-    assert _events(db, "refresh_reuse_detected") == 1
+    assert [r.revoked_at is None for r in rows].count(True) == 1, \
+        "a race revokes nothing: the winner's successor stays active"
+    assert _events(db, "refresh_race") == 1
+    assert _events(db, "refresh_reuse_detected") == 0
     assert _events(db, "refresh_rotated") == 0
 
 
@@ -125,7 +127,7 @@ def test_a_single_refresh_still_rotates_exactly_once(api):
     assert _events(db, "refresh_rotated") == 1
 
 
-def test_grace_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch):
+def test_grace_loser_is_answered_as_a_race_and_mints_nothing(api, monkeypatch):
     client, db = api
     user = _user(db)
     original = _login(client)["refresh_token"]
@@ -141,13 +143,14 @@ def test_grace_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch):
     fired = _race_on_user_lookup(db, monkeypatch, other_takes_grace)
     resp = client.post("/api/auth/refresh", json={"refresh_token": original})
     assert fired["n"] == 1
-    assert resp.status_code == 401
-    assert resp.json()["detail"] == "refresh_token_revoked"
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "refresh_in_progress"
     rows = _sessions(db, user)
     assert len(rows) == before, "the grace loser must not mint a successor"
-    assert all(r.revoked_at is not None for r in rows)
+    assert any(r.revoked_at is None for r in rows), "a race revokes nothing"
     assert _events(db, "refresh_grace_used") == 0
-    assert _events(db, "refresh_reuse_detected") == 1
+    assert _events(db, "refresh_race") == 1
+    assert _events(db, "refresh_reuse_detected") == 0
 
 
 def test_grace_still_works_once_when_nobody_races(api):
@@ -160,7 +163,8 @@ def test_grace_still_works_once_when_nobody_races(api):
     spent = next(s for s in _sessions(db, user) if s.rotated_at is not None)
     assert spent.grace_used is True
     assert _events(db, "refresh_grace_used") == 1
-    assert client.post("/api/auth/refresh", json={"refresh_token": original}).status_code == 401
+    # A third use right away is still a race (409), not yet reuse.
+    assert client.post("/api/auth/refresh", json={"refresh_token": original}).status_code == 409
 
 
 def test_refresh_source_uses_conditional_updates():

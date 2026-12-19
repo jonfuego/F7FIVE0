@@ -173,3 +173,50 @@ def test_a_legacy_row_hands_its_successor_a_family(api):
     db.commit()
     successor = _refresh(client, legacy).json()
     assert _row(db, successor).family_id == _row(db, legacy).id
+
+
+# ---------------------------------------------------------------------------
+# Races: a duplicate right behind a rotation is not a replay
+# ---------------------------------------------------------------------------
+def test_duplicates_right_behind_a_rotation_revoke_nothing(api):
+    """Two tabs, a retry and a duplicate request: the same token three times in
+    a row. The first rotates, the second takes the grace use, the third used to
+    end the session; it is now answered 409 and everything stays alive."""
+    client, db = api
+    user = _user(db)
+    web = _login(client, "node", client_type="browser")
+    other = _login(client, "Pixel")
+    winner = _refresh(client, web)
+    assert winner.status_code == 200
+    grace = _refresh(client, web)
+    assert grace.status_code == 200
+    third = _refresh(client, web)
+    assert third.status_code == 409 and third.json()["detail"] == "refresh_in_progress"
+    assert third.headers["retry-after"] == "1"
+
+    rows = _rows(db, user)
+    assert [r.revoked_at is None for r in rows].count(True) == 3, "winner, grace successor, other device"
+    assert _me(client, winner.json()).status_code == 200
+    assert _me(client, other).status_code == 200
+    # The client's retry, with the token the winner handed out, goes through.
+    assert _refresh(client, winner.json()).status_code == 200
+
+
+def test_the_same_duplicates_after_the_window_are_reuse(api):
+    client, db = api
+    user = _user(db)
+    web = _login(client, "node", client_type="browser")
+    other = _login(client, "Pixel")
+    winner = _refresh(client, web).json()
+    _refresh(client, web)  # the one grace use
+    _age_rotation(db, web, 11)  # just past REFRESH_RACE_SECONDS
+    reuse = _refresh(client, web)
+    assert reuse.status_code == 401 and reuse.json()["detail"] == "refresh_token_revoked"
+    assert _me(client, winner).status_code == 401
+    assert _me(client, other).status_code == 200
+
+
+def test_the_window_edge_is_ten_seconds(api):
+    from app.api.auth import REFRESH_RACE_SECONDS
+
+    assert REFRESH_RACE_SECONDS == 10
