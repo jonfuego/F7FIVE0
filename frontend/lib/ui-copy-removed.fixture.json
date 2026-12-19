@@ -286,5 +286,9 @@
  {
   "file": "frontend/components/EditOverridesModal.tsx",
   "snippet": "Re-pull canonical metadata from <source:id>. Manual overrides"
+ },
+ {
+  "file": "frontend/app/admin/ScansSection.tsx",
+  "snippet": "A deferred record is not matched or changed."
  }
 ]

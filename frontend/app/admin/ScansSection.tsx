@@ -25,6 +25,7 @@ import {
   type LeftAlonePage, type ScanInputs, type ScanRow, type ScanRowId, type ScanRowState,
 } from "@/lib/scans-rows";
 import { ScanBar } from "./ScanBar";
+import { Tip } from "@/components/Tip";
 
 const IDLE_POLL_MS = 10_000;
 
@@ -487,11 +488,14 @@ function LeftAloneList({ id, app }: { id: string; app: string }) {
         </ul>
       ) : null}
       {page.items.some((i) => i.kind === "deferred") ? (
-        <p className="mt-2 text-xs text-ink-2">
-          A deferred record is not matched or changed. Add a library folder that holds its path (the folder it
-          reported, or its parent) and scan again: the next sync tries it again.{" "}
-          <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
-            Open Library folders
+        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <Tip text="A deferred record waits until a library folder holds its path or its root folder has a library." focusable>
+            <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
+              Open Library folders
+            </Link>
+          </Tip>
+          <Link href="/admin/arr" className="font-semibold text-hive-text hover:underline">
+            Open Radarr, Sonarr, Lidarr
           </Link>
         </p>
       ) : null}

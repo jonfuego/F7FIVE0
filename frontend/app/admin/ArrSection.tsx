@@ -21,6 +21,7 @@ import type {
   ArrWebhook,
 } from "@/lib/types";
 import { Tip } from "@/components/Tip";
+import { ArrRootLibraries } from "./ArrRootLibraries";
 
 // What each app manages, in the words people use for the library.
 const LIBRARY_NAME: Record<ArrAppId, string> = {
@@ -300,6 +301,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
           ) : null}
         </div>
       </form>
+      <ArrRootLibraries app={cfg.app} reloadKey={`${cfg.has_key}`} />
     </div>
   );
 }

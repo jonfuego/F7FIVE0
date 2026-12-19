@@ -9,15 +9,18 @@ full because the admin has to paste it into each app.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import scheduler
 from app.api.deps import get_db, require_admin
+from app.models.library import Library, LibraryKind
 from app.models.user import User
 from app.services import android_app, arr_library_map, arr_settings
 from app.services.arr import LidarrClient, RadarrClient, SonarrClient
@@ -374,3 +377,108 @@ def arr_options(
         return ArrOptionsOut(profiles=[], root_folders=[], error=f"No {_LABELS[app]} API key is set.")
     with _CLIENTS[app](url, key, timeout=10.0) as client:
         return _options(client, app)
+
+
+# -- which library each root folder belongs to --------------------------------------
+class LibraryChoiceOut(BaseModel):
+    id: str
+    name: str
+
+
+class RootChoiceOut(BaseModel):
+    path: str
+    library_id: Optional[str]  # the admin's choice, else null
+    from_app: bool  # False: saved earlier, the app does not list it now
+
+
+class LibraryMapOut(BaseModel):
+    app: ArrApp
+    label: str
+    kind: str
+    libraries: list[LibraryChoiceOut]
+    roots: list[RootChoiceOut]
+    error: Optional[str] = None
+
+
+class LibraryMapIn(BaseModel):
+    root: str = Field(max_length=500)
+    library_id: Optional[uuid.UUID] = None  # null clears the choice
+
+
+def _libraries_of_kind(db: Session, app: str) -> list[Library]:
+    return list(db.scalars(
+        select(Library).where(Library.kind == LibraryKind(arr_library_map.APP_KIND[app]))
+        .order_by(Library.sort_order, Library.created_at, Library.name)).all())
+
+
+@router.get("/{app}/library-map", response_model=LibraryMapOut)
+def get_library_map(
+    app: ArrApp,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> LibraryMapOut:
+    """The app's root folders next to the libraries of its kind, with the choice saved for each. A record
+    whose paths no library folder holds is deferred unless its root folder has a choice here."""
+    libs = _libraries_of_kind(db, app)
+    known = {str(lib.id) for lib in libs}
+    saved = dict(arr_library_map.get_map(db, app))
+    reported: list[str] = []
+    error: Optional[str] = None
+    key = arr_settings.api_key(app, db)
+    if not key:
+        error = f"No {_LABELS[app]} API key is set."
+    else:
+        try:
+            with _CLIENTS[app](arr_settings.url(app, db), key, timeout=10.0) as client:
+                for f in client.root_folders():
+                    path = str(f.get("path") or "") if isinstance(f, dict) else ""
+                    if path and path not in reported:
+                        reported.append(path)
+        except ArrClientError as exc:
+            error = _friendly_error(app, exc)
+    roots: list[RootChoiceOut] = []
+    used: set[str] = set()
+    for path in reported:
+        k = arr_library_map.root_key(db, path)
+        used.add(k)
+        choice = saved.get(k)
+        roots.append(RootChoiceOut(path=path, library_id=choice if choice in known else None, from_app=True))
+    for k, choice in saved.items():
+        if k not in used:
+            roots.append(RootChoiceOut(path=k, library_id=choice if choice in known else None, from_app=False))
+    return LibraryMapOut(
+        app=app, label=_LABELS[app], kind=arr_library_map.APP_KIND[app],
+        libraries=[LibraryChoiceOut(id=str(lib.id), name=lib.name) for lib in libs],
+        roots=roots, error=error,
+    )
+
+
+@router.put("/{app}/library-map", response_model=RootChoiceOut)
+def put_library_map(
+    app: ArrApp,
+    body: LibraryMapIn,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> RootChoiceOut:
+    """Choose the library for one root folder (or clear the choice), then ask for a details pass of that kind
+    so the records the scan deferred are tried again."""
+    root = body.root.strip()
+    if not root:
+        raise HTTPException(status_code=422, detail="Pick a root folder.")
+    if body.library_id is None:
+        arr_library_map.clear_root(db, app, root)
+    else:
+        lib = db.get(Library, body.library_id)
+        if lib is None:
+            raise HTTPException(status_code=404, detail="That library no longer exists.")
+        kind = arr_library_map.APP_KIND[app]
+        if lib.kind.value != kind:
+            raise HTTPException(status_code=422, detail=f"{_LABELS[app]} can only use a {kind} library.")
+        try:
+            arr_library_map.set_root_library(db, app, root, lib.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    scheduler.request_pass(only=[arr_library_map.APP_KIND[app]], mode="details")
+    log.info("%s root folder %r mapped to library %s from the admin page", app, root, body.library_id)
+    return RootChoiceOut(path=root, library_id=str(body.library_id) if body.library_id else None, from_app=True)

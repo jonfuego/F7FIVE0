@@ -86,7 +86,7 @@ test("a Tip is one short sentence and a plain title wrapped in it can take focus
     assert.ok(t.text.length <= 140, `${t.file}: tooltip too long (${t.text.length}): ${t.text}`);
     // One sentence: no full stop followed by another sentence.
     assert.doesNotMatch(t.text.replace(/\{[^}]*\}/g, ""), /[.!?]\s+[A-Z]/, `${t.file}: more than one sentence: ${t.text}`);
-    if (/^\s*<h[1-6]b/.test(t.after)) assert.match(t.rest, /focusable/, `${t.file}: a title in a Tip must be focusable: ${t.text}`);
+    if (/^\s*<h[1-6]\b/.test(t.after)) assert.match(t.rest, /focusable/, `${t.file}: a title in a Tip must be focusable: ${t.text}`);
   }
 });
 
