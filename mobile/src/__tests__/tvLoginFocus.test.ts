@@ -15,6 +15,14 @@ describe("sign-in screen on a TV", () => {
     expect(login).toContain("focusRing: { borderWidth: TV_FOCUS.ringWidth, borderColor: TV_FOCUS.ringColor, transform: [{ scale: TV_FOCUS.scale }], }");
   });
 
+  it("draws a focus ring on the three fields, which have no `focused` style state of their own", () => {
+    expect(login).toContain('style={[styles.input, field === "server" && styles.fieldFocused]}');
+    expect(login).toContain('style={[styles.input, field === "username" && styles.fieldFocused]}');
+    expect(login).toContain('<View style={[styles.passwordRow, field === "password" && styles.fieldFocused]}>');
+    expect(login.match(/onFocus=\{\(\) => setField\(/g) ?? []).toHaveLength(3);
+    expect(login.match(/onBlur=\{\(\) => setField\(/g) ?? []).toHaveLength(3);
+  });
+
   it("keeps the field order the remote walks: server, username, password, then the buttons", () => {
     const at = (needle: string) => login.indexOf(needle);
     expect(at('accessibilityLabel="Server"')).toBeGreaterThan(-1);

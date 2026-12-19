@@ -61,6 +61,7 @@ export default function LoginScreen(): React.ReactElement {
   const [serverPasskeys, setServerPasskeys] = useState(false);
   const usernameRef = useRef<TextInput>(null);
   const passwordRef = useRef<TextInput>(null);
+  const [field, setField] = useState<"server" | "username" | "password" | null>(null);
 
   // Offer passkey sign-in only when this device can do it and the typed server
   // has passkeys on (https). Re-checked shortly after the address stops changing.
@@ -159,7 +160,9 @@ export default function LoginScreen(): React.ReactElement {
           </View>
 
           <TextInput
-            style={styles.input}
+            style={[styles.input, field === "server" && styles.fieldFocused]}
+            onFocus={() => setField("server")}
+            onBlur={() => setField((f) => (f === "server" ? null : f))}
             placeholder="Server, e.g. 192.168.1.20:3001"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -203,7 +206,9 @@ export default function LoginScreen(): React.ReactElement {
 
           <TextInput
             ref={usernameRef}
-            style={styles.input}
+            style={[styles.input, field === "username" && styles.fieldFocused]}
+            onFocus={() => setField("username")}
+            onBlur={() => setField((f) => (f === "username" ? null : f))}
             placeholder="Username"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -215,10 +220,12 @@ export default function LoginScreen(): React.ReactElement {
             accessibilityLabel="Username"
           />
 
-          <View style={styles.passwordRow}>
+          <View style={[styles.passwordRow, field === "password" && styles.fieldFocused]}>
             <TextInput
               ref={passwordRef}
               style={styles.passwordInput}
+              onFocus={() => setField("password")}
+              onBlur={() => setField((f) => (f === "password" ? null : f))}
               placeholder="Password"
               placeholderTextColor={colors.textFaint}
               secureTextEntry={!showPassword}
@@ -304,6 +311,9 @@ const styles = StyleSheet.create({
     borderColor: TV_FOCUS.ringColor,
     transform: [{ scale: TV_FOCUS.scale }],
   },
+  // The field the cursor is in: a TextInput has no `focused` style state, and on a TV the remote's
+  // focus would otherwise be invisible on the three fields.
+  fieldFocused: { borderWidth: 2, borderColor: TV_FOCUS.ringColor },
   button: {
     minHeight: MIN_TOUCH + 4,
     backgroundColor: colors.accent,
