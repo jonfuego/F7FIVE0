@@ -20,6 +20,7 @@ import type {
   ArrTestResult,
   ArrWebhook,
 } from "@/lib/types";
+import { Tip } from "@/components/Tip";
 
 // What each app manages, in the words people use for the library.
 const LIBRARY_NAME: Record<ArrAppId, string> = {
@@ -52,11 +53,6 @@ export function ArrSection() {
 
   return (
     <div id="arr" className="scroll-mt-24">
-      <p className="text-xs text-ink-3">
-        Radarr, Sonarr and Lidarr are optional. They manage your movies, TV shows and music, and Radarr and Sonarr
-        also switch on Requests. Changes apply right away; no restart. Values saved here win over the ones from Setup
-        (.env).
-      </p>
 
       {loadError ? <p className="mt-4 text-xs text-hive-text">{loadError}</p> : null}
       {!data && !loadError ? (
@@ -184,10 +180,6 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
   return (
     <div className="rounded-lg border border-line p-4">
       <h3 className="text-sm font-semibold text-ink">{label}</h3>
-      <p className="mt-1 text-xs text-ink-2">
-        Setting a {label} key adds its details (ids, monitored state, art) to {library}. The folder scan still
-        builds the library; if {label} is down the scan finishes and says so.
-      </p>
 
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-ink-2">{label} API key:</span>
@@ -289,13 +281,8 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
                 ))}
               </select>
             </label>
-            <p className="text-xs text-ink-3 sm:col-span-2">
-              Approved Requests are added to {label} with this profile and folder. Requests need both.
-            </p>
           </div>
-        ) : (
-          <p className="text-xs text-ink-3">Lidarr has no Requests settings.</p>
-        )}
+        ) : null}
 
         {options?.error ? <p className="text-xs text-hive-text">{options.error}</p> : null}
 
@@ -371,13 +358,12 @@ function WebhookBlock() {
 
   return (
     <div className="rounded-lg border border-line p-4">
-      <h3 className="text-sm font-semibold text-ink">Webhooks</h3>
-      <p className="mt-1 text-xs text-ink-2">
-        Optional. With a webhook, a movie, show or album shows up here seconds after the app imports it, instead of at
-        the next scheduled scan. In each app open Settings &rsaquo; Connect &rsaquo; Add &rsaquo; Webhook, paste the address,
-        set Method to POST, and paste the token as the Password (any user name). Radarr and Sonarr can also send it in
-        a header named X-Arr-Webhook-Token.
-      </p>
+      <Tip
+        text="In each app open Settings, Connect, Add, Webhook, paste the address, set Method to POST and paste the token as the Password."
+        focusable
+      >
+        <h3 className="text-sm font-semibold text-ink">Webhooks</h3>
+      </Tip>
 
       {!hook ? (
         message ? null : <div className="mt-3 h-12 animate-pulse rounded-lg bg-surface-2" />

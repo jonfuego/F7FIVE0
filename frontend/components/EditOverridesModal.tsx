@@ -379,7 +379,7 @@ function GeneralTab({
     "";
   return (
     <Section title="General">
-      <Field label="Display name" hint={canonicalName ? `Default: ${canonicalName}` : undefined}>
+      <Field label="Display name">
         <input
           type="text"
           value={draft.display_name.value ?? ""}
@@ -388,10 +388,7 @@ function GeneralTab({
           className={inputClass}
         />
       </Field>
-      <Field
-        label="Sort title"
-        hint={`Default sort: ${initial.algorithmic_sort_hint}`}
-      >
+      <Field label="Sort title">
         <input
           type="text"
           value={draft.sort_title.value ?? ""}
@@ -806,13 +803,6 @@ function RefreshTab({
     <Section title="Refresh">
       {external ? (
         <>
-          <p className="text-xs text-neutral-400">
-            Re-pull canonical metadata from{" "}
-            <span className="text-neutral-200">
-              {external.source}:{external.id}
-            </span>
-            . Manual overrides remain in place; only canonical fields refresh.
-          </p>
           <button
             type="button"
             onClick={refresh}
@@ -1150,7 +1140,6 @@ function Field({
     <div className="space-y-1">
       <label className="block text-xs text-neutral-300">{label}</label>
       {children}
-      {hint ? <p className="text-[10px] text-neutral-500">{hint}</p> : null}
     </div>
   );
 }

@@ -1,0 +1,290 @@
+[
+ {
+  "file": "frontend/app/admin/activity/page.tsx",
+  "snippet": "Who is signed in, who signed in,"
+ },
+ {
+  "file": "frontend/app/admin/arr/page.tsx",
+  "snippet": "Connect an app and it owns that"
+ },
+ {
+  "file": "frontend/app/admin/audio-analysis/page.tsx",
+  "snippet": "Loudness leveling, the waveform scrubber and similar-track"
+ },
+ {
+  "file": "frontend/app/admin/library-folders/page.tsx",
+  "snippet": "Choose where each library lives, and sign"
+ },
+ {
+  "file": "frontend/app/admin/metadata/page.tsx",
+  "snippet": "The TMDB key supplies posters and details."
+ },
+ {
+  "file": "frontend/app/admin/remote-access/page.tsx",
+  "snippet": "Reach this server away from home."
+ },
+ {
+  "file": "frontend/app/admin/updates/page.tsx",
+  "snippet": "Check for a new release and update"
+ },
+ {
+  "file": "frontend/app/admin/users/page.tsx",
+  "snippet": "Add people, change roles, disable accounts and"
+ },
+ {
+  "file": "frontend/app/admin/scans/page.tsx",
+  "snippet": "Start a scan and watch it run."
+ },
+ {
+  "file": "frontend/app/admin/library-health/page.tsx",
+  "snippet": "Missing files, probe errors, unreachable folders, and"
+ },
+ {
+  "file": "frontend/app/admin/organizer/page.tsx",
+  "snippet": "Rename files by naming template and write"
+ },
+ {
+  "file": "frontend/app/admin/ArrSection.tsx",
+  "snippet": "Radarr, Sonarr and Lidarr are optional. They"
+ },
+ {
+  "file": "frontend/app/admin/ArrSection.tsx",
+  "snippet": "Setting a {label} key adds its details"
+ },
+ {
+  "file": "frontend/app/admin/ArrSection.tsx",
+  "snippet": "Approved Requests are added to {label} with"
+ },
+ {
+  "file": "frontend/app/admin/ArrSection.tsx",
+  "snippet": "Lidarr has no Requests settings."
+ },
+ {
+  "file": "frontend/app/admin/PathMappingsSection.tsx",
+  "snippet": "Radarr, Sonarr or Lidarr may list files"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "Use F7FIVE0 away from home: on your"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "No domain and no router changes. One"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "Address: https: f7five0.<your-tailnet>.ts.net. Tailscale limits Funnel bandwidth:"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "Address: any name on that domain, like"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "Address: your own domain, or a free"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "F7FIVE0 runs the tunnel you set its"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "From duckdns.org. It keeps the name pointed"
+ },
+ {
+  "file": "frontend/app/admin/RemoteAccessSection.tsx",
+  "snippet": "Next, a sign-in link appears here. Open"
+ },
+ {
+  "file": "frontend/app/admin/ScansSection.tsx",
+  "snippet": "Every scan in one list. Movies, TV"
+ },
+ {
+  "file": "frontend/app/admin/LibraryFoldersSection.tsx",
+  "snippet": "Each library can use more than one"
+ },
+ {
+  "file": "frontend/app/admin/LibraryFoldersSection.tsx",
+  "snippet": "Scanned by F7FIVE0. Radarr adds details when"
+ },
+ {
+  "file": "frontend/app/admin/LibraryFoldersSection.tsx",
+  "snippet": "One sign-in covers every share on {server}."
+ },
+ {
+  "file": "frontend/app/admin/UpdatesSection.tsx",
+  "snippet": "F7FIVE0 checks GitHub once a day. Updating"
+ },
+ {
+  "file": "frontend/app/admin/UpdatesSection.tsx",
+  "snippet": "Upload a F7FIVE0 Setup a Setup .exe"
+ },
+ {
+  "file": "frontend/app/admin/UpdatesSection.tsx",
+  "snippet": "Up to {max setup mb} MB."
+ },
+ {
+  "file": "frontend/app/admin/UpdatesSection.tsx",
+  "snippet": "Asked again every time, because an update"
+ },
+ {
+  "file": "frontend/app/admin/AudioAnalysisSection.tsx",
+  "snippet": "Loudness leveling, the waveform scrubber, and similar-track"
+ },
+ {
+  "file": "frontend/app/admin/MetadataSection.tsx",
+  "snippet": "TMDB supplies posters, backdrops, and descriptions for"
+ },
+ {
+  "file": "frontend/app/admin/MetadataSection.tsx",
+  "snippet": "Podcast Index is the directory behind podcast"
+ },
+ {
+  "file": "frontend/app/admin/library-health/page.tsx",
+  "snippet": "Every file the last scan could not"
+ },
+ {
+  "file": "frontend/app/admin/library-health/page.tsx",
+  "snippet": "A network share needs a Windows sign-in"
+ },
+ {
+  "file": "frontend/app/admin/organizer/page.tsx",
+  "snippet": "Template tokens: {Title}, {Year}, {Artist}, {Album}, {Track:00},"
+ },
+ {
+  "file": "frontend/app/admin/organizer/page.tsx",
+  "snippet": "Files moved to the recycle folder instead"
+ },
+ {
+  "file": "frontend/app/admin/organizer/page.tsx",
+  "snippet": "Shows how the current template would rename"
+ },
+ {
+  "file": "frontend/app/admin/organizer/page.tsx",
+  "snippet": "Preview computes changes without touching any file."
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "Your name, password, passkeys, and the app"
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "Your username is managed by an admin"
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "Sign in with your fingerprint or device"
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "This address works at home and away."
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "Install F7FIVE0 on your Android phone. Music"
+ },
+ {
+  "file": "frontend/app/account/page.tsx",
+  "snippet": "Open the downloaded file on your phone."
+ },
+ {
+  "file": "frontend/app/login/page.tsx",
+  "snippet": "Sign in to keep watching."
+ },
+ {
+  "file": "frontend/app/login/page.tsx",
+  "snippet": "Sign in to keep watching."
+ },
+ {
+  "file": "frontend/app/login/page.tsx",
+  "snippet": "F7FIVE0 is installed. This account runs the"
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "A hundred random tracks, anything goes."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "What's new in the library, freshest first."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Audio you started but didn't finish."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "What you've listened to the most."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Tracks you haven't touched yet."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Most recent tracks from your play log."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Shuffle one artist's catalog from start to"
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Albums released in a single year."
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Everything from a given decade. 1980, 1990,"
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Albums tagged with this genre. Free-text slug"
+ },
+ {
+  "file": "frontend/app/mixes/page.tsx",
+  "snippet": "Seed an artist mix in similar artists"
+ },
+ {
+  "file": "frontend/app/podcasts/page.tsx",
+  "snippet": "Shows with episodes in a podcasts folder."
+ },
+ {
+  "file": "frontend/app/podcasts/page.tsx",
+  "snippet": "Move your list to or from another"
+ },
+ {
+  "file": "frontend/app/requests/page.tsx",
+  "snippet": "Search for a movie or show and"
+ },
+ {
+  "file": "frontend/app/search/page.tsx",
+  "snippet": "Includes episode and track titles"
+ },
+ {
+  "file": "frontend/components/ArtOverrideModal.tsx",
+  "snippet": "JPG, PNG, or WebP. Up to 10"
+ },
+ {
+  "file": "frontend/components/ArtOverrideModal.tsx",
+  "snippet": "Public https URL. Backend fetches and validates"
+ },
+ {
+  "file": "frontend/components/ArtOverrideModal.tsx",
+  "snippet": "Candidates from the sources set up for"
+ },
+ {
+  "file": "frontend/components/ArtistMergeDialog.tsx",
+  "snippet": "Move everything under <artist> onto another artist."
+ },
+ {
+  "file": "frontend/components/EditOverridesModal.tsx",
+  "snippet": "Default: <canonical name>"
+ },
+ {
+  "file": "frontend/components/EditOverridesModal.tsx",
+  "snippet": "Default sort: <value>"
+ },
+ {
+  "file": "frontend/components/EditOverridesModal.tsx",
+  "snippet": "Re-pull canonical metadata from <source:id>. Manual overrides"
+ }
+]

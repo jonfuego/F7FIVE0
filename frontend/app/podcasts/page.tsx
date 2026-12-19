@@ -103,9 +103,6 @@ export default function PodcastsPage() {
             <h2 id="pod-server" className="mb-1 text-sm font-semibold uppercase tracking-wider text-neutral-400">
               On this server
             </h2>
-            <p className="mb-3 text-xs text-neutral-500">
-              Shows with episodes in a podcasts folder. Open one to follow it.
-            </p>
             <Grid variant="square">
               {onServer.map((show) => (
                 <PodcastTile key={show.id} show={show} />
@@ -312,7 +309,6 @@ function AddShows({
         <a className={smallButtonCls} href="/api/library/podcasts/opml" download="f7five0-podcasts.opml">
           Export OPML
         </a>
-        <span className="text-xs text-neutral-500">Move your list to or from another podcast app.</span>
       </div>
 
       {message ? (

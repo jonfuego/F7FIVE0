@@ -133,10 +133,6 @@ export function ArtistMergeDialog({
         }}
       >
         <h2 style={titleStyle}>Merge artist</h2>
-        <p style={subtitleStyle}>
-          Move everything under <strong>{sourceName}</strong> onto another
-          artist. The merge is saved so a rescan does not bring it back.
-        </p>
 
         {target && preview ? (
           <div style={confirmStyle}>
@@ -245,11 +241,6 @@ const panelStyle: CSSProperties = {
   color: "var(--ink-1)",
 };
 const titleStyle: CSSProperties = { margin: "0 0 6px", fontSize: 18 };
-const subtitleStyle: CSSProperties = {
-  margin: "0 0 14px",
-  fontSize: 13,
-  color: "var(--ink-2)",
-};
 const inputStyle: CSSProperties = {
   width: "100%",
   padding: "8px 10px",

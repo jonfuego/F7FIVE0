@@ -20,6 +20,7 @@ import { apiDelete, apiGet, apiPost, ApiError } from "@/lib/client-api";
 import { plural } from "@/lib/admin-dashboard";
 import type { ArrRoot, ArrRoots, PathMapping, PathMappings } from "@/lib/types";
 import { inputCls, primaryButtonCls, smallButtonCls } from "./admin-ui";
+import { Tip } from "@/components/Tip";
 
 const BASE = "/api/admin/path-mappings";
 
@@ -110,12 +111,9 @@ export function PathMappingsSection() {
 
   return (
     <section aria-labelledby="path-mappings-heading" className="mt-7" data-testid="path-mappings">
-      <h2 id="path-mappings-heading" className="title-2 text-ink">Path mappings</h2>
-      <p className="body mt-1 max-w-2xl text-ink-2">
-        Radarr, Sonarr or Lidarr may list files on a drive letter like N:, mapped only in your own
-        Windows login. The F7FIVE0 service can&apos;t see it. Say what the letter means here, and
-        the library finds those files. No restart needed.
-      </p>
+      <Tip text="Tells the F7FIVE0 service what a drive letter from your own Windows login points to." focusable>
+        <h2 id="path-mappings-heading" className="title-2 text-ink">Path mappings</h2>
+      </Tip>
 
       {unreachable.length > 0 ? (
         <div role="alert" className="mt-4 border border-line bg-surface-1 p-4" data-testid="unreachable-roots">

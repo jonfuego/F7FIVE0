@@ -26,20 +26,9 @@ import type {
   LibraryFolders,
   NasSaveResult,
 } from "@/lib/types";
+import { Tip } from "@/components/Tip";
 
 type Draft = Record<LibraryFolderKind, string[]>;
-
-const DETAILS_APP: Partial<Record<LibraryFolderKind, string>> = {
-  movies: "Radarr", tv: "Sonarr", music: "Lidarr",
-};
-
-const HINT: Record<LibraryFolderKind, string> = {
-  movies: "The same movie in two folders shows up once, with a Version picker.",
-  tv: "Shows merge across folders: seasons on two drives make one show.",
-  music: "Artists and albums merge across folders.",
-  music_videos: "Artists merge across folders.",
-  podcasts: "One folder per show, one audio file per episode. Downloads go to the first folder that opens.",
-};
 
 // Plain text for each reason the server reports when it can't open a folder.
 const REASON_TEXT: Partial<Record<LibraryFolderReason, string>> = {
@@ -234,12 +223,6 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
 
   return (
     <div>
-      <p className="text-xs text-ink-3">
-        Each library can use more than one folder, on this PC or a network share
-        (like <code>\\nas\media\Movies</code>). Type the path as the server sees it.
-        Removing a folder takes its items out of the library; nothing is deleted.
-        {data.source === "env" ? " These came from Setup; saving here replaces them." : ""}
-      </p>
 
       <div className="mt-5 space-y-6">
         {data.libraries.map((lib) => {
@@ -248,11 +231,6 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
             <div key={kind}>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-sm font-medium text-ink">{lib.label}</h3>
-                <span className="text-xs text-ink-3">
-                  {lib.arr_managed && DETAILS_APP[kind]
-                    ? `Scanned by F7FIVE0. ${DETAILS_APP[kind]} adds details when it is reachable.`
-                    : HINT[kind]}
-                </span>
               </div>
               <ul className="mt-2 space-y-1.5">
                 {draft[kind].length === 0 ? (
@@ -289,14 +267,16 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
                               can&apos;t open
                             </span>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => removeFolder(kind, path)}
-                            className={smallButtonCls}
-                            aria-label={`Remove ${path}`}
-                          >
-                            Remove
-                          </button>
+                          <Tip text="Removing a folder takes its items out of the library; no files are deleted.">
+                            <button
+                              type="button"
+                              onClick={() => removeFolder(kind, path)}
+                              className={smallButtonCls}
+                              aria-label={`Remove ${path}`}
+                            >
+                              Remove
+                            </button>
+                          </Tip>
                         </div>
                         {info && unc ? (
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5">
@@ -328,8 +308,7 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
                             }}
                           >
                             <p className="text-xs text-ink-3">
-                              One sign-in covers every share on <code>\\{server}</code>. The
-                              password is stored encrypted on the server and never shown again.
+                              The password is stored encrypted on the server and never shown again.
                             </p>
                             <input
                               value={nasUser}

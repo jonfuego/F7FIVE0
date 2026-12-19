@@ -58,11 +58,6 @@ export function AudioAnalysisSection() {
 
   return (
     <div>
-      <p className="text-xs text-ink-3">
-        Loudness leveling, the waveform scrubber, and similar-track radio need
-        each track analyzed once. New music is analyzed automatically after a
-        folder scan, one track at a time. Use this to kick it off right away.
-      </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
           type="button"

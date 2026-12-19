@@ -8,9 +8,7 @@ import { UpdatesSection } from "../UpdatesSection";
 export default function UpdatesPage() {
   return (
     <>
-      <AdminPageHeader title="Updates">
-        Check for a new release and update the server.
-      </AdminPageHeader>
+      <AdminPageHeader title="Updates" />
       <UpdatesSection />
     </>
   );

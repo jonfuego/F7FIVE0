@@ -150,7 +150,6 @@ export function ScansSection({
   const errors = scanErrors(inputs);
   const plan = scanAllPlan(rows);
   const nextScanAt = statuses.folder?.next_scan_at;
-  const scanInterval = statuses.folder?.scan_interval_minutes;
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // Rows whose error list is open. A link from Needs attention opens one with
@@ -232,15 +231,11 @@ export function ScansSection({
   return (
     <div data-testid="scans-card">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-xl text-xs text-ink-3">
-          Every scan in one list. Movies, TV and Music always scan their folders. When Radarr, Sonarr or Lidarr
-          is set up and reachable, it adds details such as ids, monitored state and art; if it is not reachable
-          the scan still finishes and the row says so.{" "}
-          {nextScanAt && scanInterval
-            ? `Webhooks are optional: new media is found by the next scheduled scan (about every ${scanInterval} minutes).`
-            : "Webhooks are optional."}
-          {nextScanAt ? <ScheduledScanCountdown nextScanAt={nextScanAt} /> : null}
-        </p>
+        {nextScanAt ? (
+          <p className="max-w-xl text-xs text-ink-3">
+            <ScheduledScanCountdown nextScanAt={nextScanAt} />
+          </p>
+        ) : null}
         <button
           type="button"
           onClick={() => void startAll()}

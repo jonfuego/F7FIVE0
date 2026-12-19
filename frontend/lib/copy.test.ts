@@ -25,13 +25,13 @@ test("the web app has no Sync now copy", () => {
   assert.deepEqual(matches, []);
 });
 
-test("Scans describes folders as the base and webhooks as optional", () => {
-  const page = source("../app/admin/ScansSection.tsx");
-  assert.ok(page.includes("Movies, TV and Music always scan their folders."));
-  assert.ok(page.includes("Webhooks are optional: new media is found by the next scheduled scan"));
-});
-
-test("library settings explain that an app key adds details without taking over the folders", () => {
-  assert.ok(source("../app/admin/ArrSection.tsx").includes("keep their folder scan and lose the ${label} details"));
-  assert.ok(source("../app/admin/LibraryFoldersSection.tsx").includes("Scanned by F7FIVE0."));
+// The Scans and library-folder intros that used to say "folders are the base,
+// webhooks are optional" were removed under Jon's no-callouts rule
+// (lib/ui-copy.test.ts). The behaviour they described (folder scan always the
+// base, an *arr key only adds details) is covered by the backend tests, and the
+// one fact a person needs on screen is a warning, which stays: an *arr app that
+// is unreachable says so on its scan row.
+test("the Scans rows still warn when an *arr app could not be reached", () => {
+  const rows = source("./scans-rows.ts");
+  assert.ok(/unreachable|not reachable|could not be reached/i.test(rows));
 });

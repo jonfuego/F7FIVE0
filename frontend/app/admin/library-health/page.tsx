@@ -16,6 +16,7 @@ import {
 } from "@/lib/library-health-view";
 import { smallButtonCls } from "../admin-ui";
 import { emptyMissingListText, kindBreakdown, kindTotal } from "@/lib/library-health";
+import { Tip } from "@/components/Tip";
 
 type HealthCounts = {
   missing_files_total: number;
@@ -62,13 +63,8 @@ type ProtectedRoot = { root_id: string; path: string; library_kind: string; know
 
 const PROTECTED_ROOTS = "/api/admin/library/health/protected-roots";
 
-const LIST_DESCRIPTION: Record<HealthView, string> = {
-  missing: "Every file the last scan could not find on disk, longest missing first.",
-  eligible:
-    "Missing for 7 or more days while their library folder is reachable. Removing a file deletes the item when it was the last file for that item.",
-  errors: "Files on disk that ffprobe could not read: damaged, incomplete, or not a media file. Fix or replace the file, then scan again.",
-  unreachable: "Library folders the F7FIVE0 service cannot open right now. Their files keep their state until the folder is back.",
-  "possible-duplicates": "Titles that match without enough evidence to merge, and albums kept separate so a manual artist merge can still be undone. Nothing is changed from this list.",
+const TILE_TIPS: Partial<Record<HealthView, string>> = {
+  eligible: "Missing 7+ days from a reachable folder; removing a file also deletes its item if it was the last one.",
 };
 
 function errorText(err: unknown, fallback: string): string {
@@ -102,9 +98,7 @@ export default function LibraryHealthPage() {
 
   return (
     <>
-      <AdminPageHeader title="Library health">
-        Missing files, probe errors, unreachable folders, and possible duplicates. Pick a count to see the list behind it.
-      </AdminPageHeader>
+      <AdminPageHeader title="Library health" />
 
       {loadError && <p className="body-2 mb-4 text-hive-text">{loadError}</p>}
 
@@ -118,6 +112,7 @@ export default function LibraryHealthPage() {
               selected={view === v}
               onSelect={() => choose(v)}
               controls={`health-list-${v}`}
+              tip={TILE_TIPS[v]}
             />
           ))}
         </div>
@@ -144,7 +139,6 @@ export default function LibraryHealthPage() {
           <h2 id={`health-heading-${view}`} className="title-3 mb-1 text-ink">
             {HEALTH_VIEW_LABEL[view]}
           </h2>
-          <p className="body-2 mb-4 max-w-2xl text-ink-2">{LIST_DESCRIPTION[view]}</p>
           {view === "eligible" ? (
             <EligibleList onChanged={loadCounts} missingTotal={counts?.missing_files_total ?? 0} />
           ) : view === "unreachable" ? (
@@ -231,15 +225,16 @@ function ProtectedRootList() {
 }
 
 function CountTile({
-  label, value, selected, onSelect, controls,
+  label, value, selected, onSelect, controls, tip,
 }: {
   label: string;
   value: number;
   selected: boolean;
   onSelect: () => void;
   controls: string;
+  tip?: string;
 }) {
-  return (
+  const tile = (
     <button
       type="button"
       role="tab"
@@ -254,6 +249,7 @@ function CountTile({
       <span className="title-2 block tabular-nums text-ink">{value.toLocaleString("en-US")}</span>
     </button>
   );
+  return tip ? <Tip text={tip} className="block">{tile}</Tip> : tile;
 }
 
 /** A count with no list behind it (unmatched items and missing art are fixed
@@ -533,7 +529,6 @@ function UnreachableList() {
         ))}
       </ul>
       <p className="body-2 mt-3 text-ink-2">
-        A network share needs a Windows sign-in for its server, and a drive letter needs a path mapping.{" "}
         <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
           Open Library folders
         </Link>

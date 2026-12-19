@@ -30,7 +30,6 @@ const METHOD_LABEL: Record<RemoteAccessMethod, string> = {
 type MethodInfo = {
   id: RemoteAccessMethod;
   title: string;
-  blurb: string;
   points: string[];
 };
 
@@ -38,35 +37,24 @@ const METHODS: MethodInfo[] = [
   {
     id: "tailscale",
     title: "Tailscale (recommended)",
-    blurb: "No domain and no router changes. One sign-in with Google, Microsoft, Apple, or GitHub.",
-    points: [
-      "Address: https://f7five0.<your-tailnet>.ts.net",
-      "Tailscale limits Funnel bandwidth: great for music and a video stream or two; high-bitrate video or several viewers at once may buffer.",
-    ],
+    points: [],
   },
   {
     id: "cloudflare",
     title: "Cloudflare",
-    blurb: "No router changes. Needs a domain already on your Cloudflare account.",
-    points: [
-      "Address: any name on that domain, like music.yourdomain.com",
-      "No bandwidth cap from F7FIVE0. Cloudflare's free-plan terms discourage using it mainly for heavy video.",
-    ],
+    points: [],
   },
   {
     id: "portforward",
     title: "Port forwarding (advanced)",
-    blurb: "Full home upload speed, no middleman. You forward ports 80 and 443 on your router.",
     points: [
-      "Address: your own domain, or a free name from duckdns.org",
       "Ports 80 and 443 on this PC are open to the internet. Won't work if your provider blocks them (common on cellular and some fiber plans).",
     ],
   },
   {
     id: "token",
     title: "Cloudflare tunnel token (advanced)",
-    blurb: "You already made a tunnel in the Cloudflare dashboard and have its token.",
-    points: ["F7FIVE0 runs the tunnel; you set its public hostname in the dashboard."],
+    points: [],
   },
 ];
 
@@ -220,9 +208,6 @@ export function RemoteAccessSection() {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">
-        <p className="text-xs text-ink-3">
-          Use F7FIVE0 away from home: on your phone&apos;s data, at work, at a friend&apos;s place.
-        </p>
         {!active ? (
           <button type="button" onClick={() => void load()} className="shrink-0 text-xs text-ink-3 hover:text-ink">
             Refresh
@@ -275,7 +260,6 @@ export function RemoteAccessSection() {
                       />
                       <span className="font-medium text-ink">{m.title}</span>
                     </div>
-                    <p className="mt-2 text-ink-2">{m.blurb}</p>
                     <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-ink-3">
                       {m.points.map((p) => (
                         <li key={p}>{p}</li>
@@ -311,9 +295,6 @@ export function RemoteAccessSection() {
                     onChange={(e) => setForm({ ...form, duckdns: e.target.value })}
                     className="mt-1 w-full rounded-md border border-line-strong bg-surface-1 px-3 py-2 font-sans text-sm text-ink"
                   />
-                  <span className="mt-1 block text-xs text-ink-3">
-                    From duckdns.org. It keeps the name pointed at your home when your internet address changes.
-                  </span>
                 </label>
               ) : null}
               {form.method === "token" ? (
@@ -333,14 +314,6 @@ export function RemoteAccessSection() {
                 </label>
               ) : null}
 
-              {form.method === "tailscale" || form.method === "cloudflare" ? (
-                <p className="text-xs text-ink-3">
-                  Next, a sign-in link appears here. Open it, sign in, and come back. Stay on this page:{" "}
-                  {form.method === "cloudflare"
-                    ? "Cloudflare allows about 9 minutes."
-                    : "the sign-in waits up to 15 minutes."}
-                </p>
-              ) : null}
               {status.public_url ? (
                 <p className="text-xs text-hive-text">
                   Changing the address signs passkeys out of the old one: everyone sets up their passkey again on the new address.

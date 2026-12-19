@@ -27,6 +27,7 @@ import { loadMe } from "@/lib/load-me";
 import { useFeatures } from "@/lib/features";
 import { createPasskey, passkeysSupported } from "@/lib/webauthn";
 import type { Me } from "@/lib/types";
+import { Tip } from "@/components/Tip";
 
 export default function AccountPage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -61,9 +62,7 @@ export default function AccountPage() {
   return (
     <AuthShell>
       <div className="mx-auto w-full max-w-[1240px] px-4 py-6 md:px-6">
-        <AdminPageHeader title="Account">
-          Your name, password, passkeys, and the app for your phone.
-        </AdminPageHeader>
+        <AdminPageHeader title="Account" />
 
         {loadError ? (
           <div role="alert" className="border border-line bg-hive-tint px-4 py-5 text-sm text-hive-text">
@@ -169,9 +168,6 @@ function ProfileCard({
   return (
     <section id="profile" aria-labelledby="profile-heading" className={sectionCls}>
       <h2 id="profile-heading" className={headingCls}>Profile</h2>
-      <p className={introCls}>
-        Your username is managed by an admin and cannot be changed here.
-      </p>
       <form onSubmit={onSubmit} className="mt-4 space-y-4">
         <Field label="Username" htmlFor="username">
           <input
@@ -329,7 +325,6 @@ function PasskeysCard() {
   const [status, setStatus] = useState<FormStatus>(null);
 
   const enabled = features?.passkeys?.enabled === true;
-  const rpId = features?.passkeys?.rp_id ?? null;
 
   useEffect(() => {
     setSupported(passkeysSupported());
@@ -408,11 +403,6 @@ function PasskeysCard() {
   return (
     <section id="passkeys" aria-labelledby="passkeys-heading" className={sectionCls}>
       <h2 id="passkeys-heading" className={headingCls}>Passkeys</h2>
-      <p className={introCls}>
-        Sign in with your fingerprint or device lock instead of a password. Your
-        passkey works here and in the F7FIVE0 Android app
-        {rpId ? <> for <span className="text-ink">{rpId}</span></> : null}.
-      </p>
 
       <div className="mt-4 space-y-2">
         {items === null ? (
@@ -619,12 +609,13 @@ function AnywhereCard() {
 
   return (
     <section id="phone" aria-labelledby="phone-heading" className={sectionCls}>
-      <h2 id="phone-heading" className={headingCls}>{remote ? "Listen from anywhere" : "Open on your phone"}</h2>
-      <p className={introCls}>
-        {remote
-          ? "This address works at home and away. Scan it with your phone's camera, or type it into the Android app."
-          : "Scan with your phone's camera to open F7FIVE0. Remote access isn't set up, so this only works on your home network. An admin can turn it on in Admin > Remote access."}
-      </p>
+      {remote ? (
+        <h2 id="phone-heading" className={headingCls}>Listen from anywhere</h2>
+      ) : (
+        <Tip text="Works only on your home network until an admin turns on remote access." focusable>
+          <h2 id="phone-heading" className={headingCls}>Open on your phone</h2>
+        </Tip>
+      )}
       <div className="mt-4 flex flex-wrap items-center gap-5">
         {qr ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -674,10 +665,6 @@ function AndroidAppCard() {
   return (
     <section id="android" aria-labelledby="android-heading" className={sectionCls}>
       <h2 id="android-heading" className={headingCls}>Android app</h2>
-      <p className={introCls}>
-        Install F7FIVE0 on your Android phone. Music keeps playing with the screen locked,
-        and you stay signed in.
-      </p>
       {apk === undefined ? (
         <div className="mt-4 h-10 w-48 animate-pulse bg-surface-2" />
       ) : apk === null ? (
@@ -693,12 +680,6 @@ function AndroidAppCard() {
           <p className="caption mt-2 tabular-nums text-ink-3">
             {apk.version ? `Version ${apk.version}` : apk.name}
             {apk.size > 0 ? ` · ${(apk.size / (1024 * 1024)).toFixed(0)} MB` : ""}
-          </p>
-          <p className="body-2 mt-3 max-w-2xl text-ink-2">
-            Open the downloaded file on your phone. If Android asks, allow installs from your
-            browser, then tap Install. The app opens with this server already filled in; sign
-            in with your F7FIVE0 username and password. Already have the app? Installing this
-            file updates it in place.
           </p>
           {apk.armv7 ? (
             <p className="caption mt-2 text-ink-3">

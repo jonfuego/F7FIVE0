@@ -10,7 +10,6 @@ import {
   type PasskeyDTO,
 } from "@/auth/passkey";
 import { useApi } from "@/state/auth";
-import { getApiBase } from "@/state/config";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/IconButton";
@@ -104,11 +103,6 @@ export default function PasskeysScreen(): React.ReactElement {
   return (
     <Screen title="Passkeys">
       <ScrollView>
-        <Text style={styles.intro}>
-          Sign in with your fingerprint or device lock instead of a password. Your
-          passkey works in the app and in a browser at {getApiBase().replace(/^https?:\/\//, "")}.
-        </Text>
-
         {items === null ? (
           <ActivityIndicator color={colors.accent} style={{ marginTop: spacing.lg }} />
         ) : error ? (
@@ -165,7 +159,6 @@ function formatDate(iso: string): string {
 }
 
 const styles = StyleSheet.create({
-  intro: { ...typography.body, color: colors.textMuted, marginBottom: spacing.md },
   error: { ...typography.body, color: colors.danger, marginTop: spacing.lg },
   empty: { ...typography.body, color: colors.textFaint, marginTop: spacing.lg },
   row: {

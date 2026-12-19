@@ -19,7 +19,7 @@ import { loginMessage } from "@/api/loginMessage";
 import { cleartextWarning, isPublicCleartext } from "@/lib/serverUrl";
 import { passkeysAvailable, serverHasPasskeys } from "@/auth/passkey";
 import { useAuth } from "@/state/auth";
-import { getApiBase, normalizeServerUrl, saveServerUrl, serverFilledFromStamp } from "@/state/config";
+import { getApiBase, normalizeServerUrl, saveServerUrl } from "@/state/config";
 import { keyboardAvoidBehavior } from "@/lib/keyboardBehavior";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { HiveWordmark } from "@/ui/HiveWordmark";
@@ -51,8 +51,6 @@ export default function LoginScreen(): React.ReactElement {
   const { signIn, signInWithPasskey } = useAuth();
   const router = useRouter();
   const [server, setServer] = useState(getApiBase());
-  // Filled in from the server this copy was downloaded from (APK stamp).
-  const [prefilled] = useState(() => serverFilledFromStamp() && getApiBase() !== "");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -158,7 +156,6 @@ export default function LoginScreen(): React.ReactElement {
           <View style={styles.logo}>
             <HiveWordmark height={40} />
           </View>
-          <Text style={styles.subtitle}>Sign in to your library</Text>
 
           <TextInput
             style={styles.input}
@@ -173,9 +170,6 @@ export default function LoginScreen(): React.ReactElement {
             onSubmitEditing={() => usernameRef.current?.focus()}
             accessibilityLabel="Server"
           />
-          {prefilled && normalizeServerUrl(server) === getApiBase() ? (
-            <Text style={styles.hint}>Filled in from the server you downloaded the app from.</Text>
-          ) : null}
 
           {showPasskey ? (
             <>
@@ -270,8 +264,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   center: { flexGrow: 1, justifyContent: "center", padding: spacing.xl, gap: spacing.md },
   logo: { alignItems: "center", marginBottom: spacing.sm },
-  subtitle: { ...typography.body, color: colors.textMuted, textAlign: "center", marginBottom: spacing.lg },
-  hint: { ...typography.caption, color: colors.textFaint, marginTop: -spacing.xs, paddingHorizontal: spacing.xs },
   input: {
     minHeight: MIN_TOUCH + 6,
     backgroundColor: colors.surface,

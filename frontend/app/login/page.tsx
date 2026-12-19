@@ -43,7 +43,6 @@ function LoginShellFallback() {
       <div className="login-card">
         <div className="mb-6">
           <HiveWordmark href="/login" height={24} />
-          <p className="mt-3 text-sm text-ink-2">Sign in to keep watching.</p>
         </div>
       </div>
     </main>
@@ -214,7 +213,6 @@ function LoginPageInner() {
       <div className="login-card">
         <div className="mb-6">
           <HiveWordmark href="/login" height={24} />
-          <p className="mt-3 text-sm text-ink-2">Sign in to keep watching.</p>
         </div>
 
         {canPasskey && (
@@ -342,9 +340,6 @@ function FirstRunAdmin({ onAccountExists }: { onAccountExists: () => void }) {
         <div className="mb-6">
           <HiveWordmark href="/login" height={24} />
           <h1 className="mt-4 text-lg font-bold text-ink">Create your admin account</h1>
-          <p className="mt-2 text-sm text-ink-2">
-            F7FIVE0 is installed. This account runs the server and invites everyone else.
-          </p>
         </div>
         <form onSubmit={onSubmit} className="space-y-4">
           <div>

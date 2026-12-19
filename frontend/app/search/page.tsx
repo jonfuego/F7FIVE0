@@ -310,16 +310,6 @@ function SearchPageInner() {
                     >
                       Search everything
                     </button>
-                    <div
-                      style={{
-                        marginTop: 8,
-                        fontFamily: "var(--mono)",
-                        fontSize: 10,
-                        color: "var(--ink-3)",
-                      }}
-                    >
-                      Includes episode and track titles
-                    </div>
                   </div>
                 ) : null}
                 <RequestFromSearch query={trimmed} />
@@ -354,16 +344,6 @@ function SearchPageInner() {
                 Searching…
               </div>
             ) : null}
-          </div>
-          <div className="foot">
-            <span>
-              <span className="kbd">↑</span>
-              <span className="kbd">↓</span> navigate
-            </span>
-            <span>
-              <span className="kbd">↵</span> open ·{" "}
-              <span className="kbd">ESC</span> close
-            </span>
           </div>
         </div>
       </div>
