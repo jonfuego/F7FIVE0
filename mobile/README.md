@@ -81,8 +81,9 @@ files to a draft GitHub release for the tag (created if needed). Pushing the
 tag runs the Release workflow, which downloads the APK(s) from the draft,
 checks the `.sha256`, bundles them into Setup.exe and the zip, and publishes
 the release. No APK on the draft means no release. `-NoUpload` stops after
-staging; `-Tv` builds the Android TV variant (every ABI unless `-Abi` is
-given), which is not bundled.
+staging; `-Tv` builds the Android TV variant (`armeabi-v7a` and `arm64-v8a` in
+one APK unless `-Abi` is given, because a Chromecast with Google TV runs a
+32-bit userspace; staged as `F7FIVE0-tv-<version>.apk`), which is not bundled.
 
 ## Server-stamped downloads
 

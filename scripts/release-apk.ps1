@@ -17,7 +17,7 @@
 #      (mobile\dist\ is gitignored):
 #        F7FIVE0-<version>.apk          phone, arm64-v8a
 #        F7FIVE0-<version>-armv7.apk    phone, armeabi-v7a (-Abi armeabi-v7a)
-#        F7FIVE0-TV-<version>.apk       Android TV (-Tv)
+#        F7FIVE0-tv-<version>.apk       Android TV (-Tv): armeabi-v7a + arm64-v8a
 #   6. Print the cert SHA-256 and the android:apk-key-hash origin (for the
 #      passkey WEBAUTHN settings).
 #   7. Upload to the GitHub release for tag v<version>, creating it as a DRAFT
@@ -35,7 +35,8 @@
 #   -Version <x.y.z>  Required. Must match mobile\app.config.ts.
 #   -Tag <tag>        Release tag. Default v<Version>.
 #   -Abi <abi>        arm64-v8a (default) or armeabi-v7a. -Tv without -Abi
-#                     keeps every ABI (TV boxes are often 32-bit).
+#                     builds armeabi-v7a AND arm64-v8a in one APK: a Chromecast
+#                     with Google TV has a 32-bit userspace, newer boxes are 64-bit.
 #   -Tv               Build the Android TV variant (EXPO_TV=1).
 #   -SkipBuild        Reuse the APK already in mobile\android\app\build\...
 #   -NoUpload         Build, verify, and stage in mobile\dist\ only.
@@ -78,8 +79,8 @@ function Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Mobile = Join-Path $RepoRoot "mobile"
 if (-not $Tag) { $Tag = "v$Version" }
-# TV builds keep every ABI unless one is asked for.
-$abiList = if ($Tv -and -not $PSBoundParameters.ContainsKey("Abi")) { "" } else { $Abi }
+# A TV build carries both ARM ABIs unless one is asked for (no x86: it only bloats the APK).
+$abiList = if ($Tv -and -not $PSBoundParameters.ContainsKey("Abi")) { "armeabi-v7a,arm64-v8a" } else { $Abi }
 
 # 1. Keystore properties -----------------------------------------------------
 Step "Keystore"
@@ -189,7 +190,7 @@ $apkHex = $am.Groups[1].Value.ToLowerInvariant()
 if ($apkHex -ne $keyHex) { Fail "APK signer $apkHex does not match keystore cert $keyHex" }
 Write-Host "    signer matches keystore" -ForegroundColor Green
 
-# Native code: only the requested ABI (a stale -SkipBuild APK or a prebuild
+# Native code: exactly the requested ABI(s) (a stale -SkipBuild APK or a prebuild
 # that missed the ABI filter would ship the wrong or every ABI).
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($built)
@@ -199,9 +200,11 @@ try {
     } | Sort-Object -Unique)
 } finally { $zip.Dispose() }
 if ($abiList) {
-    $extra = @($found | Where-Object { $_ -ne $abiList })
-    if ($extra.Count -or ($found -notcontains $abiList)) {
-        Fail "APK native code is [$($found -join ', ')], expected only $abiList. Rebuild without -SkipBuild."
+    $want = @($abiList -split ',')
+    $extra = @($found | Where-Object { $want -notcontains $_ })
+    $missing = @($want | Where-Object { $found -notcontains $_ })
+    if ($extra.Count -or $missing.Count) {
+        Fail "APK native code is [$($found -join ', ')], expected exactly [$($want -join ', ')]. Rebuild without -SkipBuild."
     }
 }
 Write-Host "    native code: $(if ($found.Count) { $found -join ', ' } else { 'none' })"
@@ -210,7 +213,7 @@ Write-Host "    native code: $(if ($found.Count) { $found -join ', ' } else { 'n
 $dist = Join-Path $Mobile "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $suffix = if ($abiList -eq "armeabi-v7a") { "-armv7" } else { "" }
-$name = if ($Tv) { "F7FIVE0-TV-$Version$suffix.apk" } else { "F7FIVE0-$Version$suffix.apk" }
+$name = if ($Tv) { "F7FIVE0-tv-$Version$suffix.apk" } else { "F7FIVE0-$Version$suffix.apk" }
 $out = Join-Path $dist $name
 Copy-Item -LiteralPath $built -Destination $out -Force
 $sha = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
