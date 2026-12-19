@@ -47,6 +47,22 @@ def _validate_test_database_url(raw: str, opt_in: str | None) -> None:
                            "127.0.0.1:55433 and f7five0_test_* database")
 
 
+def require_pg_scratch_url(raw: str) -> None:
+    """The gate for the opt-in PostgreSQL test files (F7FIVE0_PG_TEST_URL).
+
+    Same rules as the suite's DATABASE_URL: the F7FIVE0_TEST_DB_WRITE opt-in, a PostgreSQL
+    URL on 127.0.0.1:55433, a test-only database name (f7five0_test_*) and no query string.
+    Raises RuntimeError before any connection is made.
+    """
+    try:
+        url = make_url(raw)
+    except Exception as exc:
+        raise RuntimeError("unsafe test DATABASE_URL: invalid URL") from exc
+    if not url.drivername.startswith("postgresql"):
+        raise RuntimeError("unsafe test DATABASE_URL: F7FIVE0_PG_TEST_URL must be a PostgreSQL URL")
+    _validate_test_database_url(raw, os.environ.get("F7FIVE0_TEST_DB_WRITE"))
+
+
 _validate_test_database_url(os.environ.get("DATABASE_URL", "sqlite:///:memory:"),
                             os.environ.get("F7FIVE0_TEST_DB_WRITE"))
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")

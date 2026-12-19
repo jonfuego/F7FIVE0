@@ -7,15 +7,19 @@ PostgreSQL refuses a varchar for a uuid column and has no `uuid = varchar`
 operator. 1.0.17 failed on the first install that had library rows. This test
 runs the real migration chain on PostgreSQL.
 
-Opt-in, like test_pg_concurrency.py. Point F7FIVE0_PG_TEST_URL at a scratch
-PostgreSQL database (the user needs CREATEDB), for example:
+Opt-in, like test_pg_concurrency.py, and held to the same gate as the suite's
+DATABASE_URL (tests/conftest.py, require_pg_scratch_url): F7FIVE0_TEST_DB_WRITE=
+I_ACCEPT_DESTRUCTIVE_TEST_DB, host 127.0.0.1, port 55433 (the throwaway cluster), a
+database named f7five0_test_*, no query string; anything else fails before a connection.
+Point F7FIVE0_PG_TEST_URL at a scratch PostgreSQL database (the user needs CREATEDB), for
+example:
 
-    $env:F7FIVE0_PG_TEST_URL = "postgresql+psycopg://postgres@127.0.0.1:55432/f7five0_sectest"
+    $env:F7FIVE0_TEST_DB_WRITE = "I_ACCEPT_DESTRUCTIVE_TEST_DB"
+    $env:F7FIVE0_PG_TEST_URL = "postgresql+psycopg://postgres@127.0.0.1:55433/f7five0_test_sectest"
     cd backend; python -m pytest tests/test_migration_pg_upgrade.py -q
 
 The test never touches that database's tables: it creates its own database
-next to it (`<name>_migup_<random>`), migrates that one and drops it after. A
-URL whose database is named exactly `f7five0` is refused.
+next to it (`<name>_migup_<random>`), migrates that one and drops it after.
 """
 from __future__ import annotations
 
@@ -50,10 +54,13 @@ def _config(url: str) -> Config:
 
 @pytest.fixture()
 def scratch_url():
+    from tests.conftest import require_pg_scratch_url
+
+    try:
+        require_pg_scratch_url(PG_URL)
+    except RuntimeError as exc:
+        pytest.fail(f"refusing to run the migration test: {exc}", pytrace=False)
     url = make_url(PG_URL)
-    assert url.drivername.startswith("postgresql"), "F7FIVE0_PG_TEST_URL must be a PostgreSQL URL"
-    if (url.database or "").lower() == "f7five0":
-        pytest.fail("refusing to run the migration test against the f7five0 database")
     name = f"{url.database}_migup_{uuid.uuid4().hex[:8]}"
     admin = create_engine(url, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
