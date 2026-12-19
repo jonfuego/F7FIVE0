@@ -45,9 +45,24 @@ def test_only_an_explicit_development_is_development(value, dev):
 
 def test_an_unset_environment_refuses_weak_signing_secrets(monkeypatch):
     monkeypatch.delenv("ENVIRONMENT", raising=False)
-    with pytest.raises(ValueError, match="Refusing to start in production"):
+    with pytest.raises(ValueError, match="Refusing to start outside development"):
         Settings(_env_file=None, database_url="sqlite:///:memory:",
                  jwt_secret="short", stream_hmac_secret="short")
+
+
+@pytest.mark.parametrize("value", ["staging", "prod", " Production ", ""])
+def test_any_non_development_environment_refuses_weak_signing_secrets(value):
+    with pytest.raises(ValueError, match="Refusing to start outside development"):
+        Settings(_env_file=None, environment=value, database_url="sqlite:///:memory:",
+                 jwt_secret="short", stream_hmac_secret="short")
+
+
+@pytest.mark.parametrize("value", ["development", " Development ", "DEVELOPMENT"])
+def test_explicit_development_can_start_with_weak_secrets(value):
+    with pytest.warns(UserWarning, match="Weak signing secrets"):
+        s = Settings(_env_file=None, environment=value, database_url="sqlite:///:memory:",
+                     jwt_secret="short", stream_hmac_secret="short")
+    assert s.is_development
 
 
 def _app_surface(environment: str | None) -> dict:

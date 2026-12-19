@@ -337,9 +337,9 @@ class Settings(BaseSettings):
         problems = secret_problems(self.jwt_secret, self.stream_hmac_secret)
         if not problems:
             return self
-        if self.environment.strip().lower() == "production":
+        if not self.is_development:
             raise ValueError(
-                "Refusing to start in production with weak signing secrets: "
+                "Refusing to start outside development with weak signing secrets: "
                 + "; ".join(problems)
                 + f". Set JWT_SECRET and STREAM_HMAC_SECRET in .env to two different "
                 f"random values of at least {MIN_SECRET_LENGTH} characters. Make each "
@@ -347,7 +347,7 @@ class Settings(BaseSettings):
             )
         warnings.warn(
             "Weak signing secrets (" + "; ".join(problems) + "). Fine for development; "
-            "production refuses to start with them.",
+            "Only explicit ENVIRONMENT=development accepts weak signing secrets.",
             stacklevel=2,
         )
         return self
