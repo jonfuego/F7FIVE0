@@ -41,17 +41,23 @@ def pooled_client(engine, tmp_path):
     from app.main import app
     from app.models.user import User
 
-    db_path = tmp_path / "pool_pressure.db"
-    test_engine = create_engine(
-        f"sqlite:///{db_path.as_posix()}",
-        connect_args={"check_same_thread": False},
-        poolclass=QueuePool,
-        pool_size=5,
-        max_overflow=10,
-        pool_timeout=10,
-        future=True,
-    )
-    Base.metadata.create_all(test_engine)
+    if engine.dialect.name == "postgresql":
+        # The PostgreSQL run: the same small pool against the suite's database.
+        from tests.conftest import private_pg_engine
+
+        test_engine = private_pg_engine(engine, pool_size=5, max_overflow=10, pool_timeout=10)
+    else:
+        db_path = tmp_path / "pool_pressure.db"
+        test_engine = create_engine(
+            f"sqlite:///{db_path.as_posix()}",
+            connect_args={"check_same_thread": False},
+            poolclass=QueuePool,
+            pool_size=5,
+            max_overflow=10,
+            pool_timeout=10,
+            future=True,
+        )
+        Base.metadata.create_all(test_engine)
     TestSession = sessionmaker(
         bind=test_engine,
         autoflush=False,

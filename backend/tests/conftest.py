@@ -57,6 +57,9 @@ def engine():
 
     import re
 
+    if _engine.dialect.name != "sqlite":
+        return _postgres_engine(_engine, Base)
+
     @event.listens_for(_engine, "connect")
     def _enable_fk(dbapi_connection, _record):  # noqa: ANN001
         cursor = dbapi_connection.cursor()
@@ -75,9 +78,17 @@ def engine():
             "regexp_replace", 4, _regexp_replace,
         )
 
-    # Strip Postgres-specific server defaults (`'[]'::jsonb`,
-    # `gen_random_uuid()`) so SQLite create_all doesn't choke. Tests
-    # don't depend on server-side defaults; ORM-side defaults still fire.
+    _strip_pg_server_defaults(Base)
+    Base.metadata.create_all(_engine)
+    return _engine
+
+
+def _strip_pg_server_defaults(Base) -> None:
+    """Strip Postgres-specific server defaults (`'[]'::jsonb`, `gen_random_uuid()`)
+    so SQLite create_all doesn't choke. Tests don't depend on server-side
+    defaults; ORM-side defaults still fire. Module metadata is shared, so the
+    PostgreSQL run strips them too (after its own schema is built): the tests that
+    build a private SQLite file database with create_all need the same metadata."""
     for table in Base.metadata.tables.values():
         for col in table.columns:
             sd = col.server_default
@@ -87,7 +98,50 @@ def engine():
             if "::" in text or "gen_random_uuid" in text:
                 col.server_default = None
 
-    Base.metadata.create_all(_engine)
+
+def wipe_all_tables(bind) -> None:
+    """Delete every row of every table, children first."""
+    from app.db import Base
+
+    with bind.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            conn.execute(table.delete())
+
+
+def private_pg_engine(engine, **kwargs):
+    """A second engine on the same PostgreSQL database as the suite's, with its own
+    pool: separate connections, so a reader sees only what a writer committed. The
+    tests that need that on SQLite build a private file database; on PostgreSQL
+    they use this instead, so the same cross-session assertions run on the real
+    isolation, locks and commit visibility. Call `wipe_all_tables` on it at teardown."""
+    from sqlalchemy import create_engine
+
+    assert engine.dialect.name == "postgresql"
+    return create_engine(engine.url, future=True, **kwargs)
+
+
+def _postgres_engine(_engine, Base):
+    """The suite on PostgreSQL (opt-in: DATABASE_URL names a throwaway database).
+
+    The schema comes from `alembic upgrade head`, the same chain an install runs,
+    so a model/migration difference fails here. Server defaults stay. The
+    migrations seed a few rows (the system user, settings); the SQLite run starts
+    empty, so they are wiped once and every test starts from the same state.
+    A database named exactly `f7five0` is refused.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    name = (_engine.url.database or "").lower()
+    if name == "f7five0":
+        pytest.exit("refusing to run the suite against the f7five0 database", returncode=2)
+    cfg = Config()
+    cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", _engine.url.render_as_string(hide_password=False).replace("%", "%%"))
+    command.upgrade(cfg, "head")
+    Base.metadata.create_all(_engine)  # anything a model has that no migration made (a no-op when they agree)
+    wipe_all_tables(_engine)
+    _strip_pg_server_defaults(Base)
     return _engine
 
 
@@ -211,6 +265,28 @@ def client(db_session: Session):
         c.close()
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _client_address_is_an_address(engine, monkeypatch):
+    """Starlette's TestClient reports the peer as the host name "testclient". The auth
+    audit stores the peer in an INET column: SQLite takes any text, PostgreSQL refuses it
+    (the write is swallowed, the event is missing). On a PostgreSQL run the client gets a
+    documentation-range address (RFC 5737), not loopback, so the trusted-proxy rules
+    still see an outside peer."""
+    if engine.dialect.name == "sqlite":
+        yield
+        return
+    from starlette.testclient import TestClient
+
+    real_init = TestClient.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("client", ("203.0.113.9", 50000))
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(TestClient, "__init__", init)
+    yield
 
 
 @pytest.fixture(autouse=True)

@@ -37,6 +37,18 @@ def file_db(engine, tmp_path, monkeypatch):
     import app.models  # noqa: F401
     from app.db import Base
 
+    if engine.dialect.name == "postgresql":
+        # The PostgreSQL run: a second pool on the suite's database (separate connections, real isolation).
+        from tests.conftest import private_pg_engine, wipe_all_tables
+
+        eng = private_pg_engine(engine)
+        factory = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False, future=True)
+        monkeypatch.setattr(scheduler, "SessionLocal", factory, raising=False)
+        yield factory
+        eng.dispose()
+        wipe_all_tables(engine)
+        return
+
     eng = create_engine(f"sqlite:///{tmp_path / 'scan.db'}", future=True, connect_args={"timeout": 5})
 
     @event.listens_for(eng, "connect")

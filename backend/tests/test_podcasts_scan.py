@@ -19,6 +19,13 @@ from app.services import ffprobe, library_folders, scan_library, scan_status
 from tests.podcast_helpers import make_episode, make_podcast
 
 
+def _utc_date(moment: datetime) -> str:
+    """The UTC calendar day of a stored time. PostgreSQL hands back an aware time in the session zone, SQLite a naive one."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.date().isoformat()
+
+
 def _jpeg() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), (200, 30, 30)).save(buf, "JPEG")
@@ -102,15 +109,15 @@ def test_local_scan_builds_shows_and_episodes_from_the_tree(db_session, tree):
         .order_by(PodcastEpisode.published_at)
     ).all()
     assert [e.title for e in one] == ["Pilot", "The Second"]
-    assert one[0].published_at.date().isoformat() == "2025-01-05"
+    assert _utc_date(one[0].published_at) == "2025-01-05"
     assert one[0].duration_sec == 60 and one[0].media_file_id
 
     # No tags: title from the file name, date from mtime.
     (ep_a,) = db_session.scalars(select(PodcastEpisode).where(PodcastEpisode.podcast_id == shows["Show Two"].id)).all()
-    assert ep_a.title == "episode_a" and ep_a.published_at.date().isoformat() == "2024-06-01"
+    assert ep_a.title == "episode_a" and _utc_date(ep_a.published_at) == "2024-06-01"
     # No tags: date from the leading YYYY-MM-DD in the file name.
     (dled,) = db_session.scalars(select(PodcastEpisode).where(PodcastEpisode.podcast_id == shows["Downloaded Show"].id)).all()
-    assert dled.title == "Downloaded Ep" and dled.published_at.date().isoformat() == "2025-02-01"
+    assert dled.title == "Downloaded Ep" and _utc_date(dled.published_at) == "2025-02-01"
 
     assert _counts(db_session) == (3, 4, 4)
     assert stats.podcast_episodes == 4 and stats.podcasts == 3

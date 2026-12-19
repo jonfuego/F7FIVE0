@@ -49,6 +49,19 @@ class OneSlotScheduler:
 @pytest.fixture
 def sessions(engine, tmp_path, monkeypatch):
     # Private on-disk engine so a second session sees only committed state.
+    if engine.dialect.name == "postgresql":
+        # The PostgreSQL run: a second pool on the suite's database does the same job.
+        from tests.conftest import private_pg_engine, wipe_all_tables
+
+        eng = private_pg_engine(engine)
+        factory = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+        monkeypatch.setattr(scheduler, "SessionLocal", factory)
+        monkeypatch.setattr(app_db, "SessionLocal", factory)
+        yield factory
+        eng.dispose()
+        wipe_all_tables(engine)
+        return
+
     eng = create_engine(f"sqlite:///{(tmp_path / 'queue.sqlite').as_posix()}")
 
     @event.listens_for(eng, "connect")

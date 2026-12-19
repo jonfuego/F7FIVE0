@@ -27,6 +27,19 @@ class AudioJobs:
 def sessions(engine, tmp_path, monkeypatch):
     # The shared in-memory fixture uses a single connection; it cannot prove
     # a reader sees only committed state. Use a private on-disk SQLite engine.
+    if engine.dialect.name == "postgresql":
+        # The PostgreSQL run: a second pool on the suite's database does the same job.
+        from tests.conftest import private_pg_engine, wipe_all_tables
+
+        db = private_pg_engine(engine)
+        factory = sessionmaker(bind=db, autoflush=False, expire_on_commit=False)
+        monkeypatch.setattr(scheduler, "SessionLocal", factory)
+        monkeypatch.setattr(app_db, "SessionLocal", factory)
+        yield factory
+        db.dispose()
+        wipe_all_tables(engine)
+        return
+
     db = create_engine(f"sqlite:///{(tmp_path / 'fold.sqlite').as_posix()}")
 
     @event.listens_for(db, "connect")

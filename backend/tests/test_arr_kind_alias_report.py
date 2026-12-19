@@ -617,7 +617,7 @@ def _mv_video(root, artist_folder, name="01 - New.mp4"):
 def _mv_artist_of(db, path_suffix):
     from app.models.music import MusicVideo
 
-    mf = db.scalar(select(MediaFile).where(MediaFile.kind == MediaKind.music_video, MediaFile.path.like(f"%{path_suffix}")))
+    mf = db.scalar(select(MediaFile).where(MediaFile.kind == MediaKind.music_video, MediaFile.path.endswith(path_suffix, autoescape=True)))  # a bare LIKE reads a backslash as its escape on PostgreSQL
     return db.get(Artist, db.get(MusicVideo, mf.ref_id).artist_id)
 
 
