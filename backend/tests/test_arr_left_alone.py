@@ -80,6 +80,7 @@ def test_a_refused_record_is_kept_as_refused_and_a_not_used_alias_as_alias(db_se
     sync._upsert_movie(db, _radarr_payload(MA), stats)    # the record's files are in library A
     refused = [i for i in stats.left_alone if i["kind"] == "refused"]
     assert len(refused) == 1 and refused[0]["app"] == "radarr" and "another library" in refused[0]["why"]
+    assert refused[0]["paths"] == [f"{MA}\\Heat (1995)", MA], "refusal retains the incoming file and folder"
     assert stats.conflicts == len(stats.left_alone) == len(stats.conflict_items)
 
     sync._music_conflict(stats, "artist", {"id": 31, "artistName": "Alias"}, "its merge alias is not used", kind="alias")

@@ -514,11 +514,17 @@ def _owns_file(db: Session, track_id) -> bool:
         MediaFile.kind == MediaKind.track, MediaFile.ref_id == track_id).limit(1)) is not None
 
 
+def _reported_paths(payload: dict, paths: Optional[list] = None) -> list:
+    """Keep both supplied file paths and the paths the *arr item itself reports."""
+    movie_file = payload.get("movieFile") or {}
+    return [*(paths or []), movie_file.get("path"), payload.get("path"), payload.get("rootFolderPath")]
+
+
 def _movie_conflict(db: Session, stats: SyncStats, payload: dict, why: str, kind: Optional[str] = None,
                     paths: Optional[list] = None) -> None:
     stats.note_conflict(f"Radarr movie {payload.get('id')} ({payload.get('title')!r}): {why}", kind,
                         app="radarr", item="movie", arr_id=payload.get("id"), name=payload.get("title"),
-                        paths=paths, why=why)
+                        paths=_reported_paths(payload, paths), why=why)
 
 
 def _match_movie(
@@ -775,7 +781,7 @@ def _series_conflict(stats: SyncStats, payload: dict, why: str, kind: Optional[s
                      paths: Optional[list] = None) -> None:
     stats.note_conflict(f"Sonarr series {payload.get('id')} ({payload.get('title')!r}): {why}", kind,
                         app="sonarr", item="series", arr_id=payload.get("id"), name=payload.get("title"),
-                        paths=paths, why=why)
+                        paths=_reported_paths(payload, paths), why=why)
 
 
 def _match_series(
@@ -814,7 +820,7 @@ def _match_series(
         libs = library_scope.series_libs(db, s.id)
         if library_scope.spans(libs) and s.id not in noted:
             noted.add(s.id)
-            _series_conflict(stats, payload, library_scope.shared_why(db, "series", s.id, s.title, libs))
+            _series_conflict(stats, payload, library_scope.shared_why(db, "series", s.id, s.title, libs), paths=paths)
         return not library_scope.spans(libs) and (library_scope.only_in(libs, library) if by_id else True)
 
     if sonarr_id is not None:
@@ -822,7 +828,7 @@ def _match_series(
         if holder is not None:
             if not usable(holder, by_id=True):
                 if holder.id not in noted:
-                    _series_conflict(stats, payload, "the Sonarr id is held by a row whose files are in another library")
+                    _series_conflict(stats, payload, "the Sonarr id is held by a row whose files are in another library", paths=paths)
                 return None, True
             add(holder)
     for owner in path_key.owner_rows(db, MediaKind.episode, paths):
@@ -877,7 +883,7 @@ def _match_series(
         if mine is not None:
             values.add(mine)
         if len(values) > 1:
-            _series_conflict(stats, payload, f"candidates disagree on {field_name}")
+            _series_conflict(stats, payload, f"candidates disagree on {field_name}", paths=paths)
             return None, True
 
     if len(rows) == 1:
@@ -891,7 +897,7 @@ def _match_series(
                 fold.fold_series(db, survivor, loser)
                 stats.folded += 1
     except fold.CrossLibraryFold:
-        _series_conflict(stats, payload, "candidates hold files in different libraries")
+        _series_conflict(stats, payload, "candidates hold files in different libraries", paths=paths)
         return None, True
     except Exception:
         log.exception("could not fold duplicate series for sonarr id %s", sonarr_id)
@@ -1100,11 +1106,12 @@ def _music_conflict(stats: SyncStats, what: str, payload: dict, why: str, kind: 
                     paths: Optional[list] = None) -> None:
     name = payload.get("artistName") or payload.get("title")
     stats.note_conflict(f"Lidarr {what} {payload.get('id')} ({name!r}): {why}", kind,
-                        app="lidarr", item=what, arr_id=payload.get("id"), name=name, paths=paths, why=why)
+                        app="lidarr", item=what, arr_id=payload.get("id"), name=name,
+                        paths=_reported_paths(payload, paths), why=why)
 
 
 def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows: list, id_fields: list,
-                  fold_fn, rank_fn, model):
+                  fold_fn, rank_fn, model, paths: Optional[list] = None):
     """Shared tail of the three Lidarr matchers: refuse when two rows (or a row and the record) carry
     different values of one id, adopt one, or fold certain duplicates inside a savepoint.
     `id_fields` is [(field name, the record's value)]. Returns (row, refused)."""
@@ -1113,7 +1120,7 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
         if mine is not None:
             values.add(mine)
         if len(values) > 1:
-            _music_conflict(stats, what, payload, f"candidates disagree on {field_name}")
+            _music_conflict(stats, what, payload, f"candidates disagree on {field_name}", paths=paths)
             return None, True
     if len(rows) == 1:
         return rows[0], False
@@ -1135,7 +1142,7 @@ def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows:
         stats.album_fold_blocked += 1
         return None, True
     except CrossLibraryFold:
-        _music_conflict(stats, what, payload, "candidates hold files in different libraries")
+        _music_conflict(stats, what, payload, "candidates hold files in different libraries", paths=paths)
         return None, True
     except Exception:
         log.exception("could not fold duplicate %ss for lidarr %s", what, payload.get("id"))
@@ -1215,10 +1222,11 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
         return None, False
     return _decide_music(db, stats, payload, "artist", rows,
                          [("lidarr_id", lidarr_id), ("mbid", mbid)],
-                         fold.fold_artist, fold.artist_rank, Artist)
+                         fold.fold_artist, fold.artist_rank, Artist, paths=paths)
 
 
-def _alias_target_usable(db: Session, stats: SyncStats, payload: dict, target: Artist, library) -> bool:
+def _alias_target_usable(db: Session, stats: SyncStats, payload: dict, target: Artist, library,
+                         paths: Optional[list] = None) -> bool:
     """Whether a merge alias's target may stand for this Lidarr record. With no known library (one library of the
     kind, or none) the install is the scope and the alias works as before. Otherwise the target must have no file
     outside the record's library; one that has files in another library, or in two, is refused and reported."""
@@ -1234,7 +1242,7 @@ def _alias_target_usable(db: Session, stats: SyncStats, payload: dict, target: A
         f"its merge alias points at artist {target.name!r} ({target.id}), whose files are in "
         f"{library_scope.library_names(db, libs)}, not in this record's library "
         f"{library_scope.library_names(db, {library})}; the alias is not used, a row of this library is "
-        f"matched or made instead", kind="alias")
+        f"matched or made instead", kind="alias", paths=paths)
     return False
 
 
@@ -1268,7 +1276,7 @@ def _upsert_artist(
     _res_name, _res_mbid, target = resolve_artist(db, name=name, mbid=mbid)
     alias_name = None
     if target is not None:
-        if _alias_target_usable(db, stats, payload, target, scope[0]):
+        if _alias_target_usable(db, stats, payload, target, scope[0], paths=paths):
             artist = target
             stats.artists_upserted += 1
             stats.pending_artists.append(artist.id)
@@ -1357,7 +1365,7 @@ def _match_album(db: Session, artist: Artist, payload: dict[str, Any], stats: Sy
             add(a)
     if found:
         return _decide_music(db, stats, payload, "album", list(found.values()), [("mbid", mbid)],
-                             fold.fold_album, fold.album_rank, Album)
+                             fold.fold_album, fold.album_rank, Album, paths=paths)
     title = payload.get("title") or ""
     if not title:
         return None, False
@@ -1561,7 +1569,7 @@ def _upsert_track(
     track = None
     if rows:
         track, refused = _decide_music(db, stats, payload, "track", rows, [("mbid", mbid)],
-                                       fold.fold_track, fold.track_rank, Track)
+                                       fold.fold_track, fold.track_rank, Track, paths=[file_path])
         if refused:
             return None
     created = track is None

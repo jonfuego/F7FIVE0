@@ -258,6 +258,7 @@ def test_an_alias_into_another_library_is_refused_reported_and_a_local_row_is_ma
     assert after[1:] == before[1:], "the target's albums, tracks, files and the alias are untouched"
     assert _count(db, Artist) == 2
     assert stats.conflicts == 1 and stats.alias_refused == 1 and stats.unresolved_library == 0
+    assert stats.left_alone[0]["paths"] == [UA + r"\Alias"]
     sample = stats.conflict_samples[0]
     assert "alias" in sample and "Main" in sample and str(target.id) in sample and "Library B" in sample and "Library A" in sample
 
