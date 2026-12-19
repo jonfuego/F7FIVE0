@@ -167,10 +167,31 @@ def _postgres_engine(_engine, Base):
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     cfg.set_main_option("sqlalchemy.url", _engine.url.render_as_string(hide_password=False).replace("%", "%%"))
     command.upgrade(cfg, "head")
-    Base.metadata.create_all(_engine)  # anything a model has that no migration made (a no-op when they agree)
+    _check_migration_schema(_engine, Base)
     wipe_all_tables(_engine)
+    # This only changes shared ORM metadata for later SQLite create_all fixtures;
+    # it does not test PostgreSQL server-generated defaults or their ORM behavior.
     _strip_pg_server_defaults(Base)
     return _engine
+
+
+def _check_migration_schema(bind, Base) -> None:
+    """Do not let ORM create_all conceal a table omitted by Alembic."""
+    from sqlalchemy import inspect
+
+    inspector = inspect(bind)
+    actual = set(inspector.get_table_names())
+    missing = set(Base.metadata.tables) - actual
+    if missing:
+        raise RuntimeError(f"Alembic schema missing model tables: {sorted(missing)}")
+    missing_columns = {
+        table.name: sorted(set(table.columns.keys()) -
+                           {column["name"] for column in inspector.get_columns(table.name)})
+        for table in Base.metadata.tables.values()
+    }
+    missing_columns = {name: columns for name, columns in missing_columns.items() if columns}
+    if missing_columns:
+        raise RuntimeError(f"Alembic schema missing model columns: {missing_columns}")
 
 
 @pytest.fixture()
