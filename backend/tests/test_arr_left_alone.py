@@ -244,10 +244,21 @@ def test_the_arr_sync_status_carries_the_counts_and_the_list_endpoint_pages(auth
     assert client.get(f"{LIST}?app=radarr", headers=admin_h).json()["items"] == []
 
 
-def test_the_list_endpoint_is_admin_only_and_rejects_an_unknown_app_and_a_bad_page(authed):
+def test_the_list_endpoint_is_admin_only_and_rejects_an_unknown_app_and_a_bad_page(authed, db_session):
     client, admin_h, member_h = authed
-    assert client.get(f"{LIST}?app=radarr", headers=member_h).status_code == 403
-    assert client.get(f"{LIST}?app=radarr").status_code in (401, 403)
+    sentinel = r"Z:\SyntheticSecret\member-must-never-see-this.mkv"
+    scan_status.arr_begin(db_session, ["radarr"], force=True)
+    scan_status.arr_set_left_alone(db_session, "radarr", [
+        {"app": "radarr", "kind": "refused", "item": "movie", "arr_id": 91,
+         "name": "Synthetic", "paths": [sentinel], "why": "synthetic conflict"},
+    ])
+    db_session.commit()
+    admin = client.get(f"{LIST}?app=radarr", headers=admin_h)
+    assert admin.status_code == 200 and admin.json()["items"][0]["paths"] == [sentinel]
+    for headers in (member_h, {}):
+        response = client.get(f"{LIST}?app=radarr", headers=headers)
+        assert response.status_code in (401, 403)
+        assert sentinel not in response.text
     r = client.get(f"{LIST}?app=plex", headers=admin_h)
     assert r.status_code == 400 and r.json()["detail"] == "unknown_app"
     assert client.get(f"{LIST}?app=radarr&limit=0", headers=admin_h).status_code == 422
