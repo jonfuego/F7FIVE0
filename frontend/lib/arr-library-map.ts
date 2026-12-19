@@ -16,7 +16,7 @@ export type ArrLibraryMap = {
 /** The picker is only worth showing when there is a real choice: two or more libraries of the app's kind
  * (with one, every record lands in it) and at least one root folder to choose for. */
 export function wantsChoice(map: ArrLibraryMap | null | undefined): boolean {
-  return !!map && map.libraries.length >= 2 && map.roots.length > 0;
+  return !!map && Array.isArray(map.libraries) && Array.isArray(map.roots) && map.libraries.length >= 2 && map.roots.length > 0;
 }
 
 /** The map with one root's choice replaced (null clears it); the rest is left as it is. */

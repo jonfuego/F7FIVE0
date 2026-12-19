@@ -21,6 +21,9 @@ test("the picker shows only with two or more libraries of the kind and a root to
   assert.equal(wantsChoice(map(1, [["/movies", null]])), false);
   assert.equal(wantsChoice(map(2, [])), false);
   assert.equal(wantsChoice(map(2, [["/movies", null]])), true);
+  // an answer of the wrong shape (a proxy error page, an old server) shows nothing instead of breaking the page
+  assert.equal(wantsChoice([] as unknown as ArrLibraryMap), false);
+  assert.equal(wantsChoice({} as ArrLibraryMap), false);
 });
 
 test("choosing one root leaves the others alone, clearing sets it back to none", () => {

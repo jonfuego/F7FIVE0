@@ -27,6 +27,7 @@ import type {
   NasSaveResult,
 } from "@/lib/types";
 import { Tip } from "@/components/Tip";
+import { folderPlaceholder } from "@/lib/folder-placeholder";
 
 type Draft = Record<LibraryFolderKind, string[]>;
 
@@ -363,13 +364,7 @@ export function LibraryFoldersSection({ onSaved }: { onSaved?: () => void }) {
                 <input
                   value={adding[kind] ?? ""}
                   onChange={(e) => setAdding({ ...adding, [kind]: e.target.value })}
-                  placeholder={
-                    kind === "movies"
-                      ? "D:\\Movies or \\\\nas\\media\\Movies"
-                      : kind === "podcasts"
-                        ? "D:\\Podcasts or \\\\nas\\media\\Podcasts"
-                        : "Add a folder"
-                  }
+                  placeholder={folderPlaceholder(kind)}
                   className={inputCls}
                   aria-label={`Add a ${lib.label} folder`}
                 />
