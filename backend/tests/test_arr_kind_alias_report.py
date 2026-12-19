@@ -453,6 +453,7 @@ def test_the_scan_does_not_file_a_library_a_track_under_an_alias_target_of_libra
     notes = [w for w in stats.warnings if "alias" in w]
     assert len(notes) == 1 and "Main" in notes[0] and str(target.id) in notes[0]
     assert "Library B" in notes[0] and "Library A" in notes[0]
+    assert stats.warning_kinds[notes[0]] == "alias"
 
     for _ in range(2):                          # a rerun adds nothing and reports it again
         again = scan_library.scan_music(db)

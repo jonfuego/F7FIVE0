@@ -21,8 +21,8 @@ import {
   type PodcastRefreshStatus,
 } from "@/lib/library-scan";
 import {
-  buildScanRows, scanAllPlan, scanErrors, shownRowFromSearch,
-  type ScanInputs, type ScanRow, type ScanRowId, type ScanRowState,
+  buildScanRows, leftAloneFooter, leftAloneItemText, scanAllPlan, scanErrors, shownRowFromSearch,
+  type LeftAlonePage, type ScanInputs, type ScanRow, type ScanRowId, type ScanRowState,
 } from "@/lib/scans-rows";
 import { ScanBar } from "./ScanBar";
 
@@ -292,6 +292,8 @@ function ScanListRow({
   onToggleErrors: () => void;
 }) {
   const running = row.state === "running";
+  const [warningsOpen, setWarningsOpen] = useState(false);
+  const [leftAloneOpen, setLeftAloneOpen] = useState(false);
   const errorCount = row.errorItems.length + row.errorsUnlisted;
   const hasErrors = !running && errorCount > 0;
   const listId = `scan-errors-${row.id}`;
@@ -345,6 +347,43 @@ function ScanListRow({
               </Link>
             </p>
           ) : null}
+          {!running && row.otherWarnings.length > 0 ? (
+            <div className="mt-1" data-testid={`scan-warnings-${row.id}`}>
+              <button
+                type="button"
+                onClick={() => setWarningsOpen((v) => !v)}
+                aria-expanded={warningsOpen}
+                aria-controls={`scan-warning-list-${row.id}`}
+                className="inline-flex min-h-tap items-center text-xs font-semibold text-hive-text hover:underline"
+                data-testid={`scan-warnings-toggle-${row.id}`}
+              >
+                {warningsOpen ? "Hide warnings" : `Show warnings (${row.otherWarnings.length})`}
+              </button>
+              {warningsOpen ? (
+                <ul id={`scan-warning-list-${row.id}`} className="mt-1 space-y-1.5 border-t border-line pt-2">
+                  {row.otherWarnings.map((w, i) => (
+                    <li key={`${i}:${w.text}`} className="break-words text-xs text-ink-2">{w.text}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+          {!running && row.leftAlone ? (
+            <div className="mt-1" data-testid={`scan-left-alone-${row.id}`}>
+              <p className="text-xs text-ink-2">{row.leftAlone.summary}</p>
+              <button
+                type="button"
+                onClick={() => setLeftAloneOpen((v) => !v)}
+                aria-expanded={leftAloneOpen}
+                aria-controls={`scan-left-alone-list-${row.id}`}
+                className="inline-flex min-h-tap items-center text-xs font-semibold text-hive-text hover:underline"
+                data-testid={`scan-left-alone-toggle-${row.id}`}
+              >
+                {leftAloneOpen ? "Hide the records" : `Show the records (${row.leftAlone.total})`}
+              </button>
+              {leftAloneOpen ? <LeftAloneList id={`scan-left-alone-list-${row.id}`} app={row.leftAlone.app} /> : null}
+            </div>
+          ) : null}
           {hasErrors ? (
             <button
               type="button"
@@ -389,6 +428,87 @@ function ScanListRow({
         </button>
       </div>
     </li>
+  );
+}
+
+const LEFT_ALONE_PAGE = 20;
+
+/** The records an *arr app left alone in its last full pass, a page at a time (GET .../arr-sync/left-alone). */
+function LeftAloneList({ id, app }: { id: string; app: string }) {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<LeftAlonePage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<LeftAlonePage>(
+      `/api/admin/library/arr-sync/left-alone?app=${encodeURIComponent(app)}&limit=${LEFT_ALONE_PAGE}&offset=${offset}`,
+      { signal: controller.signal },
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      setPage(result);
+      setError(null);
+    }).catch((err) => {
+      if (!controller.signal.aborted) setError(errorOf(err));
+    });
+    return () => controller.abort();
+  }, [app, offset, attempt]);
+
+  function go(next: number) {
+    setPage(null);
+    setError(null);
+    setOffset(next);
+    setAttempt((n) => n + 1);
+  }
+
+  if (error) {
+    return (
+      <div id={id} className="mt-1 border-t border-line pt-2">
+        <p role="alert" className="text-xs text-hive-text">{error}</p>
+        <button type="button" className={`${buttonCls} mt-1`} onClick={() => go(offset)}>Try again</button>
+      </div>
+    );
+  }
+  if (!page) return <p id={id} role="status" className="mt-1 border-t border-line pt-2 text-xs text-ink-3">Loading the records…</p>;
+
+  const listed = Math.max(0, page.total - page.omitted);
+  return (
+    <div id={id} className="mt-1 border-t border-line pt-2" data-testid={id}>
+      <p role="status" className="mb-1.5 text-xs tabular-nums text-ink-3">{leftAloneFooter(page)}</p>
+      {page.items.length > 0 ? (
+        <ul className="space-y-2" aria-label="Records left alone">
+          {page.items.map((item, i) => {
+            const text = leftAloneItemText(item);
+            return (
+              <li key={`${offset + i}:${item.arr_id}`} className="text-xs" data-testid="left-alone-item">
+                <p className="break-words font-medium text-ink">{text.title}</p>
+                <p className="text-ink-3">{text.meta}</p>
+                {text.paths.map((p) => <p key={p} className="break-all text-ink-2">{p}</p>)}
+                <p className="break-words text-ink-3">{text.why}</p>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {page.items.some((i) => i.kind === "deferred") ? (
+        <p className="mt-2 text-xs text-ink-2">
+          A deferred record is not matched or changed. Add a library folder that holds its path (the folder it
+          reported, or its parent) and scan again: the next sync tries it again.{" "}
+          <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
+            Open Library folders
+          </Link>
+        </p>
+      ) : null}
+      {(offset > 0 || offset + page.items.length < listed) ? (
+        <div className="mt-2 flex gap-2">
+          <button type="button" className={buttonCls} disabled={offset === 0}
+            onClick={() => go(Math.max(0, offset - LEFT_ALONE_PAGE))}>Previous page</button>
+          <button type="button" className={buttonCls} disabled={offset + page.items.length >= listed}
+            onClick={() => go(offset + LEFT_ALONE_PAGE)}>Next page</button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

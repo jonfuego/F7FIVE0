@@ -108,6 +108,13 @@ class SyncStats:
     conflict_items: list = field(default_factory=list)
     deferred_items: list = field(default_factory=list)
     alias_refused: int = 0
+    # The same records as structured items for Admin (`scan_status.arr_set_left_alone`): {app, kind (deferred |
+    # refused | alias), item (movie | series | artist | album | track), arr_id, name, paths, why}. Never cut off here;
+    # the status keeps the first LEFT_ALONE_CAP and says how many it left out.
+    left_alone: list = field(default_factory=list)
+    # Apps whose pass ended `done` (not skipped as unreachable or rejected, not failed): only their `left_alone`
+    # items say what this pass found, so only they replace the stored list.
+    apps_ok: set = field(default_factory=set)
     # Records not matched at all because their library could not be identified in an install with several
     # libraries of that kind (library_scope.resolve_record_library). Also counted in `conflicts`, with a sample.
     unresolved_library: int = 0
@@ -150,9 +157,13 @@ class SyncStats:
             for item in self.conflict_items:
                 log.warning("*arr details left alone: %s", item)
 
-    def note_conflict(self, text: str, kind: Optional[str] = None) -> None:
+    def note_conflict(self, text: str, kind: Optional[str] = None, *, app: Optional[str] = None,
+                      item: Optional[str] = None, arr_id: Any = None, name: Any = None,
+                      paths: Optional[list] = None, why: Optional[str] = None) -> None:
         """Count one record left alone and keep its line. `kind` is "deferred" (no library could be identified)
-        or "alias" (a merge alias into another library was not used); None for the other conflicts."""
+        or "alias" (a merge alias into another library was not used); None for the other conflicts, which Admin
+        calls "refused". With `app` the record is also kept as a structured item (`left_alone`) with the *arr id,
+        the name and the paths it reported, each path once."""
         self.conflicts += 1
         self.conflict_items.append(text)
         if len(self.conflict_samples) < 20:
@@ -162,6 +173,15 @@ class SyncStats:
             self.deferred_items.append(text)
         elif kind == "alias":
             self.alias_refused += 1
+        if app is not None:
+            shown: list = []
+            for p in paths or []:
+                if p and p not in shown:
+                    shown.append(p)
+            self.left_alone.append({
+                "app": app, "kind": kind or "refused", "item": item, "arr_id": arr_id,
+                "name": None if name is None else str(name), "paths": shown, "why": (why or text)[:1000],
+            })
 
 
 def schedule_pending_enrichment(stats: Optional[SyncStats]) -> None:
@@ -389,6 +409,8 @@ def full_sync(
                 counts = progress.rollback()
         finally:
             stats.progress = None
+        if state == "done":
+            stats.apps_ok.add(label)
         if on_progress is not None:
             if warning is not None:
                 on_progress(label, state, counts["synced"], counts["errors"], None, counts, warning=warning)
@@ -492,8 +514,11 @@ def _owns_file(db: Session, track_id) -> bool:
         MediaFile.kind == MediaKind.track, MediaFile.ref_id == track_id).limit(1)) is not None
 
 
-def _movie_conflict(db: Session, stats: SyncStats, payload: dict, why: str, kind: Optional[str] = None) -> None:
-    stats.note_conflict(f"Radarr movie {payload.get('id')} ({payload.get('title')!r}): {why}", kind)
+def _movie_conflict(db: Session, stats: SyncStats, payload: dict, why: str, kind: Optional[str] = None,
+                    paths: Optional[list] = None) -> None:
+    stats.note_conflict(f"Radarr movie {payload.get('id')} ({payload.get('title')!r}): {why}", kind,
+                        app="radarr", item="movie", arr_id=payload.get("id"), name=payload.get("title"),
+                        paths=paths, why=why)
 
 
 def _match_movie(
@@ -530,7 +555,8 @@ def _match_movie(
     library, unresolved = library_scope.resolve_record_library(
         db, "radarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
     if unresolved:
-        _movie_conflict(db, stats, payload, unresolved, kind="deferred")
+        _movie_conflict(db, stats, payload, unresolved, kind="deferred",
+                        paths=[*paths, payload.get("path"), payload.get("rootFolderPath")])
         return None, True
 
     if radarr_id is not None:
@@ -745,8 +771,11 @@ def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats, *, ids: Option
         _tick(stats)
 
 
-def _series_conflict(stats: SyncStats, payload: dict, why: str, kind: Optional[str] = None) -> None:
-    stats.note_conflict(f"Sonarr series {payload.get('id')} ({payload.get('title')!r}): {why}", kind)
+def _series_conflict(stats: SyncStats, payload: dict, why: str, kind: Optional[str] = None,
+                     paths: Optional[list] = None) -> None:
+    stats.note_conflict(f"Sonarr series {payload.get('id')} ({payload.get('title')!r}): {why}", kind,
+                        app="sonarr", item="series", arr_id=payload.get("id"), name=payload.get("title"),
+                        paths=paths, why=why)
 
 
 def _match_series(
@@ -770,7 +799,8 @@ def _match_series(
     library, unresolved = library_scope.resolve_record_library(
         db, "sonarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
     if unresolved:  # several TV libraries and none identifiable: deferred, nothing matched (see _match_movie)
-        _series_conflict(stats, payload, unresolved, kind="deferred")
+        _series_conflict(stats, payload, unresolved, kind="deferred",
+                         paths=[*paths, payload.get("path"), payload.get("rootFolderPath")])
         return None, True
 
     # A series whose files already sit in two libraries is never used (library_scope): it is reported, once per
@@ -1066,9 +1096,11 @@ def _sync_one_artist(
     return artist
 
 
-def _music_conflict(stats: SyncStats, what: str, payload: dict, why: str, kind: Optional[str] = None) -> None:
+def _music_conflict(stats: SyncStats, what: str, payload: dict, why: str, kind: Optional[str] = None,
+                    paths: Optional[list] = None) -> None:
     name = payload.get("artistName") or payload.get("title")
-    stats.note_conflict(f"Lidarr {what} {payload.get('id')} ({name!r}): {why}", kind)
+    stats.note_conflict(f"Lidarr {what} {payload.get('id')} ({name!r}): {why}", kind,
+                        app="lidarr", item=what, arr_id=payload.get("id"), name=name, paths=paths, why=why)
 
 
 def _decide_music(db: Session, stats: SyncStats, payload: dict, what: str, rows: list, id_fields: list,
@@ -1129,7 +1161,8 @@ def _match_artist(db: Session, payload: dict[str, Any], stats: SyncStats,
     library, unresolved = scope if scope is not None else library_scope.resolve_record_library(
         db, "lidarr", [*paths, payload.get("path"), payload.get("rootFolderPath")])
     if unresolved:  # several music libraries and none identifiable: deferred, nothing matched (see _match_movie)
-        _music_conflict(stats, "artist", payload, unresolved, kind="deferred")
+        _music_conflict(stats, "artist", payload, unresolved, kind="deferred",
+                        paths=[*paths, payload.get("path"), payload.get("rootFolderPath")])
         return None, True
 
     # An artist whose files already sit in two libraries is never used (library_scope): it is reported, once per
@@ -1222,7 +1255,8 @@ def _upsert_artist(
     scope = library_scope.resolve_record_library(
         db, "lidarr", [*(paths or []), payload.get("path"), payload.get("rootFolderPath")])
     if scope[1]:
-        _music_conflict(stats, "artist", payload, scope[1], kind="deferred")
+        _music_conflict(stats, "artist", payload, scope[1], kind="deferred",
+                        paths=[*(paths or []), payload.get("path"), payload.get("rootFolderPath")])
         return None
 
     # Route the incoming artist through any saved merge alias. A merged-away source (a collaboration credit an

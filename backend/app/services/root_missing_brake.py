@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.models.app_setting import AppSetting
 from app.models.library import Library, LibraryFolder, LibraryKind
 from app.models.media_file import MediaFile, MediaKind, ScanState
-from app.services import app_settings, library_folders
+from app.services import app_settings, library_folders, scan_status
 from app.services.path_map import translate
 
 PREFIX = "folder_base_baseline:"
@@ -161,7 +161,7 @@ def allow_missing(db: Session, root: str, seen: set[str], stats, baselines: dict
         if found + exists < threshold:
             warning = (f"Found {found} of {state['known_ready']} known files under {root}; "
                        "not marking the rest missing. Check the folder is mounted.")
-            stats.warnings.append(warning)
+            scan_status.add_warnings(stats, [warning], "brake")
             return False
     state = {**state, "state": "healthy"}
     app_settings.put(db, PREFIX + str(row.id), state)

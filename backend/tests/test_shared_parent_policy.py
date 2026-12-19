@@ -153,6 +153,7 @@ def test_scan_leaves_a_shared_series_alone_and_puts_new_files_on_a_row_of_their_
     assert len(stats.warnings) == 1
     assert "Some Show" in stats.warnings[0] and str(series.id) in stats.warnings[0]
     assert "Library A" in stats.warnings[0] and "Library B" in stats.warnings[0]
+    assert stats.warning_kinds == {stats.warnings[0]: "shared"}, "Admin tells a shared parent from a protected folder"
 
 
 def test_a_second_scan_of_a_shared_series_changes_nothing_and_reports_it_again(db_session, shared_tv):
@@ -386,6 +387,7 @@ def test_scan_leaves_a_shared_artist_and_album_alone_and_gives_new_tracks_a_row_
     assert any("artist" in w and "Shared Artist" in w and str(artist.id) in w for w in stats.warnings)
     assert any("album" in w and "Great Album" in w and str(album.id) in w for w in stats.warnings)
     assert all("Library A" in w and "Library B" in w for w in stats.warnings)
+    assert {stats.warning_kinds[w] for w in stats.warnings} == {"shared"}
 
 
 def test_a_second_scan_of_a_shared_artist_changes_nothing_and_reports_it_again(db_session, shared_music, monkeypatch):

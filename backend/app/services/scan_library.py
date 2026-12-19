@@ -72,7 +72,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
 from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Season, Series
-from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, library_scope, metadata_locks, root_missing_brake, tmdb_key
+from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, library_scope, metadata_locks, root_missing_brake, scan_status, tmdb_key
 from app.services.credits import parse_credit, resolve_artist
 from app.services.path_map import translate as translate_path
 
@@ -159,6 +159,8 @@ class FolderScanStats:
     # row, so "needs attention" says what needs it.
     error_items: list = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # The kind of each warning line (`scan_status.add_warnings`): brake, shared or alias. A line with no kind is "other".
+    warning_kinds: dict = field(default_factory=dict)
 
     def note_error(self, path: str, reason: str) -> None:
         """Count one file's error and keep its path and reason for Admin."""
@@ -316,6 +318,9 @@ def scan_all(
                 continue
             if k == "error_items":
                 total.error_items = (total.error_items + stats.error_items)[:ERROR_ITEMS_CAP]
+                continue
+            if k == "warning_kinds":
+                total.warning_kinds = {**total.warning_kinds, **stats.warning_kinds}
                 continue
             setattr(total, k, getattr(total, k) + getattr(stats, k))
     return total
@@ -1062,7 +1067,7 @@ def scan_tv(
     baselines = root_missing_brake.prepare(db, "tv")
     # A series that already has files in two libraries is reported and left as it is (library_scope).
     shared = library_scope.shared_parents(db, "series")
-    stats.warnings.extend(library_scope.shared_notes(db, "series", shared))
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "series", shared), "shared")
     for _ri, root in _reachable(library_folders.folders(db, "tv"), "tv"):
         _scan_tv_root(db, root, art_done, stats, batch, baselines, shared)
     db.flush()
@@ -1365,13 +1370,13 @@ def scan_music(
     # An artist or album that already has files in two libraries is reported and left as it is (library_scope).
     shared_artists = library_scope.shared_parents(db, "artist")
     cache.shared_artists = set(shared_artists)
-    stats.warnings.extend(library_scope.shared_notes(db, "artist", shared_artists))
-    stats.warnings.extend(library_scope.shared_notes(db, "album"))
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "artist", shared_artists), "shared")
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "album"), "shared")
     for _ri, root in _reachable(library_folders.folders(db, "music"), "music"):
         _scan_music_root(db, root, cache, stats, batch, baselines)
     db.flush()
     stats.log_summary("music")
-    stats.warnings.extend(_alias_notes(db, cache))      # after the summary: _alias_notes logs every line itself
+    scan_status.add_warnings(stats, _alias_notes(db, cache), "alias")      # after the summary: _alias_notes logs every line itself
     batch.commit()
     return stats
 

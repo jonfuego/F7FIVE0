@@ -143,6 +143,12 @@ def _arr_details_body(names: list, refresh: Optional[dict[str, set[int]]] = None
     except Exception as exc:
         log.exception("*arr details stage raised")
         error = f"The sync stopped: {exc}"
+    if stats is not None:
+        # What each app left alone (deferred, refused, merge alias not used), for Admin. Only an app that ended
+        # `done` and ran a full pass says anything new: one that went away keeps its last list, and a webhook
+        # refresh of named items does not see the rest of the app's records.
+        for app in sorted(stats.apps_ok - set(refresh or {})):
+            _arr_status(scan_status.arr_set_left_alone, app, [i for i in stats.left_alone if i["app"] == app])
     _arr_status(scan_status.arr_finish, error)
     # The session has committed; the rows are visible to the enrichment jobs.
     sync.schedule_pending_enrichment(stats)

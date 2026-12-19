@@ -49,6 +49,11 @@ export type FolderLibraryId = "movies" | "tv" | "music" | "podcasts";
  *  the whole library failed). */
 export type ScanErrorItemLike = { path: string; reason: string };
 
+/** One line of a folder scan's report and what it is about: `brake` (a root with too few known
+ *  files, nothing marked missing there), `shared` (a series, artist or album with files in two
+ *  libraries), `alias` (a merge alias that was not used), `other` (anything unlabelled). */
+export type WarningItem = { kind: string; text: string };
+
 export type FolderLibraryLike = {
   state: string;
   total?: number;
@@ -57,6 +62,8 @@ export type FolderLibraryLike = {
   missing?: number;
   errors?: number;
   warnings?: string[];
+  /** The same lines with their kind. Missing from a status written before the kinds existed. */
+  warning_items?: WarningItem[];
   /** The first 50 per-file errors. Missing from a status written before 1.0.19. */
   error_items?: ScanErrorItemLike[];
 };
@@ -91,8 +98,35 @@ export type MusicVideosLike = {
 /** One app's entry in GET /api/admin/library/arr-sync. `done` is the items saved
  *  so far out of `total` (known up front); `updated_at` is when the backend last
  *  wrote the entry. The progress fields are missing from an older backend. */
+/** What an app's last full pass left alone, by kind (GET /api/admin/library/arr-sync, per app). */
+export type LeftAloneCounts = { deferred: number; refused: number; alias: number; total: number };
+
+/** One record from GET /api/admin/library/arr-sync/left-alone. */
+export type LeftAloneItem = {
+  app: string;
+  kind: "deferred" | "refused" | "alias" | string;
+  item: string | null;
+  arr_id: number | string | null;
+  name: string | null;
+  /** The paths the app reported; for a deferred record, the ones no library folder or root mapping covers. */
+  paths: string[];
+  why: string;
+};
+
+export type LeftAlonePage = {
+  app: string;
+  at: string | null;
+  counts: Omit<LeftAloneCounts, "total">;
+  total: number;
+  omitted: number;
+  limit: number;
+  offset: number;
+  items: LeftAloneItem[];
+};
+
 export type ArrAppStatusLike = {
   state: string;
+  left_alone?: LeftAloneCounts;
   synced?: number;
   errors?: number;
   done?: number;
@@ -161,6 +195,11 @@ export type ScanRow = {
   /** A line under the row that says why files are missing and where to fix it. */
   hint: ScanHint | null;
   firstPassHint?: string;
+  /** Scan warnings that are not about a protected folder (a shared parent, a merge alias not used),
+   *  listed under the row; [] for none. The protected-folder lines are in `hint`. */
+  otherWarnings: WarningItem[];
+  /** Records this row's *arr app left alone in its last full pass; null when none or not shown. */
+  leftAlone: LeftAloneSummary | null;
   /** The per-file errors behind the error count (the first 50); [] for none. */
   errorItems: ScanErrorItemLike[];
   /** The row counts errors the status did not list (a scan from before the
@@ -193,6 +232,55 @@ function missingHint(missing: number): ScanHint | null {
 }
 
 export type ScanHint = { text: string; linkLabel: string; href: string };
+
+export type LeftAloneSummary = { app: ArrApp; total: number; counts: LeftAloneCounts; summary: string };
+
+/** "Radarr left 3 records alone: 2 deferred (library not identified), 1 refused." */
+function leftAloneSummary(app: ArrApp, counts: LeftAloneCounts): LeftAloneSummary | null {
+  const total = counts.total ?? 0;
+  if (!total) return null;
+  const parts: string[] = [];
+  if (counts.deferred) parts.push(`${counts.deferred} deferred (library not identified)`);
+  if (counts.refused) parts.push(`${counts.refused} refused`);
+  if (counts.alias) parts.push(`${counts.alias} merge ${counts.alias === 1 ? "alias" : "aliases"} not used`);
+  return {
+    app, total, counts,
+    summary: `${APP_LABEL[app]} left ${plural(total, "record", "records")} alone: ${parts.join(", ")}.`,
+  };
+}
+
+const LEFT_ALONE_KIND_LABEL: Record<string, string> = {
+  deferred: "Deferred", refused: "Refused", alias: "Merge alias not used",
+};
+
+/** What one left-alone record shows: a title, a meta line, every path, and the reason. */
+export function leftAloneItemText(item: LeftAloneItem): { title: string; meta: string; paths: string[]; why: string } {
+  const app = APP_LABEL[item.app as ArrApp] ?? item.app;
+  const meta = [
+    LEFT_ALONE_KIND_LABEL[item.kind] ?? item.kind,
+    item.item ?? "",
+    item.arr_id === null || item.arr_id === undefined ? app : `${app} id ${item.arr_id}`,
+  ].filter(Boolean).join(" · ");
+  // A deferred record's own reason repeats its paths and points at a root mapping that has no screen; say the
+  // useful part once.
+  const why = item.kind === "deferred"
+    ? (item.paths?.length ? "No library folder holds the path above, so nothing was matched or changed."
+      : "The app reported no path, so no library could be chosen and nothing was matched or changed.")
+    : item.why;
+  return { title: item.name || "(no name)", meta, paths: item.paths ?? [], why };
+}
+
+/** The line under a page of the list: where it is, and how many the list does not hold (it is capped). */
+export function leftAloneFooter(page: Pick<LeftAlonePage, "total" | "omitted" | "offset" | "limit" | "items">): string {
+  const listed = Math.max(0, page.total - page.omitted);
+  if (page.total === 0) return "Nothing was left alone in the last pass.";
+  const shown = page.items.length > 0
+    ? `Showing ${count(page.offset + 1)}–${count(page.offset + page.items.length)} of ${count(listed)}${page.omitted ? " listed" : ""}.`
+    : "No records on this page.";
+  return page.omitted
+    ? `${shown} ${count(page.omitted)} more are not in the list; the server log has every one.`
+    : shown;
+}
 
 const APP_LABEL: Record<ArrApp, string> = { radarr: "Radarr", sonarr: "Sonarr", lidarr: "Lidarr" };
 const APP_NOUN: Record<ArrApp, string> = { radarr: "movies", sonarr: "series", lidarr: "artists" };
@@ -259,7 +347,14 @@ function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs, app?:
   const folderFailed = failedState(lib?.state);
   const detailsFailed = failedState(entry?.state);
   const folderDone = lib?.state === "done";
-  const folderWarnings = lib?.warnings?.filter(Boolean) ?? [];
+  // A status from before the kinds existed has only `warnings`: every line was read as a protected-folder one.
+  const warningItems: WarningItem[] = lib?.warning_items
+    ?? (lib?.warnings ?? []).filter(Boolean).map((text) => ({ kind: "brake", text }));
+  const folderWarnings = warningItems.filter((w) => w.kind === "brake" && w.text).map((w) => w.text);
+  const otherWarnings = warningItems.filter((w) => w.kind !== "brake" && w.text);
+  // Records the app left alone: shown for the pass this row's folder result belongs to, never while it runs.
+  const leftAlone = !(folderActive || detailsActive) && app && entry?.left_alone
+    ? leftAloneSummary(app, entry.left_alone) : null;
   const seen = lib?.seen ?? 0;
   const folderCounts = folderDone ? countsLine(seen, lib.added ?? 0, lib.missing ?? 0, lib.errors ?? 0) : "";
 
@@ -288,7 +383,7 @@ function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs, app?:
     result = lib?.state === "interrupted" ? "Interrupted" : "Failed";
   } else {
     if (detailsFailed || (lib?.errors ?? 0) > 0 || (!warning && (entry?.errors ?? 0) > 0)) state = "error";
-    else if (warning || folderWarnings.length > 0) state = "warning";
+    else if (warning || folderWarnings.length > 0 || otherWarnings.length > 0 || leftAlone) state = "warning";
     else if (folderDone || entry?.state === "done") state = "idle";
 
     if (folderCounts) result = folderCounts;
@@ -328,6 +423,8 @@ function folderRow(id: FolderLibraryId, label: string, inputs: ScanInputs, app?:
     hint: folderWarnings.length
       ? { text: folderWarnings.join(" "), linkLabel: "See protected library folders", href: "/admin/library-health#protected-roots" }
       : state === "running" ? null : missingHint(lib?.missing ?? 0),
+    otherWarnings: state === "running" ? [] : otherWarnings,
+    leftAlone,
     errorItems: lib?.error_items ?? [],
     errorsUnlisted: Math.max(0, (lib?.errors ?? 0) - (lib?.error_items?.length ?? 0)),
   };
@@ -408,6 +505,8 @@ function musicVideosRow(inputs: ScanInputs): ScanRow {
     canStart: disabledReason === null, disabledReason,
     action: { kind: "music_videos" },
     hint: null,
+    otherWarnings: [],
+    leftAlone: null,
     errorItems: [],
     errorsUnlisted: 0,
   };
@@ -452,6 +551,8 @@ function podcastFeedsRow(inputs: ScanInputs): ScanRow {
     canStart: disabledReason === null, disabledReason,
     action: { kind: "podcast_refresh" },
     hint: null,
+    otherWarnings: [],
+    leftAlone: null,
     errorItems: [],
     errorsUnlisted: 0,
   };

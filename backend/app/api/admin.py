@@ -1576,6 +1576,23 @@ def get_arr_sync(
     return out
 
 
+@router.get("/library/arr-sync/left-alone")
+def get_arr_sync_left_alone(
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+    app: Annotated[str, Query()],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict:
+    """The records one *arr app's last full pass left alone, a page at a time: deferred (the library could not be
+    identified; the item names the path that did not map), refused (two rows disagree on an id, or the id is held
+    by a row in another library) and merge aliases that were not used. `total` is every record; `omitted` says how
+    many are not in the list (it keeps the first 1000, the server log has every line)."""
+    if app not in arr_settings.APPS:
+        raise HTTPException(status_code=400, detail="unknown_app")
+    return scan_status.arr_left_alone_read(db, app, limit=limit, offset=offset)
+
+
 # ---------------------------------------------------------------------------
 # NAS sign-in: a Windows sign-in per server, so LocalSystem can read a share
 # ---------------------------------------------------------------------------

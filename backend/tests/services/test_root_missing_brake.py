@@ -75,7 +75,8 @@ def test_admin_accepts_only_one_root_and_next_scan_marks_its_files_missing(
     b_files = _known(db, b, 2)
     for path in [*a.iterdir(), *b.iterdir()]:
         path.unlink()
-    assert len(_scan(db, monkeypatch).warnings) == 2
+    scanned = _scan(db, monkeypatch)
+    assert len(scanned.warnings) == 2 and {scanned.warning_kinds[w] for w in scanned.warnings} == {"brake"}
     db.commit()
     before = dict(db.get(AppSetting, f"folder_base_baseline:{fa.id}").value)
     sibling = dict(db.get(AppSetting, f"folder_base_baseline:{fb.id}").value)
