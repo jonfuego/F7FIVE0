@@ -79,6 +79,11 @@ class Session(UUIDPKMixin, TimestampMixin, Base):
     # null, so it is never grace-eligible.
     rotated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     grace_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The sign-in this refresh-token chain started from: a login's own session
+    # id, copied to every successor. Reuse of a spent token ends only the
+    # sessions of its family. NULL on rows from before migration 0034 (chain
+    # unknown, so reuse of one still ends every session of the user).
+    family_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), index=True)
 
     user: Mapped["User"] = relationship(back_populates="sessions")
 

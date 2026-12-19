@@ -92,7 +92,7 @@ def test_rotation_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch)
         db.execute(update(UserSession).where(UserSession.id == only.id)
                    .values(revoked_at=now, rotated_at=now))
         db.add(UserSession(user_id=user.id, refresh_token_hash="winner-successor",
-                           client_type="native",
+                           client_type="native", family_id=only.family_id,
                            expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
                            last_seen_at=now))
         db.flush()
@@ -105,7 +105,7 @@ def test_rotation_loser_takes_the_reuse_path_and_mints_nothing(api, monkeypatch)
 
     rows = _sessions(db, user)
     assert len(rows) == 2, "the loser must not mint a successor"
-    assert all(r.revoked_at is not None for r in rows), "reuse revokes every active session"
+    assert all(r.revoked_at is not None for r in rows), "reuse revokes the whole family"
     assert _events(db, "refresh_reuse_detected") == 1
     assert _events(db, "refresh_rotated") == 0
 

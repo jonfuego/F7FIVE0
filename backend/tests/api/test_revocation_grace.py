@@ -151,7 +151,7 @@ def test_the_new_token_after_a_rotation_keeps_working(api):
     assert _me(client, new).status_code == 200
 
 
-def test_refresh_reuse_kills_every_session_at_once(api):
+def test_refresh_reuse_kills_the_whole_chain_at_once(api):
     client, db = api
     user = _user(db)
     stolen_chain = _login(client)
@@ -164,9 +164,11 @@ def test_refresh_reuse_kills_every_session_at_once(api):
     assert spent.grace_used is True
     reuse = client.post("/api/auth/refresh", json={"refresh_token": stolen_chain["refresh_token"]})
     assert reuse.status_code == 401 and reuse.json()["detail"] == "refresh_token_revoked"
-    r = _me(client, other_device)
-    assert r.status_code == 401 and r.json()["detail"] == "session_revoked"
+    # Every token of the chain dies on its next request ...
     assert _me(client, first.json()).status_code == 401
+    # ... and another sign-in of the same user is not part of it (see
+    # test_refresh_family.py for the family rules).
+    assert _me(client, other_device).status_code == 200
 
 
 def test_admin_disable_and_admin_revoke_take_effect_at_once(api):

@@ -65,12 +65,39 @@ def _revoke_active_sessions(db: Session, user_id: uuid.UUID, now: datetime) -> l
     ).scalars())
 
 
+def _revoke_family(
+    db: Session, session: UserSession, now: datetime,
+) -> list[uuid.UUID]:
+    """Revoke the active sessions of one refresh-token chain (its family).
+
+    A family is one sign-in: the login row and every rotation or grace
+    successor of it. A row from before migration 0034 has no family (its chain
+    was never stored), so for it the answer stays the old one: every active
+    session of the user. Returns the ids; the caller commits and then evicts
+    them from the session cache with `evict_session_caches`.
+    """
+    if session.family_id is None:
+        return _revoke_active_sessions(db, session.user_id, now)
+    return list(db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == session.user_id,
+            UserSession.family_id == session.family_id,
+            UserSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+        .returning(UserSession.id)
+    ).scalars())
+
+
 def _reuse_detected(
-    db: Session, *, user_id: uuid.UUID, now: datetime, request: Request,
+    db: Session, *, session: UserSession, now: datetime, request: Request,
 ) -> None:
-    """A refresh token that must not be accepted: revoke every active session
-    for the user, record it and answer 401. Always raises."""
-    revoked = _revoke_active_sessions(db, user_id, now)
+    """A refresh token that must not be accepted: revoke the active sessions
+    of its family (the chain it belongs to; other sign-ins of the user keep
+    working), record it and answer 401. Always raises."""
+    user_id = session.user_id
+    revoked = _revoke_family(db, session, now)
     _log_auth_event(db, user_id=user_id, event="refresh_reuse_detected", request=request)
     db.commit()
     evict_session_caches(revoked)
@@ -112,8 +139,12 @@ def _issue_tokens(
     client_type: str = "browser",
     platform: Optional[str] = None,
     client_version: Optional[str] = None,
+    family_id: Optional[uuid.UUID] = None,
 ) -> TokenPair:
     """Create a new sessions row, return access + refresh tokens.
+
+    `family_id` is the chain a rotation or grace acceptance continues; a login
+    passes none and starts a new family (its own session id).
 
     `client_type` is "browser", "pwa" or "native". PWA sessions get a
     multi-decade refresh TTL so the home-screen icon never asks for
@@ -131,9 +162,12 @@ def _issue_tokens(
         client_version=client_version,
         last_seen_at=datetime.now(timezone.utc),
         expires_at=refresh_expires_at(client_type),
+        family_id=family_id,
     )
     db.add(session)
     db.flush()  # populate session.id
+    if session.family_id is None:
+        session.family_id = session.id
 
     access = create_access_token(user.id, user.role.value, session.id)
     return TokenPair(
@@ -261,11 +295,12 @@ def refresh(
                 .returning(UserSession.id)
             ).first()
             if claimed is None:
-                _reuse_detected(db, user_id=session.user_id, now=now, request=request)
+                _reuse_detected(db, session=session, now=now, request=request)
             tokens = _issue_tokens(
                 db, user=user, device_label=session.device_label,
                 client_type=session.client_type or "browser",
                 platform=session.platform, client_version=session.client_version,
+                family_id=session.family_id or session.id,
             )
             _log_auth_event(db, user_id=user.id,
                             event="refresh_grace_used", request=request)
@@ -274,9 +309,9 @@ def refresh(
 
         # Any other revoked token — a second grace use, one presented past the
         # window, or one revoked by logout / password change / admin action
-        # (rotated_at is null) — is reuse. Treat as compromise: revoke every
-        # active session for the user.
-        _reuse_detected(db, user_id=session.user_id, now=now, request=request)
+        # (rotated_at is null) — is reuse. Treat as compromise of that chain:
+        # revoke the active sessions of its family (other sign-ins stay).
+        _reuse_detected(db, session=session, now=now, request=request)
 
     if _as_utc(session.expires_at) <= now:
         session.revoked_at = now
@@ -302,7 +337,7 @@ def refresh(
     # The session is claimed with one conditional UPDATE (revoked_at IS NULL),
     # so of two concurrent refreshes with the same token exactly one rotates.
     # The loser sees the row already taken: that is a second use of a token
-    # that was just spent, so it takes the reuse path (every session revoked)
+    # that was just spent, so it takes the reuse path (its family revoked)
     # and never mints a second successor.
     prior_client_type = session.client_type or "browser"
     claimed = db.execute(
@@ -312,11 +347,12 @@ def refresh(
         .returning(UserSession.id)
     ).first()
     if claimed is None:
-        _reuse_detected(db, user_id=session.user_id, now=now, request=request)
+        _reuse_detected(db, session=session, now=now, request=request)
     tokens = _issue_tokens(
         db, user=user, device_label=session.device_label,
         client_type=prior_client_type,
         platform=session.platform, client_version=session.client_version,
+        family_id=session.family_id or session.id,
     )
     _log_auth_event(db, user_id=user.id, event="refresh_rotated", request=request)
     db.commit()
