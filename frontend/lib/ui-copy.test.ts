@@ -99,6 +99,30 @@ test("the Tip component shows on hover and on keyboard focus and describes its t
   assert.match(src, /tabIndex=\{focusable \? 0 : undefined\}/);
 });
 
+test("the two tooltips Jon restored on 12-19 are there, one sentence each, on a control that takes focus", () => {
+  // Remote access: the prerequisite and the two caveats, on the method cards
+  // (the radio inside the Tip makes them reachable from the keyboard).
+  const remote = normalise(read("frontend/app/admin/RemoteAccessSection.tsx"));
+  assert.match(remote, /import \{ Tip \} from "@\/components\/Tip"/);
+  assert.match(remote, /<Tip text=\{m\.tip\}/);
+  const tips = [...remote.matchAll(/tip: "([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(tips.length, 2, `expected a tip on the Tailscale and Cloudflare cards, got ${tips.length}`);
+  const joined = tips.join(" ");
+  assert.match(joined, /Cloudflare account/);
+  assert.match(joined, /Funnel has a bandwidth limit/);
+  assert.match(joined, /free plan terms discourage heavy video/);
+  for (const t of tips) {
+    assert.ok(t.length <= 140, `tooltip too long (${t.length}): ${t}`);
+    assert.doesNotMatch(t, /[.!?]\s+[A-Z]/, `more than one sentence: ${t}`);
+  }
+  // Unreachable folders: the sentence is on the link to Library folders.
+  const health = normalise(read("frontend/app/admin/library-health/page.tsx"));
+  assert.match(
+    health,
+    /<Tip text="A network share needs a Windows sign-in for its server, and a drive letter needs a path mapping\.">\s*<Link href="\/admin\/library-folders"/,
+  );
+});
+
 test("what must stay is still there", () => {
   const scans = read("frontend/app/admin/ScansSection.tsx");
   for (const keep of ["Show warnings", "Show the records", "Records left alone"]) {

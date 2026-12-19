@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
 import { apiDelete, apiGet, apiPost, ApiError } from "@/lib/client-api";
+import { Tip } from "@/components/Tip";
 import { QR_DARK, QR_LIGHT } from "@/lib/qr-colors";
 import type {
   RemoteAccessMethod, RemoteAccessRun, RemoteAccessRunState, RemoteAccessStatus,
@@ -30,6 +31,8 @@ const METHOD_LABEL: Record<RemoteAccessMethod, string> = {
 type MethodInfo = {
   id: RemoteAccessMethod;
   title: string;
+  // One sentence on hover and keyboard focus: what the card cannot show.
+  tip?: string;
   points: string[];
 };
 
@@ -37,11 +40,13 @@ const METHODS: MethodInfo[] = [
   {
     id: "tailscale",
     title: "Tailscale (recommended)",
+    tip: "Tailscale Funnel has a bandwidth limit, so high-bitrate video may buffer.",
     points: [],
   },
   {
     id: "cloudflare",
     title: "Cloudflare",
+    tip: "Needs a domain on your Cloudflare account, and Cloudflare's free plan terms discourage heavy video.",
     points: [],
   },
   {
@@ -250,16 +255,31 @@ export function RemoteAccessSection() {
                       form.method === m.id ? "border-ink-2 bg-surface-3" : "border-line hover:border-ink-3"
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="radio"
-                        name="ra-method"
-                        value={m.id}
-                        checked={form.method === m.id}
-                        onChange={() => setForm({ ...form, method: m.id })}
-                      />
-                      <span className="font-medium text-ink">{m.title}</span>
-                    </div>
+                    {m.tip ? (
+                      <Tip text={m.tip} className="flex">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name="ra-method"
+                            value={m.id}
+                            checked={form.method === m.id}
+                            onChange={() => setForm({ ...form, method: m.id })}
+                          />
+                          <span className="font-medium text-ink">{m.title}</span>
+                        </div>
+                      </Tip>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="ra-method"
+                          value={m.id}
+                          checked={form.method === m.id}
+                          onChange={() => setForm({ ...form, method: m.id })}
+                        />
+                        <span className="font-medium text-ink">{m.title}</span>
+                      </div>
+                    )}
                     <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-ink-3">
                       {m.points.map((p) => (
                         <li key={p}>{p}</li>

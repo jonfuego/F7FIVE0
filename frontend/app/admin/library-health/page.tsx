@@ -529,9 +529,11 @@ function UnreachableList() {
         ))}
       </ul>
       <p className="body-2 mt-3 text-ink-2">
-        <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
-          Open Library folders
-        </Link>
+        <Tip text="A network share needs a Windows sign-in for its server, and a drive letter needs a path mapping.">
+          <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
+            Open Library folders
+          </Link>
+        </Tip>
       </p>
     </>
   );

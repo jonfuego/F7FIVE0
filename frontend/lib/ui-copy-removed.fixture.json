@@ -144,10 +144,6 @@
   "snippet": "Every file the last scan could not"
  },
  {
-  "file": "frontend/app/admin/library-health/page.tsx",
-  "snippet": "A network share needs a Windows sign-in"
- },
- {
   "file": "frontend/app/admin/organizer/page.tsx",
   "snippet": "Template tokens: {Title}, {Year}, {Artist}, {Album}, {Track:00},"
  },
