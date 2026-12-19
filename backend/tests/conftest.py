@@ -31,6 +31,12 @@ def _validate_test_database_url(raw: str, opt_in: str | None) -> None:
         url = make_url(raw)
     except Exception as exc:
         raise RuntimeError("unsafe test DATABASE_URL: invalid URL") from exc
+    # libpq reads dbname, host, hostaddr, port and service from the query string and
+    # they win over the URL's own parts, so a gate that checks only the parsed fields
+    # can be pointed at another database. No query string is accepted at all.
+    if url.query or "?" in raw:
+        raise RuntimeError("unsafe test DATABASE_URL: a query string is not allowed "
+                           "(it can retarget dbname, host or port)")
     if url.drivername == "sqlite" and url.database == ":memory:":
         return
     if (url.drivername not in ("postgresql", "postgresql+psycopg")
