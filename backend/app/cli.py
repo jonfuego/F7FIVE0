@@ -509,9 +509,23 @@ def cmd_folder_base_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tmdb_key_status(args: argparse.Namespace) -> int:
+    """Print `set` or `none`: is a TMDB key saved in Admin > Metadata or in
+    TMDB_API_KEY? Never prints the key. Setup's finish page uses it on a rerun,
+    where a key saved later in the database is invisible to .env."""
+    from app.services import tmdb_key
+
+    print("set" if tmdb_key.get() else "none")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="f7five0")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser(
+        "tmdb-key-status", help="Print set or none: whether a TMDB key is configured",
+    ).set_defaults(func=cmd_tmdb_key_status)
 
     report = sub.add_parser("folder-base-report", help="Preview the folder adoption counts without writing changes")
     scope = report.add_mutually_exclusive_group()

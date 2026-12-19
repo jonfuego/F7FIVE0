@@ -1402,9 +1402,21 @@ if ($script:PathMappingsWritten.Count -gt 0) {
     $summary.Add("Network drives mapped for the services (so Radarr, Sonarr and Lidarr files are found):")
     foreach ($m in $script:PathMappingsWritten) { $summary.Add("  $m") }
 }
-# A key saved later in Admin > Metadata lives in the database, so only a
-# fresh install can tell for sure that there is none yet.
-if (-not $IsUpgrade -and -not (Get-EnvValue "TMDB_API_KEY")) {
+# A key saved later in Admin > Metadata lives in the database, so .env alone
+# can only answer on a fresh install. On a rerun or upgrade ask the backend
+# (it reads both); if that fails the line is left out rather than guessed.
+$tmdbMissing = $false
+if (-not $IsUpgrade) {
+    $tmdbMissing = -not (Get-EnvValue "TMDB_API_KEY")
+} else {
+    try {
+        $env:PYTHONPATH = $BackendDir
+        Push-Location $BackendDir
+        try { $tmdbStatus = "$(Invoke-VenvPy -m app.cli tmdb-key-status 2>$null)".Trim() } finally { Pop-Location }
+        $tmdbMissing = ($tmdbStatus -eq "none")
+    } catch { $tmdbMissing = $false }
+}
+if ($tmdbMissing) {
     $summary.Add("")
     $summary.Add("Next: add a free TMDB key for movie and show posters and descriptions.")
     $summary.Add("  Sign in, then Admin > Metadata. It walks you through getting one.")
