@@ -19,15 +19,16 @@ describe("video player on a TV", () => {
   const src = read("src/video/VideoPlayer.tsx");
 
   it("listens to the remote through the tested mapping, and only on a TV", () => {
-    expect(src).toContain("useTVEventHandler((evt: { eventType?: string }) => { if (!IS_TV || castingRef.current) return;");
-    expect(src).toContain("remoteAction(evt?.eventType, controlsVisibleRef.current)");
-    for (const a of ["show", "togglePause", "pause", "resume", "forward", "back"]) {
-      expect(src).toContain(`case "${a}":`);
-    }
+    expect(src).toContain("useTVEventHandler(onRemoteEvent)");
+    expect(src).toContain("if (!IS_TV || castingRef.current) return;");
+    expect(src).toContain("remoteActions(evt, {");
+    expect(src).toContain("runRemoteAction(a, remoteIO)");
   });
 
   it("puts the remote on Play/Pause when the controls open", () => {
+    // The phone overlay keeps its own button; the TV controls (src/video/tvPlayerUi.tv.tsx) have theirs.
     expect(src).toMatch(/accessibilityLabel=\{paused \? "Play" : "Pause"\} color="#fff" size=\{56\} fill hasTVPreferredFocus=\{IS_TV\}/);
     expect(read("src/ui/IconButton.tsx")).toContain("hasTVPreferredFocus={hasTVPreferredFocus}");
+    expect(read("src/video/tvPlayerUi.tv.tsx")).toMatch(/<TVPressable hasTVPreferredFocus onPress=\{p\.onTogglePause\}/);
   });
 });

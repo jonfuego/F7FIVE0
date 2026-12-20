@@ -57,7 +57,10 @@ import {
   subtitleLabel,
 } from "./streamChoices";
 import { pinnedVideoTrack, type PinnedTrack } from "./rungPin";
-import { REMOTE_BACK_SEC, REMOTE_FORWARD_SEC, remoteAction } from "./tvRemote";
+import { remoteActions, type RemoteEvent } from "./tvRemote";
+import { createHoldSeek, runRemoteAction, type HoldSeek, type RemoteIO } from "./tvRemoteRunner";
+import { panelSections, panelTitle, playerBackLayers, preferredRowKey, trackSummary, type PanelPick, type TvPanel } from "./tvPlayerModel";
+import { TVOptionsPanel, TVPlayerControls, TVPlayerError, TVUpNextCard, useTVPlayerBack } from "./tvPlayerUi";
 import { activeMarker, clampSeek, formatClock, hlsBaseOffset, upNextState } from "./transport";
 import { videoController } from "@/player/playerController";
 
@@ -106,6 +109,14 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
   pausedRef.current = paused;
   const pickerOpenRef = useRef(false);
   pickerOpenRef.current = pickerOpen;
+  // TV only: the options panel in view, the button that opened it (it takes focus back), whether the
+  // remote is on the seek row, and when the last seek happened (the held-key seek timer is made below).
+  const [tvPanel, setTvPanel] = useState<TvPanel | null>(null);
+  const [returnFocusTo, setReturnFocusTo] = useState<TvPanel | null>(null);
+  const tvPanelRef = useRef<TvPanel | null>(null);
+  tvPanelRef.current = tvPanel;
+  const seekZoneRef = useRef(false);
+  const lastSeekAt = useRef(0);
   const recovered = useRef(false);
   const lastReport = useRef(0);
   const positionRef = useRef(resumeSec);
@@ -232,7 +243,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
     if (hideTimer.current) clearTimeout(hideTimer.current);
     // 5 s like Plex; never while paused or while the options sheet is open.
     hideTimer.current = setTimeout(() => {
-      if (!pausedRef.current && !pickerOpenRef.current) setControlsVisible(false);
+      if (!pausedRef.current && !pickerOpenRef.current && !tvPanelRef.current) setControlsVisible(false);
     }, 5000);
   }, []);
 
@@ -248,6 +259,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
 
   const onProgress = useCallback(
     (data: OnProgressData) => {
+      // TV: a progress tick just after a remote seek still carries the old position; taking it would
+      // snap the playhead back under a held Left / Right.
+      if (IS_TV && Date.now() - lastSeekAt.current < 1500) return;
       const abs = data.currentTime + base;
       positionRef.current = abs;
       setPosition(abs);
@@ -297,6 +311,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
       const target = clampSeek(absSec, duration, base);
       positionRef.current = target;
       setPosition(target);
+      lastSeekAt.current = Date.now();
       ref.current?.seek(target - base);
     },
     [duration, base, receiverSeek],
@@ -429,44 +444,47 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
     scheduleHide();
   }, [scheduleHide]);
 
-  // TV remote: Play/Pause, fast-forward and rewind work with the controls hidden, and an arrow or
-  // Select brings hidden controls back (src/video/tvRemote.ts). Phones never get these events.
+  // TV remote (src/video/tvRemote.ts): Centre and Play/Pause toggle, Left / Right seek 10 s and a held
+  // key repeats, any key brings hidden controls back, and with the controls up the arrows move focus
+  // between the seek row and the track buttons. Phones never get these events.
   const controlsVisibleRef = useRef(controlsVisible);
   controlsVisibleRef.current = controlsVisible;
-  useTVEventHandler((evt: { eventType?: string }) => {
-    if (!IS_TV || castingRef.current) return;
-    switch (remoteAction(evt?.eventType, controlsVisibleRef.current)) {
-      case "show":
+  const seekAbsRef = useRef(seekAbs);
+  seekAbsRef.current = seekAbs;
+  const upNextShowingRef = useRef(false);
+  const holdSeek = useRef<HoldSeek | null>(null);
+  if (holdSeek.current === null) {
+    holdSeek.current = createHoldSeek((delta) => seekAbsRef.current(positionRef.current + delta));
+  }
+  useEffect(() => () => holdSeek.current?.stop(), []);
+  const remoteIO = useMemo<RemoteIO>(
+    () => ({
+      show: () => {
         setControlsVisible(true);
         scheduleHide();
-        break;
-      case "togglePause":
-        setPaused((p) => !p);
-        setControlsVisible(true);
-        scheduleHide();
-        break;
-      case "pause":
-        setPaused(true);
-        setControlsVisible(true);
-        break;
-      case "resume":
-        setPaused(false);
-        scheduleHide();
-        break;
-      case "forward":
-        seekAbs(positionRef.current + REMOTE_FORWARD_SEC);
-        setControlsVisible(true);
-        scheduleHide();
-        break;
-      case "back":
-        seekAbs(positionRef.current - REMOTE_BACK_SEC);
-        setControlsVisible(true);
-        scheduleHide();
-        break;
-      default:
-        break;
-    }
-  });
+      },
+      kick: scheduleHide,
+      togglePause: () => setPaused((p) => !p),
+      setPaused,
+      seekBy: (delta) => seekAbsRef.current(positionRef.current + delta),
+      startHold: (delta) => holdSeek.current?.start(delta),
+      stopHold: () => holdSeek.current?.stop(),
+    }),
+    [scheduleHide],
+  );
+  const onRemoteEvent = useCallback(
+    (evt: RemoteEvent) => {
+      if (!IS_TV || castingRef.current) return;
+      const actions = remoteActions(evt, {
+        controlsVisible: controlsVisibleRef.current,
+        seekZone: seekZoneRef.current,
+        focusOwned: tvPanelRef.current !== null || upNextShowingRef.current,
+      });
+      for (const a of actions) runRemoteAction(a, remoteIO);
+    },
+    [remoteIO],
+  );
+  useTVEventHandler(onRemoteEvent);
 
   // Apply a picker change: persist quality per device, then re-sign (audio and
   // quality force a new remux; subtitles that are burned/off also re-sign).
@@ -482,6 +500,31 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
       // loadUrl re-runs via its dependency change.
     },
     [],
+  );
+
+  // TV: the options panel (subtitles, audio, quality and speed) and its pick.
+  const openTvPanel = useCallback(
+    (p: TvPanel) => {
+      setReturnFocusTo(null);
+      setTvPanel(p);
+      setControlsVisible(true);
+    },
+    [],
+  );
+  const closeTvPanel = useCallback(() => {
+    setReturnFocusTo(tvPanelRef.current);
+    setTvPanel(null);
+    scheduleHide();
+  }, [scheduleHide]);
+  const pickTvOption = useCallback(
+    (pick: PanelPick) => {
+      if (pick.type === "subtitle") applyChoices({ subtitle: pick.value });
+      else if (pick.type === "audio") applyChoices({ audioIndex: pick.index });
+      else if (pick.type === "quality") applyChoices({ quality: pick.value });
+      else setRate(pick.value);
+      closeTvPanel();
+    },
+    [applyChoices, closeTvPanel],
   );
 
   // Build the react-native-video textTracks list from the streams that carry a
@@ -508,7 +551,50 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
     return { type: SelectedTrackType.INDEX, value: subtitle };
   }, [subtitle]);
 
+  // TV only: Back closes the options panel, then the Up Next card, then the controls, then the player
+  // (src/video/tvPlayerModel.ts). The phone's stub does nothing and leaves Back to the navigator.
+  const upNextVisible = upNext.show && !upNextDismissed && !!next;
+  upNextShowingRef.current = IS_TV && upNextVisible;
+  useTVPlayerBack(
+    playerBackLayers({
+      panel: tvPanel,
+      upNextVisible: upNextShowingRef.current,
+      controlsVisible,
+      closePanel: closeTvPanel,
+      dismissUpNext: () => setUpNextDismissed(true),
+      hideControls: () => setControlsVisible(false),
+      closePlayer: onClose,
+    }),
+  );
+  // The TV's Skip intro / Skip credits button lives in the controls, so bring them up when one begins.
+  const markerKind = marker?.kind ?? null;
+  useEffect(() => {
+    if (!IS_TV || !markerKind) return;
+    setControlsVisible(true);
+    scheduleHide();
+  }, [markerKind, scheduleHide]);
+  const tvPanelState = {
+    subtitles: streams.data?.subtitles ?? [],
+    audio: streams.data?.audio ?? [],
+    subtitle,
+    audioIndex,
+    quality,
+    rate,
+  };
+
   if (error) {
+    if (IS_TV && TVPlayerError) {
+      return (
+        <TVPlayerError
+          message={error}
+          onRetry={() => {
+            recovered.current = false;
+            void loadUrl();
+          }}
+          onClose={onClose}
+        />
+      );
+    }
     return (
       <View style={styles.center}>
         <Text style={styles.errText}>{error}</Text>
@@ -539,7 +625,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
   }
 
   return (
-    <Pressable style={styles.fill} onPress={toggleControls}>
+    // On a TV the picture is not a touch target: nothing here may take focus, so Select reaches the
+    // remote handler (and the controls' own buttons) and never a second toggle from this view.
+    <Pressable style={styles.fill} onPress={toggleControls} focusable={IS_TV ? false : undefined}>
       {casting ? (
         <View style={styles.castPanel} accessibilityLabel={castingLabel(receiver.deviceName)}>
           <Text style={styles.castLabel}>{castingLabel(receiver.deviceName)}</Text>
@@ -589,7 +677,32 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
           the Pressable above. collapsable={false} keeps Android from
           flattening it away. */}
       <View style={StyleSheet.absoluteFill} collapsable={false} />
-      {controlsVisible ? (
+      {controlsVisible && IS_TV && TVPlayerControls ? (
+        <TVPlayerControls
+          title={stream.title ?? "Now playing"}
+          paused={paused}
+          position={position}
+          duration={duration}
+          summary={trackSummary(tvPanelState)}
+          skip={
+            marker && marker.kind === "intro"
+              ? { label: "Skip intro", onPress: () => seekAbs(marker.end_sec) }
+              : marker && marker.kind === "credits" && !upNextVisible
+                ? { label: "Skip credits", onPress: () => (next && onPlayNext ? advance() : seekAbs(marker.end_sec)) }
+                : null
+          }
+          returnFocusTo={returnFocusTo}
+          onTogglePause={() => {
+            setPaused((p) => !p);
+            scheduleHide();
+          }}
+          onOpenPanel={openTvPanel}
+          onSeekZoneChange={(inZone) => {
+            seekZoneRef.current = inZone;
+          }}
+          onActivity={scheduleHide}
+        />
+      ) : controlsVisible ? (
         <View style={styles.overlay} pointerEvents="box-none">
           <View style={styles.topBar}>
             <IconButton icon={ChevronDown} onPress={onClose} accessibilityLabel="Close player" color="#fff" />
@@ -666,7 +779,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
         </View>
       ) : null}
 
-      {marker && marker.kind === "intro" ? (
+      {!IS_TV && marker && marker.kind === "intro" ? (
         <Pressable
           onPress={() => seekAbs(marker.end_sec)}
           accessibilityRole="button"
@@ -676,7 +789,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
           <Text style={styles.skipTxt}>Skip intro</Text>
         </Pressable>
       ) : null}
-      {marker && marker.kind === "credits" && !(upNext.show && !upNextDismissed) ? (
+      {!IS_TV && marker && marker.kind === "credits" && !(upNext.show && !upNextDismissed) ? (
         <Pressable
           onPress={() => (next && onPlayNext ? advance() : seekAbs(marker.end_sec))}
           accessibilityRole="button"
@@ -687,7 +800,20 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
         </Pressable>
       ) : null}
 
-      {upNext.show && !upNextDismissed && next ? (
+      {IS_TV && TVUpNextCard && upNextVisible && next ? (
+        <TVUpNextCard title={next.title} secondsLeft={upNext.secondsLeft} onPlayNow={advance} onCancel={() => setUpNextDismissed(true)} />
+      ) : null}
+
+      {IS_TV && TVOptionsPanel && tvPanel ? (
+        <TVOptionsPanel
+          title={panelTitle(tvPanel)}
+          sections={panelSections(tvPanel, tvPanelState)}
+          preferredKey={preferredRowKey(panelSections(tvPanel, tvPanelState))}
+          onPick={pickTvOption}
+        />
+      ) : null}
+
+      {!IS_TV && upNext.show && !upNextDismissed && next ? (
         <View style={styles.upNext} accessibilityLabel={`Up Next ${next.title}, playing in ${upNext.secondsLeft} seconds`}>
           <Text style={styles.upNextLabel}>UP NEXT</Text>
           <Text style={styles.upNextTitle} numberOfLines={2}>

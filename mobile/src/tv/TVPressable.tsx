@@ -23,6 +23,8 @@ export interface TVPressableProps extends Omit<PressableProps, "style" | "childr
   viewRef?: React.Ref<View>;
   /** Called each time focus arrives (a poster telling the screen's info panel what it is). */
   onFocusGain?: () => void;
+  /** Called with true when focus arrives and false when it leaves. */
+  onFocusChange?: (focused: boolean) => void;
   children?: React.ReactNode | ((s: TVPressableState) => React.ReactNode);
 }
 
@@ -32,6 +34,7 @@ export function TVPressable({
   ring = true,
   viewRef,
   onFocusGain,
+  onFocusChange,
   children,
   onFocus,
   onBlur,
@@ -40,8 +43,14 @@ export function TVPressable({
   const f = useTVFocus({ onFocus: onFocus as never, onBlur: onBlur as never });
   const gainRef = React.useRef(onFocusGain);
   gainRef.current = onFocusGain;
+  const changeRef = React.useRef(onFocusChange);
+  changeRef.current = onFocusChange;
+  const first = React.useRef(true);
   React.useEffect(() => {
     if (f.focused) gainRef.current?.();
+    // A view that mounts unfocused is not news; every later change is.
+    if (!first.current || f.focused) changeRef.current?.(f.focused);
+    first.current = false;
   }, [f.focused]);
   const setRef = React.useCallback(
     (node: View | null) => {
