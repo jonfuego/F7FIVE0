@@ -1,6 +1,6 @@
 // The TV player's controls, options panel, Up Next card and error screen (Metro picks this file over
 // tvPlayerUi.ts in the EXPO_TV build). Everything on screen is a TVPressable with the shared ring, sized
-// for a sofa: 24 sp and up, inside the overscan margins.
+// for a sofa on the 960 dp canvas (sizes in tvTheme), inside the overscan margins.
 import { LinearGradient } from "expo-linear-gradient";
 import { Captions, Check, Pause, Play, SkipForward, SlidersHorizontal, Volume2 } from "lucide-react-native";
 import React from "react";

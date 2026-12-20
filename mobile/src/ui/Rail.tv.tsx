@@ -13,7 +13,7 @@ interface RailProps {
   children: React.ReactNode;
 }
 
-/** TV variant of the titled shelf: a 32 sp title and a row of large focusable tiles. "See all" is the
+/** TV variant of the titled shelf: a 20 sp title and a row of focusable tiles. "See all" is the
  * last stop in the row (a pill the remote reaches by going right), not a tiny link in the corner. The
  * row has room above and below so a focused tile's ring and scale-up are never clipped. */
 export function Rail({ title, onSeeAll, children }: RailProps): React.ReactElement {

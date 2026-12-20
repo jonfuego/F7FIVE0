@@ -28,7 +28,7 @@ interface TrackRowProps {
   hasTVPreferredFocus?: boolean;
 }
 
-/** TV variant of the track row: a 72 dp row with a ring on focus. The phone's 3-dot menu and download
+/** TV variant of the track row: a 44 dp row with a ring on focus. The phone's 3-dot menu and download
  * marks are touch features and are left off; Select plays the row. */
 export function TrackRow({
   title,

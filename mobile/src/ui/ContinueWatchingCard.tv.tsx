@@ -34,7 +34,7 @@ export function remainingLabel(positionSec?: number | null, durationSec?: number
   return `${h}h ${m % 60}m left`;
 }
 
-/** TV variant of the 16:9 resume card: wide, 24 sp title, a ring on focus. */
+/** TV variant of the 16:9 resume card: wide, 14 sp title, a ring on focus. */
 export function ContinueWatchingCard({
   title,
   subtitle,

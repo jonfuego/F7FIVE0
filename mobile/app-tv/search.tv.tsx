@@ -13,7 +13,7 @@ import { Tile } from "@/ui/Tile.tv";
 
 /** TV search: the field takes the remote's focus when the tab opens (a ring shows it; Select brings up
  * the on-screen keyboard or the remote's voice key fills it), and Down moves from the field into the
- * result grid. Result tiles are the shared TV tiles, so each one is a visible, 24 sp remote stop. */
+ * result grid. Result tiles are the shared TV tiles, so each one is a visible remote stop. */
 export default function TvSearch(): React.ReactElement {
   const [text, setText] = useState("");
   const [q, setQ] = useState("");

@@ -12,7 +12,7 @@ interface ScreenProps {
   padded?: boolean;
 }
 
-/** TV variant of the standard screen chrome: a 44 sp title and a body that fills the width the tab
+/** TV variant of the standard screen chrome: a 28 sp title and a body that fills the width the tab
  * scene leaves inside the overscan margins (so `padded` adds nothing here). */
 export function Screen({ title, right, children }: ScreenProps): React.ReactElement {
   return (

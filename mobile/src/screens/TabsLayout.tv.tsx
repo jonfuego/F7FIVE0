@@ -14,7 +14,7 @@ import { isTabVisible } from "./tabs";
  * sessions, downloads) and any tab added for the phone stay off the big screen. Back steps through the
  * tabs in the order they were visited (backBehavior "history") and only leaves the app from Home. The
  * mini player sits under the screen, where the remote can reach it with Down. Every tab screen is drawn
- * inside the overscan margins (about 5%, at least 48 dp), so no row starts on a cropped edge. */
+ * inside the overscan margins (5%, at least 48 dp across and 27 dp down), so no row starts on a cropped edge. */
 export default function TvTabsLayout(): React.ReactElement {
   const { insets } = useTVLayout();
   return (

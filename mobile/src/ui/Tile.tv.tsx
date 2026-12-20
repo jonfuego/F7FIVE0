@@ -23,7 +23,7 @@ interface TileProps {
 }
 
 /** TV variant of the cover tile (Metro picks it over Tile.tsx in the EXPO_TV build). Always shows the
- * title and subtitle, 24 sp and up, and draws the shared focus ring around the whole tile. */
+ * title and subtitle, 14 sp and 12 sp, and draws the shared focus ring around the whole tile. */
 export function Tile({
   title,
   subtitle,

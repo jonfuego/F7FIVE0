@@ -16,7 +16,7 @@ interface QueryStateProps<T> {
   children: (data: T) => React.ReactNode;
 }
 
-/** TV variant of the loading / empty / error wrapper. Same rules as the phone's; the type is 24 sp and
+/** TV variant of the loading / empty / error wrapper. Same rules as the phone's; the type is 14 sp and
  * up, and the Retry / Refresh button takes the remote's focus so an error never leaves it on nothing. */
 export function QueryState<T>({
   isLoading,
