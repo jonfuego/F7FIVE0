@@ -11,17 +11,19 @@ import { colors, fonts, spacing } from "@/state/theme";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { Icon } from "@/ui/Icon";
 import { tvNavItems } from "./backPolicy";
-import { TVFocusZone, TVNoFocus } from "./TVFocusZone";
+import { TVNoFocus, TVFocusZone } from "./TVFocusZone";
 import { TVPressable } from "./TVPressable";
+import { useTVLayout } from "./useTVLayout";
 
 const ICONS = { index: Home, music: Music, movies: Film, search: Search } as const;
 
 export function TVNavBar({ state, navigation }: BottomTabBarProps): React.ReactElement {
+  const { insets } = useTVLayout();
   const items = tvNavItems(state.routes.map((r) => r.name));
   const activeName = state.routes[state.index]?.name;
   return (
     <TVFocusZone style={styles.zone}>
-      <View style={styles.bar}>
+      <View style={[styles.bar, { paddingHorizontal: insets.h, paddingTop: insets.v }]}>
         <TVNoFocus>
           <HiveWordmark height={40} />
         </TVNoFocus>
@@ -60,8 +62,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: spacing.xxl,
-    paddingTop: spacing.md,
     paddingBottom: spacing.sm,
     backgroundColor: colors.background,
   },

@@ -6,6 +6,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { usePlayer } from "@/player/PlayerProvider";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { TVPressable } from "@/tv/TVPressable";
+import { useTVLayout } from "@/tv/useTVLayout";
 import { Artwork } from "./Artwork";
 import { IconButton } from "./IconButton.tv";
 
@@ -14,11 +15,12 @@ import { IconButton } from "./IconButton.tv";
 export function MiniPlayer(): React.ReactElement | null {
   const { nowPlaying, isPlaying, togglePlay, next, hasQueue, skipBy } = usePlayer();
   const router = useRouter();
+  const { insets } = useTVLayout();
 
   if (!hasQueue || !nowPlaying) return null;
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, { paddingHorizontal: insets.h, paddingBottom: insets.v }]}>
       <TVPressable
         onPress={() => router.push("/now-playing")}
         accessibilityRole="button"
@@ -59,7 +61,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
-    paddingHorizontal: spacing.xxl,
     paddingVertical: spacing.sm,
     backgroundColor: colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth,
