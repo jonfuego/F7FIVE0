@@ -179,7 +179,7 @@ export function buildRails(d: HomeData): Rail[] {
   }));
 
   const rails: Rail[] = [
-    { key: "continue", title: "Continue", wide: true, items: cont },
+    { key: "continue", title: "Continue Watching", wide: true, items: cont },
     { key: "recent", title: "Recently Added", wide: false, items: recent },
     { key: "movies", title: "Movies", wide: false, items: movies },
     { key: "shows", title: "TV Shows", wide: false, items: shows },

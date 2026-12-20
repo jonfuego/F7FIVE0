@@ -50,7 +50,7 @@ describe("Home rows", () => {
       albums: [album("a1")],
     });
     expect(rails.map((r) => r.key)).toEqual(["continue", "recent", "movies", "shows", "albums"]);
-    expect(rails.map((r) => r.title)).toEqual(["Continue", "Recently Added", "Movies", "TV Shows", "Albums"]);
+    expect(rails.map((r) => r.title)).toEqual(["Continue Watching", "Recently Added", "Movies", "TV Shows", "Albums"]);
     expect(rails[0].wide).toBe(true);
     expect(rails.slice(1).every((r) => !r.wide)).toBe(true);
   });
