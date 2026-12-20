@@ -22,7 +22,8 @@ describe("release 1.0.26 versions and notes", () => {
     expect(lock.version).toBe("1.0.26");
     expect(lock.packages[""].version).toBe("1.0.26");
     expect(readme).toContain("F7FIVE0-Setup-1.0.26.exe");
-    expect(notes).toMatch(/sign-in[\s\S]*folders[\s\S]*Admin > Scans[\s\S]*Python packages[\s\S]*Google TV[\s\S]*do not press Update[\s\S]*Known sign-in issue/);
+    expect(notes).toMatch(/sign-in[\s\S]*folders[\s\S]*Admin > Scans[\s\S]*Python packages[\s\S]*Google TV[\s\S]*back up your database before you press Update[\s\S]*share one entry are listed in Admin > Scans and left alone[\s\S]*Known sign-in issue/);
+    expect(notes).not.toMatch(/do not press Update/i);
   });
 });
 
