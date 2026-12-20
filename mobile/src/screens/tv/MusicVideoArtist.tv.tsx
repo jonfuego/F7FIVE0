@@ -8,6 +8,7 @@ import { Screen } from "@/ui/Screen";
 import { Tile } from "@/ui/Tile.tv";
 import { useGrid } from "@/ui/useGrid";
 import { TVFocusZone } from "@/tv/TVFocusZone";
+import { TV_POSTER } from "@/tv/tvTheme";
 
 /** TV music video artist: their releases as a grid of large covers; the remote starts on the first. */
 export default function TvMusicVideoArtist(): React.ReactElement {
@@ -40,7 +41,7 @@ export default function TvMusicVideoArtist(): React.ReactElement {
                   title={item.title}
                   subtitle={[item.release_year, `${item.video_count} videos`].filter(Boolean).join(" · ")}
                   artPath={item.cover_path}
-                  size={180}
+                  size={TV_POSTER.tile}
                   hasTVPreferredFocus={index === 0}
                   onPress={() => router.push(`/movies/mv-release/${item.id}`)}
                 />

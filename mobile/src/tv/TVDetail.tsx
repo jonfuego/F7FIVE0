@@ -11,10 +11,11 @@ import { colors, fonts, radius, spacing } from "@/state/theme";
 import { Backdrop } from "@/ui/Backdrop";
 import { Icon } from "@/ui/Icon";
 import { TV_READING_MAX_WIDTH, TV_TYPE } from "./layout";
+import { TV_CONTROL, TV_HEIGHT, TV_WIDTH } from "./tvTheme";
 import { TVFocusZone } from "./TVFocusZone";
 import { TVPressable } from "./TVPressable";
 
-const POSTER_W = 240;
+const POSTER_W = TV_WIDTH.detailPoster;
 
 /** A 2:3 poster (or a square cover) that never crops. */
 export function TVPoster({ path, square, width = POSTER_W }: { path?: string | null; square?: boolean; width?: number }): React.ReactElement {
@@ -56,7 +57,7 @@ export function TVAction({ label, onPress, icon, primary, preferred, disabled }:
       style={[styles.action, primary ? styles.actionPrimary : styles.actionSecondary, disabled && { opacity: 0.5 }]}
       focusStyle={primary ? styles.actionPrimaryFocused : styles.actionSecondaryFocused}
     >
-      {icon ? <Icon icon={icon} size={32} color={primary ? colors.onHive : colors.text} fill={primary} /> : null}
+      {icon ? <Icon icon={icon} size={TV_CONTROL.iconGlyph} color={primary ? colors.onHive : colors.text} fill={primary} /> : null}
       <Text style={[styles.actionText, primary && styles.actionTextPrimary]} numberOfLines={1}>
         {label}
       </Text>
@@ -82,7 +83,7 @@ export function TVDetail({ backdropPath, posterPath, square, title, facts, tagli
   return (
     <TVFocusZone>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Backdrop path={backdropPath ?? posterPath} height={420}>
+        <Backdrop path={backdropPath ?? posterPath} height={TV_HEIGHT.backdrop}>
           <View style={styles.hero}>
             <TVPoster path={posterPath} square={square} />
             <View style={styles.heroText}>
@@ -92,7 +93,7 @@ export function TVDetail({ backdropPath, posterPath, square, title, facts, tagli
               {facts ? <Text style={styles.facts}>{facts}</Text> : null}
               {tagline ? <Text style={styles.tagline}>{tagline}</Text> : null}
               {overview ? (
-                <Text style={styles.overview} numberOfLines={4}>
+                <Text style={styles.overview} numberOfLines={3}>
                   {overview}
                 </Text>
               ) : null}
@@ -114,19 +115,19 @@ export function TVDetail({ backdropPath, posterPath, square, title, facts, tagli
 
 const styles = StyleSheet.create({
   scroll: { paddingBottom: spacing.xxl * 2 },
-  hero: { flexDirection: "row", gap: spacing.xl, alignItems: "flex-end", paddingBottom: spacing.md },
+  hero: { flexDirection: "row", gap: spacing.lg, alignItems: "flex-end", paddingBottom: spacing.md },
   heroText: { flex: 1, gap: spacing.xs, justifyContent: "flex-end" },
   title: { fontFamily: fonts.display, fontSize: TV_TYPE.display, color: colors.text },
-  facts: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.heading, color: colors.hiveText },
+  facts: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.nav, color: colors.hiveText },
   tagline: { fontFamily: fonts.ui, fontSize: TV_TYPE.body, fontStyle: "italic", color: colors.textMuted },
   overview: { fontFamily: fonts.ui, fontSize: TV_TYPE.body, color: colors.text, maxWidth: TV_READING_MAX_WIDTH, marginTop: spacing.xs },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.lg, paddingVertical: spacing.lg },
-  action: { flexDirection: "row", alignItems: "center", gap: spacing.sm, minHeight: 72, paddingHorizontal: spacing.xl, borderRadius: 999 },
+  action: { flexDirection: "row", alignItems: "center", gap: spacing.sm, minHeight: TV_CONTROL.button, paddingHorizontal: spacing.lg, borderRadius: 999 },
   actionPrimary: { backgroundColor: colors.accent },
   actionPrimaryFocused: { backgroundColor: colors.hiveHover },
   actionSecondary: { backgroundColor: colors.surface },
   actionSecondaryFocused: { backgroundColor: colors.surfaceHi },
-  actionText: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.heading, color: colors.text },
+  actionText: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.button, color: colors.text },
   actionTextPrimary: { color: colors.onHive, fontFamily: fonts.uiBold },
   credit: { fontFamily: fonts.ui, fontSize: TV_TYPE.body, color: colors.textMuted, marginTop: spacing.sm, maxWidth: TV_READING_MAX_WIDTH },
   creditLabel: { fontFamily: fonts.mono, fontSize: TV_TYPE.caption, color: colors.textFaint, letterSpacing: 1 },

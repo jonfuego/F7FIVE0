@@ -9,6 +9,7 @@ import { usePlayer } from "@/player/PlayerProvider";
 import { useApi } from "@/state/auth";
 import { colors, fonts, spacing } from "@/state/theme";
 import { TV_TYPE } from "@/tv/layout";
+import { TV_POSTER } from "@/tv/tvTheme";
 import { TVAction, TVDetail } from "@/tv/TVDetail";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
@@ -62,7 +63,7 @@ export default function TvArtistDetail(): React.ReactElement {
                       title={al.title}
                       subtitle={al.release_date ?? undefined}
                       artPath={al.cover_path}
-                      size={200}
+                      size={TV_POSTER.tile}
                       onPress={() => router.push(`/music/album/${al.id}`)}
                     />
                   ))}
@@ -78,6 +79,6 @@ export default function TvArtistDetail(): React.ReactElement {
 
 const styles = StyleSheet.create({
   section: { marginTop: spacing.lg },
-  sectionTitle: { fontFamily: fonts.display, fontSize: TV_TYPE.heading + 4, color: colors.text },
+  sectionTitle: { fontFamily: fonts.display, fontSize: TV_TYPE.heading, color: colors.text },
   row: { gap: spacing.lg, paddingVertical: spacing.md, paddingHorizontal: spacing.xs },
 });

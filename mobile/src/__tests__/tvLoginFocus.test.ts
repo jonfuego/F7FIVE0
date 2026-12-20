@@ -14,7 +14,7 @@ describe("sign-in screen on a TV", () => {
     const callbacks = login.match(/style=\{\(\{ pressed, focused \}\) => \[ styles\.(button|passkeyButton),/g) ?? [];
     expect(callbacks).toHaveLength(2);
     expect(login.match(/\(focused \|\| (signInTv|passkeyTv)\.focused\) && styles\.focusRing/g) ?? []).toHaveLength(2);
-    expect(login).toContain("focusRing: { borderWidth: TV_FOCUS.ringWidth, borderColor: TV_FOCUS.ringColor, transform: [{ scale: TV_FOCUS.scale }], }");
+    expect(login).toContain("focusRing: { borderWidth: IS_TV ? TV_RING_STYLE.width : TV_FOCUS.ringWidth, borderColor: TV_FOCUS.ringColor, transform: [{ scale: IS_TV ? TV_RING_STYLE.scale : TV_FOCUS.scale }], }");
   });
 
   it("draws a focus ring on the three fields, which have no `focused` style state of their own", () => {

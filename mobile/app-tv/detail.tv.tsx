@@ -8,6 +8,7 @@ import { usePlayer } from "@/player/PlayerProvider";
 import { colors, fonts, spacing } from "@/state/theme";
 import { TVFocusZone } from "@/tv/TVFocusZone";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_TYPE, TV_WIDTH } from "@/tv/tvTheme";
 import { Artwork } from "@/ui/Artwork";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
@@ -42,7 +43,7 @@ export default function TvDetail(): React.ReactElement {
             <TVFocusZone>
               <ScrollView contentContainerStyle={styles.scroll}>
                 <View style={styles.header}>
-                  <Artwork path={detail.cover_path} size={260} rounded />
+                  <Artwork path={detail.cover_path} size={TV_WIDTH.albumArt} rounded />
                   <View style={styles.meta}>
                     <Text style={styles.title}>{detail.title}</Text>
                     <Text style={styles.sub}>{detail.artist_name}</Text>
@@ -75,16 +76,16 @@ const styles = StyleSheet.create({
   play: {
     alignSelf: "flex-start",
     marginTop: spacing.md,
-    minHeight: 64,
-    paddingHorizontal: spacing.xl,
+    minHeight: TV_CONTROL.button,
+    paddingHorizontal: spacing.lg,
     justifyContent: "center",
     borderRadius: 999,
     backgroundColor: colors.accent,
   },
   playFocused: { backgroundColor: colors.hiveHover },
-  playTxt: { fontFamily: fonts.uiBold, fontSize: 28, color: colors.onHive },
+  playTxt: { fontFamily: fonts.uiBold, fontSize: TV_TYPE.button, color: colors.onHive },
   header: { flexDirection: "row", gap: spacing.xl, paddingVertical: spacing.xl, alignItems: "center" },
   meta: { flex: 1, gap: spacing.sm },
-  title: { fontFamily: fonts.display, fontSize: 48, color: colors.text },
-  sub: { fontFamily: fonts.ui, fontSize: 28, color: colors.textMuted },
+  title: { fontFamily: fonts.display, fontSize: TV_TYPE.display, color: colors.text },
+  sub: { fontFamily: fonts.ui, fontSize: TV_TYPE.heading, color: colors.textMuted },
 });

@@ -23,8 +23,9 @@ import { getApiBase, IS_TV, normalizeServerUrl, saveServerUrl } from "@/state/co
 import { keyboardAvoidBehavior } from "@/lib/keyboardBehavior";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { loginInitialField } from "@/tv/loginFocus";
-import { OVERSCAN_MIN_DP, TV_FORM_MAX_WIDTH, TV_TYPE } from "@/tv/layout";
+import { TV_FORM_MAX_WIDTH, TV_TYPE } from "@/tv/layout";
 import { TVNoFocus } from "@/tv/TVFocusZone";
+import { TV_CONTROL, TV_OVERSCAN, TV_RING_STYLE } from "@/tv/tvTheme";
 import { useTVFocus } from "@/tv/useTVFocus";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { IconButton } from "@/ui/IconButton";
@@ -170,7 +171,7 @@ export default function LoginScreen(): React.ReactElement {
             {IS_TV ? (
               // The wordmark's tap handler would be a focus stop with no highlight.
               <TVNoFocus>
-                <HiveWordmark height={40} />
+                <HiveWordmark height={TV_CONTROL.logoLarge} />
               </TVNoFocus>
             ) : (
               <HiveWordmark height={40} />
@@ -308,18 +309,18 @@ const styles = StyleSheet.create({
     padding: spacing.xl,
     gap: spacing.md,
     // TV: a centred form column inside the overscan margins, not a phone layout stretched to 1440 dp.
-    ...(IS_TV ? { alignSelf: "center" as const, width: "100%" as const, maxWidth: TV_FORM_MAX_WIDTH, padding: OVERSCAN_MIN_DP, gap: spacing.lg } : {}),
+    ...(IS_TV ? { alignSelf: "center" as const, width: "100%" as const, maxWidth: TV_FORM_MAX_WIDTH, paddingHorizontal: TV_OVERSCAN.h, paddingVertical: TV_OVERSCAN.v, gap: spacing.md } : {}),
   },
   logo: { alignItems: "center", marginBottom: spacing.sm },
   input: {
-    minHeight: IS_TV ? 72 : MIN_TOUCH + 6,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 6,
     backgroundColor: colors.surface,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     paddingHorizontal: spacing.lg,
     color: colors.text,
-    fontSize: IS_TV ? TV_TYPE.heading : 16,
+    fontSize: IS_TV ? TV_TYPE.button : 16,
   },
   passwordRow: {
     flexDirection: "row",
@@ -332,23 +333,23 @@ const styles = StyleSheet.create({
   },
   passwordInput: {
     flex: 1,
-    minHeight: IS_TV ? 72 : MIN_TOUCH + 6,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 6,
     paddingHorizontal: spacing.lg,
     color: colors.text,
-    fontSize: IS_TV ? TV_TYPE.heading : 16,
+    fontSize: IS_TV ? TV_TYPE.button : 16,
   },
   error: { ...typography.body, color: colors.danger, textAlign: "center", ...(IS_TV ? { fontSize: TV_TYPE.body } : {}) },
   // Visible ring while the D-pad (or a keyboard) has the button; touch never sets `focused`.
   focusRing: {
-    borderWidth: TV_FOCUS.ringWidth,
+    borderWidth: IS_TV ? TV_RING_STYLE.width : TV_FOCUS.ringWidth,
     borderColor: TV_FOCUS.ringColor,
-    transform: [{ scale: TV_FOCUS.scale }],
+    transform: [{ scale: IS_TV ? TV_RING_STYLE.scale : TV_FOCUS.scale }],
   },
   // The field the cursor is in: a TextInput has no `focused` style state, and on a TV the remote's
   // focus would otherwise be invisible on the three fields.
   fieldFocused: { borderWidth: 2, borderColor: TV_FOCUS.ringColor },
   button: {
-    minHeight: IS_TV ? 72 : MIN_TOUCH + 4,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 4,
     backgroundColor: colors.accent,
     borderRadius: radius.pill,
     alignItems: "center",
@@ -358,9 +359,9 @@ const styles = StyleSheet.create({
   buttonPressed: { backgroundColor: colors.accentPressed },
   buttonBusy: { opacity: 0.8 },
   // White on hive red (design system on-hive); the old dark label was unreadable.
-  buttonText: { color: colors.onHive, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.heading : 16 },
+  buttonText: { color: colors.onHive, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.button : 16 },
   passkeyButton: {
-    minHeight: IS_TV ? 72 : MIN_TOUCH + 4,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 4,
     borderRadius: radius.pill,
     borderWidth: 1,
     borderColor: colors.accent,
@@ -368,7 +369,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   passkeyButtonPressed: { backgroundColor: colors.surface },
-  passkeyButtonText: { color: colors.accent, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.heading : 16 },
+  passkeyButtonText: { color: colors.accent, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.button : 16 },
   dividerRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   dividerLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   dividerText: { ...typography.caption, color: colors.textFaint, ...(IS_TV ? { fontSize: TV_TYPE.caption } : {}) },

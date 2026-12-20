@@ -12,6 +12,7 @@ import { invalidateWatchState } from "@/state/query";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { playHref, showPrimary } from "@/tv/detailModel";
 import { TV_TYPE } from "@/tv/layout";
+import { TV_CONTROL } from "@/tv/tvTheme";
 import { TVAction, TVDetail } from "@/tv/TVDetail";
 import { TVPressable } from "@/tv/TVPressable";
 import { ChipBar } from "@/ui/ChipBar.tv";
@@ -129,7 +130,7 @@ export default function TvShowDetail(): React.ReactElement {
                           </Text>
                         ) : null}
                       </View>
-                      {isWatched ? <Icon icon={CircleCheck} size={40} color={colors.accent} /> : null}
+                      {isWatched ? <Icon icon={CircleCheck} size={TV_CONTROL.iconGlyph + 4} color={colors.accent} /> : null}
                     </TVPressable>
                   );
                 })}
@@ -144,9 +145,9 @@ export default function TvShowDetail(): React.ReactElement {
 
 const styles = StyleSheet.create({
   list: { gap: spacing.xs, marginTop: spacing.md },
-  row: { flexDirection: "row", alignItems: "center", gap: spacing.lg, minHeight: 96, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radius.md },
+  row: { flexDirection: "row", alignItems: "center", gap: spacing.lg, minHeight: TV_CONTROL.row + 20, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radius.md },
   rowFocused: { backgroundColor: colors.surfaceAlt },
   rowText: { flex: 1, gap: spacing.xs },
-  epTitle: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.heading, color: colors.text },
+  epTitle: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.button, color: colors.text },
   epOverview: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

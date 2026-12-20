@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native";
 
 import { colors, radius } from "@/state/theme";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL } from "@/tv/tvTheme";
 import { Icon } from "./Icon";
 
 interface IconButtonProps {
@@ -20,15 +21,15 @@ interface IconButtonProps {
   hasTVPreferredFocus?: boolean;
 }
 
-const TV_BUTTON = 64;
+const TV_BUTTON = TV_CONTROL.icon;
 
-/** TV variant of the icon button: 64 dp or larger, and a ring plus a lighter fill when the remote is
+/** TV variant of the icon button: 40 dp or larger, and a ring plus a lighter fill when the remote is
  * on it. Every icon-only control reaches the remote through this. */
 export function IconButton({
   icon,
   onPress,
   accessibilityLabel,
-  size = 32,
+  size = TV_CONTROL.iconGlyph,
   color = colors.text,
   disabled,
   fill,
@@ -55,7 +56,7 @@ export function IconButton({
       focusStyle={styles.focused}
     >
       {({ focused }) => (
-        <Icon icon={icon} size={Math.max(size, 32)} color={outlined && focused ? colors.accent : color} fill={fill} />
+        <Icon icon={icon} size={Math.max(size, TV_CONTROL.iconGlyph)} color={outlined && focused ? colors.accent : color} fill={fill} />
       )}
     </TVPressable>
   );

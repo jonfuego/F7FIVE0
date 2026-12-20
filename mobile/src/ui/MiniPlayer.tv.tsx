@@ -6,6 +6,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { usePlayer } from "@/player/PlayerProvider";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_TYPE } from "@/tv/tvTheme";
 import { useTVLayout } from "@/tv/useTVLayout";
 import { Artwork } from "./Artwork";
 import { IconButton } from "./IconButton.tv";
@@ -28,7 +29,7 @@ export function MiniPlayer(): React.ReactElement | null {
         style={styles.open}
         focusStyle={styles.openFocused}
       >
-        <Artwork path={nowPlaying.artPath} size={64} rounded />
+        <Artwork path={nowPlaying.artPath} size={TV_CONTROL.rowArt} rounded />
         <View style={styles.meta}>
           <Text style={styles.title} numberOfLines={1}>
             {nowPlaying.title}
@@ -44,7 +45,6 @@ export function MiniPlayer(): React.ReactElement | null {
         icon={isPlaying ? Pause : Play}
         onPress={togglePlay}
         accessibilityLabel={isPlaying ? "Pause" : "Play"}
-        size={32}
         fill
       />
       {nowPlaying.kind === "podcast" ? (
@@ -69,6 +69,6 @@ const styles = StyleSheet.create({
   open: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md, borderRadius: radius.md, padding: 2 },
   openFocused: { backgroundColor: colors.surfaceAlt },
   meta: { flex: 1 },
-  title: { fontFamily: fonts.uiSemiBold, fontSize: 26, color: colors.text },
-  artist: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+  title: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.button, color: colors.text },
+  artist: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

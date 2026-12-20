@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useSearch } from "@/api/queries";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { tvFieldRing } from "@/tv/ring";
+import { TV_CONTROL, TV_POSTER, TV_TYPE } from "@/tv/tvTheme";
 import { TVFocusZone } from "@/tv/TVFocusZone";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
@@ -63,7 +64,7 @@ export default function TvSearch(): React.ReactElement {
                     title={r.title}
                     subtitle={r.subtitle ?? r.kind}
                     artPath={r.poster_path}
-                    size={180}
+                    size={TV_POSTER.tile}
                     onPress={() => {
                       if (r.kind === "album") router.push(`/music/album/${r.id}`);
                       else if (r.kind === "movie") router.push(`/movies/movie/${r.id}`);
@@ -84,13 +85,13 @@ export default function TvSearch(): React.ReactElement {
 const styles = StyleSheet.create({
   box: { paddingVertical: spacing.md },
   input: {
-    minHeight: 72,
+    minHeight: TV_CONTROL.field,
     backgroundColor: colors.surface,
     borderRadius: radius.md,
     paddingHorizontal: spacing.lg,
     color: colors.text,
     fontFamily: fonts.ui,
-    fontSize: 28,
+    fontSize: TV_TYPE.button,
   },
   flex: { flex: 1 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.lg, paddingBottom: spacing.xxl },
