@@ -51,4 +51,12 @@ describe("tar for @expo/cli", () => {
     const entry = exceptions.exceptions.find((e: { package?: string }) => e.package === "tar");
     expect(entry.nodes).toEqual([CLI_TAR]);
   });
+
+  it("lists the 21 approved advisory ids instead of covering the whole package", () => {
+    const entry = exceptions.exceptions.find((e: { package?: string }) => e.package === "tar");
+    expect(entry.advisories).toHaveLength(21);
+    expect(new Set(entry.advisories).size).toBe(21);
+    expect(entry.reason).toContain("Approved by Jon 12-19");
+    expect(entry.expires).toBe("2027-01-06");
+  });
 });

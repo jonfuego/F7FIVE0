@@ -10,6 +10,8 @@
 //   { "exceptions": [
 //       { "advisory": "GHSA-xxxx-xxxx-xxxx",   // or "package": "name" for every advisory in a package
 //         "package": "name",                     // optional label when "advisory" is given
+//         "advisories": ["GHSA-..."],            // optional, with "package": only these ids of that package
+//                                                // (a new advisory in the same package still fails)
 //         "reason": "why it is accepted for now",
 //         "nodes": ["node_modules/a/node_modules/name"], // optional: only these install paths are covered;
 //                                                        // a copy anywhere else fails the gate
@@ -85,6 +87,16 @@ export function loadExceptions(doc) {
     const label = `exceptions[${i}] (${(e && (e.advisory || e.package)) || "?"})`;
     if (!e || typeof e !== "object") return errors.push(`${label}: not an object`);
     if (!e.advisory && !e.package) errors.push(`${label}: needs an "advisory" id or a "package"`);
+    let advisories = null;
+    if (e.advisories !== undefined) {
+      if (!Array.isArray(e.advisories) || e.advisories.length === 0 || !e.advisories.every((a) => typeof a === "string" && a.trim())) {
+        errors.push(`${label}: advisories must be a non-empty array of advisory ids`);
+      } else if (!e.package) {
+        errors.push(`${label}: advisories needs the "package" they belong to`);
+      } else {
+        advisories = [...new Set(e.advisories.map((a) => a.trim().toUpperCase()))];
+      }
+    }
     if (!e.reason || !String(e.reason).trim()) errors.push(`${label}: needs a reason`);
     if (e.scope !== "runtime" && e.scope !== "build") errors.push(`${label}: scope must be "runtime" or "build"`);
     if (!DATE.test(String(e.expires || "")) || Number.isNaN(Date.parse(`${e.expires}T00:00:00Z`))) {
@@ -103,6 +115,7 @@ export function loadExceptions(doc) {
     exceptions.push({
       advisory: e.advisory ? String(e.advisory).toUpperCase() : null,
       package: e.package ? String(e.package) : null,
+      advisories,
       reason: String(e.reason || ""),
       scope: e.scope,
       expires: String(e.expires || ""),
@@ -116,7 +129,10 @@ export function loadExceptions(doc) {
 // is installed (npm audit's `nodes`) is on the list. A second copy somewhere else, or a report
 // that names no location, is not covered and fails the gate until it is reviewed on its own.
 function matches(exception, advisory) {
-  const same = exception.advisory ? exception.advisory === advisory.id : exception.package === advisory.package;
+  let same;
+  if (exception.advisories) same = exception.package === advisory.package && exception.advisories.includes(advisory.id);
+  else if (exception.advisory) same = exception.advisory === advisory.id;
+  else same = exception.package === advisory.package;
   if (!same) return false;
   if (!exception.nodes) return true;
   const where = advisory.nodes || [];
@@ -147,7 +163,11 @@ export function evaluate(advisories, exceptions, today) {
     }
   }
   const unused = exceptions.filter((e) => !used.has(e) && !advisories.some((a) => matches(e, a)));
-  return { failures, accepted, unused, ungated };
+  // Ids on an `advisories` list that npm audit no longer reports: they are stale and should be dropped.
+  const unusedIds = exceptions
+    .flatMap((e) => (e.advisories || []).filter((id) => !advisories.some((a) => a.id === id)))
+    .sort();
+  return { failures, accepted, unused, unusedIds, ungated };
 }
 
 function runAudit(appDir) {
@@ -216,6 +236,9 @@ export function main(argv) {
   }
   for (const e of verdict.unused) {
     console.log(`note: exception ${e.advisory || e.package} matches nothing now; remove it`);
+  }
+  for (const id of verdict.unusedIds) {
+    console.log(`note: exception id ${id} is no longer reported; remove it from its advisories list`);
   }
   if (verdict.ungated) console.log(`${verdict.ungated} moderate or low advisory(ies) not gated`);
   if (verdict.failures.length) {

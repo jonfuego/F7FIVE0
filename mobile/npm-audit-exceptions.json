@@ -38,8 +38,31 @@
     },
     {
       "package": "tar",
+      "advisories": [
+        "GHSA-25mm-r35j-6hgm",
+        "GHSA-343g-5v7x-x325",
+        "GHSA-3wwj-8j6r-q339",
+        "GHSA-4pf9-5fpx-xmr6",
+        "GHSA-5qxq-cgm8-6j7r",
+        "GHSA-6wwr-g865-f46r",
+        "GHSA-72fp-85cc-g945",
+        "GHSA-7c32-79xj-j3jp",
+        "GHSA-9239-v992-p74f",
+        "GHSA-98v3-7xjr-fg83",
+        "GHSA-9hmx-4f52-v64x",
+        "GHSA-ffhw-4r4q-5cwv",
+        "GHSA-gvrf-jx37-rjv5",
+        "GHSA-hqgx-p3r3-2cfg",
+        "GHSA-jmj2-9c5q-vw73",
+        "GHSA-mhqm-9wj8-w7r4",
+        "GHSA-mpg7-vg3p-wc3m",
+        "GHSA-qv2w-fc3h-pm27",
+        "GHSA-rgjp-p5j7-w36x",
+        "GHSA-wpwg-r92p-fjjh",
+        "GHSA-xm6h-2993-3ch9"
+      ],
       "nodes": ["node_modules/@expo/cli/node_modules/tar"],
-      "reason": "Build machine only: the single chain is expo -> @expo/cli 54.0.27 -> tar, which extracts the Expo template tarball during `expo prebuild`; no fixed 7.x; tar 8 breaks expo prebuild. Every advisory on tar 7.5.24 (the newest 7.x, pinned by the @expo/cli override) is fixed only in 8.x, and @expo/cli declares tar ^7.5.2: tar 8.1.10 fails there with 'TypeError: extract needs input or file' (npm.js extractNpmTarballAsync), found on 2026-12-19 when 1.0.26 prebuild stopped. The extracted input is Expo's own template from the npm registry, not user data. Retires with the Expo SDK upgrade (an @expo/cli that supports tar 8).",
+      "reason": "Approved by Jon 12-19 (\"Approve it, narrowed first: only the 21 known warnings and only for Expo's build tool.\"). Expires 2027-01-06. Covers only the 21 high tar advisories listed here, and only on node_modules/@expo/cli/node_modules/tar; a new tar advisory, or tar anywhere else, fails the gate. Build machine only: the single chain is expo -> @expo/cli 54.0.27 -> tar, which extracts the Expo template tarball during `expo prebuild`; no fixed 7.x; tar 8 breaks expo prebuild. Every advisory on tar 7.5.24 (the newest 7.x, pinned by the @expo/cli override) is fixed only in 8.x, and @expo/cli declares tar ^7.5.2: tar 8.1.10 fails there with 'TypeError: extract needs input or file' (npm.js extractNpmTarballAsync), found on 2026-12-19 when 1.0.26 prebuild stopped. The extracted input is Expo's own template from the npm registry, not user data. Retires with the Expo SDK upgrade (an @expo/cli that supports tar 8).",
       "scope": "build",
       "expires": "2027-01-06"
     }

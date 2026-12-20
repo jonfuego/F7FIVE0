@@ -254,28 +254,129 @@ test("loadExceptions rejects a bad nodes list", () => {
   }
 });
 
-test("the shipped mobile tar exception is tied to @expo/cli's tar and nothing else", () => {
+// The 21 high advisories npm audit reported on tar 7.5.24 (the @expo/cli copy) on 2026-12-19,
+// the set Jon approved on 12-19 ("only the 21 known warnings and only for Expo's build tool").
+// Not derived from the exceptions file: the test must catch an edit that widens that file.
+const APPROVED_TAR_IDS = [
+  "GHSA-25MM-R35J-6HGM", "GHSA-343G-5V7X-X325", "GHSA-3WWJ-8J6R-Q339", "GHSA-4PF9-5FPX-XMR6",
+  "GHSA-5QXQ-CGM8-6J7R", "GHSA-6WWR-G865-F46R", "GHSA-72FP-85CC-G945", "GHSA-7C32-79XJ-J3JP",
+  "GHSA-9239-V992-P74F", "GHSA-98V3-7XJR-FG83", "GHSA-9HMX-4F52-V64X", "GHSA-FFHW-4R4Q-5CWV",
+  "GHSA-GVRF-JX37-RJV5", "GHSA-HQGX-P3R3-2CFG", "GHSA-JMJ2-9C5Q-VW73", "GHSA-MHQM-9WJ8-W7R4",
+  "GHSA-MPG7-VG3P-WC3M", "GHSA-QV2W-FC3H-PM27", "GHSA-RGJP-P5J7-W36X", "GHSA-WPWG-R92P-FJJH",
+  "GHSA-XM6H-2993-3CH9",
+];
+
+function quietMain(args) {
+  const { log, error } = console;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    return main(args);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+}
+
+const shippedTar = () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const doc = JSON.parse(fs.readFileSync(path.join(root, "mobile", "npm-audit-exceptions.json"), "utf8"));
-  const tar = loadExceptions(doc).exceptions.filter((e) => e.package === "tar");
+  return loadExceptions(doc).exceptions.filter((e) => e.package === "tar");
+};
+
+// An audit report with these tar advisories on these install paths, as `npm audit --json` shapes it.
+const tarAudit = (ids, nodes, pkg = "tar") => ({
+  vulnerabilities: {
+    [pkg]: { nodes, via: ids.map((id, i) => advisory(100 + i, pkg, "high", id.toLowerCase())) },
+  },
+});
+
+test("the shipped mobile tar exception names the 21 approved advisory IDs, on @expo/cli's tar only", () => {
+  const tar = shippedTar();
   assert.equal(tar.length, 1);
   assert.deepEqual(tar[0].nodes, [CLI_TAR]);
+  assert.deepEqual([...tar[0].advisories].sort(), [...APPROVED_TAR_IDS].sort());
+  assert.equal(new Set(tar[0].advisories).size, 21);
+});
 
+test("the shipped tar exception records Jon's approval, the expiry and the reason", () => {
+  const [tar] = shippedTar();
+  assert.match(tar.reason, /Approved by Jon 12-19/);
+  assert.match(tar.reason, /2027-01-06/);
+  assert.match(tar.reason, /only the 21 known warnings and only for Expo's build tool/);
+  assert.match(tar.reason, /no fixed 7\.x/);
+  assert.equal(tar.expires, "2027-01-06");
+  assert.equal(tar.scope, "build");
+});
+
+test("the gate passes the 21 approved tar advisories on the @expo/cli copy", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-gate-"));
-  const run = (nodes) => {
-    const file = path.join(dir, `tar-${nodes.length}-${nodes[0] || "none"}`.replace(/[^\w.-]/g, "_") + ".json");
-    fs.writeFileSync(file, JSON.stringify(tarReport(nodes)));
-    const { log, error } = console;
-    console.log = () => {};
-    console.error = () => {};
-    try {
-      return main(["mobile", "--audit-json", file, "--today", "2026-12-19"]);
-    } finally {
-      console.log = log;
-      console.error = error;
-    }
+  const file = path.join(dir, "tar21.json");
+  fs.writeFileSync(file, JSON.stringify(tarAudit(APPROVED_TAR_IDS, [CLI_TAR])));
+  assert.equal(quietMain(["mobile", "--audit-json", file, "--today", "2026-12-19"]), 0);
+});
+
+test("a NEW tar advisory fails the gate, even on the @expo/cli copy", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-gate-"));
+  const file = path.join(dir, "tar22.json");
+  const ids = [...APPROVED_TAR_IDS, "GHSA-NEW0-TAR0-ADV0"];
+  fs.writeFileSync(file, JSON.stringify(tarAudit(ids, [CLI_TAR])));
+  assert.equal(quietMain(["mobile", "--audit-json", file, "--today", "2026-12-19"]), 1);
+
+  // And the gate names the new one, not the 21.
+  const advisories = parseAdvisories(tarAudit(ids, [CLI_TAR]));
+  const verdict = evaluate(advisories, shippedTar(), "2026-12-19");
+  assert.deepEqual(verdict.failures.map((f) => f.advisory.id), ["GHSA-NEW0-TAR0-ADV0"]);
+  assert.equal(verdict.accepted.length, 21);
+});
+
+test("an approved tar ID on any other install path still fails the gate", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-gate-"));
+  const run = (name, nodes) => {
+    const file = path.join(dir, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify(tarAudit(APPROVED_TAR_IDS, nodes)));
+    return quietMain(["mobile", "--audit-json", file, "--today", "2026-12-19"]);
   };
-  assert.equal(run([CLI_TAR]), 0, "the @expo/cli chain stays excepted");
-  assert.equal(run(["node_modules/tar"]), 1, "a top-level tar copy is not excepted");
-  assert.equal(run([CLI_TAR, "node_modules/expo-router/node_modules/tar"]), 1, "a second copy is not excepted");
+  assert.equal(run("top", ["node_modules/tar"]), 1, "a top-level tar copy is not excepted");
+  assert.equal(run("second", [CLI_TAR, "node_modules/expo-router/node_modules/tar"]), 1, "a second copy is not excepted");
+  assert.equal(run("none", []), 1, "a report with no location is not excepted");
+});
+
+test("an approved tar ID reported against a different package is not excepted", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-gate-"));
+  const file = path.join(dir, "other-pkg.json");
+  fs.writeFileSync(file, JSON.stringify(tarAudit(APPROVED_TAR_IDS.slice(0, 1), [CLI_TAR], "some-runtime-lib")));
+  assert.equal(quietMain(["mobile", "--audit-json", file, "--today", "2026-12-19"]), 1);
+});
+
+test("an exception can list advisory IDs: only those IDs, only on its nodes", () => {
+  const entry = { ...tarScoped(), package: "braces", advisories: ["ghsa-aaaa-bbbb-cccc"], nodes: ["node_modules/braces"] };
+  const { exceptions, errors } = loadExceptions({ exceptions: [entry] });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(exceptions[0].advisories, ["GHSA-AAAA-BBBB-CCCC"]);
+  const report = (ids, nodes) => ({
+    vulnerabilities: {
+      braces: { nodes, via: ids.map((id, i) => advisory(i, "braces", "high", id)) },
+    },
+  });
+  const run = (ids, nodes) => evaluate(parseAdvisories(report(ids, nodes)), exceptions, "2026-12-19");
+  assert.equal(run(["GHSA-aaaa-bbbb-cccc"], ["node_modules/braces"]).failures.length, 0);
+  assert.equal(run(["GHSA-aaaa-bbbb-cccc", "GHSA-zzzz-zzzz-zzzz"], ["node_modules/braces"]).failures.length, 1);
+  assert.equal(run(["GHSA-aaaa-bbbb-cccc"], ["node_modules/other/node_modules/braces"]).failures.length, 1);
+});
+
+test("a listed advisory ID that no longer appears is reported, so the list shrinks", () => {
+  const { exceptions } = loadExceptions({
+    exceptions: [{ ...good(), advisory: undefined, package: "braces", advisories: ["GHSA-aaaa-bbbb-cccc", "GHSA-gone-gone-gone"] }],
+  });
+  const verdict = evaluate(parseAdvisories({ vulnerabilities: { braces: REPORT.vulnerabilities.braces } }), exceptions, "2026-10-12");
+  assert.equal(verdict.failures.length, 0);
+  assert.deepEqual(verdict.unusedIds, ["GHSA-GONE-GONE-GONE"]);
+});
+
+test("loadExceptions rejects a bad advisories list", () => {
+  for (const advisories of [[], "GHSA-a", [""], [7]]) {
+    const { errors } = loadExceptions({ exceptions: [{ ...tarScoped(), advisories }] });
+    assert.ok(errors.some((e) => /advisories must be/.test(e)), JSON.stringify(advisories));
+  }
 });
