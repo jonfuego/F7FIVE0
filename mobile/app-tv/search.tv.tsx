@@ -1,17 +1,22 @@
 import { useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, TextInput, View } from "react-native";
 
 import { useSearch } from "@/api/queries";
-import { colors, MIN_TOUCH, radius, spacing } from "@/state/theme";
+import { colors, fonts, radius, spacing } from "@/state/theme";
+import { tvFieldRing } from "@/tv/ring";
+import { TVFocusZone } from "@/tv/TVFocusZone";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
-import { Tile } from "@/ui/Tile";
+import { Tile } from "@/ui/Tile.tv";
 
-/** TV search: remote-driven text entry + focusable result grid. */
+/** TV search: the field takes the remote's focus when the tab opens (a ring shows it; Select brings up
+ * the on-screen keyboard or the remote's voice key fills it), and Down moves from the field into the
+ * result grid. Result tiles are the shared TV tiles, so each one is a visible, 24 sp remote stop. */
 export default function TvSearch(): React.ReactElement {
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
+  const [fieldFocused, setFieldFocused] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -23,41 +28,55 @@ export default function TvSearch(): React.ReactElement {
 
   return (
     <Screen title="Search">
-      <View style={styles.box}>
-        <TextInput
-          style={styles.input}
-          placeholder="Search"
-          placeholderTextColor={colors.textFaint}
-          value={text}
-          onChangeText={setText}
-          accessibilityLabel="Search query"
-        />
-      </View>
-      {q.trim().length === 0 ? (
-        <View style={styles.flex} />
-      ) : (
-        <QueryState isLoading={results.isLoading} isError={results.isError} data={results.data} onRetry={results.refetch} isEmpty={(d) => d.length === 0}>
-          {(rows) => (
-            <View style={styles.grid}>
-              {rows.map((r) => (
-                <Tile
-                  key={`${r.kind}-${r.id}`}
-                  title={r.title}
-                  subtitle={r.subtitle ?? r.kind}
-                  artPath={r.poster_path}
-                  size={180}
-                  onPress={() => {
-                    if (r.kind === "album") router.push(`/music/album/${r.id}`);
-                    else if (r.kind === "movie") router.push(`/movies/movie/${r.id}`);
-                    else if (r.kind === "series") router.push(`/movies/show/${r.id}`);
-                    else router.push(`/watch/${r.id}`);
-                  }}
-                />
-              ))}
-            </View>
-          )}
-        </QueryState>
-      )}
+      <TVFocusZone>
+        <View style={styles.box}>
+          <TextInput
+            style={[styles.input, tvFieldRing(fieldFocused)]}
+            placeholder="Search"
+            placeholderTextColor={colors.textFaint}
+            value={text}
+            onChangeText={setText}
+            onFocus={() => setFieldFocused(true)}
+            onBlur={() => setFieldFocused(false)}
+            hasTVPreferredFocus
+            returnKeyType="search"
+            accessibilityLabel="Search query"
+          />
+        </View>
+        {q.trim().length === 0 ? (
+          <View style={styles.flex} />
+        ) : (
+          <QueryState
+            isLoading={results.isLoading}
+            isError={results.isError}
+            data={results.data}
+            onRetry={results.refetch}
+            isEmpty={(d) => d.length === 0}
+            emptyTitle="No results"
+            emptyMessage="Nothing in your library matches that."
+          >
+            {(rows) => (
+              <ScrollView contentContainerStyle={styles.grid}>
+                {rows.map((r) => (
+                  <Tile
+                    key={`${r.kind}-${r.id}`}
+                    title={r.title}
+                    subtitle={r.subtitle ?? r.kind}
+                    artPath={r.poster_path}
+                    size={180}
+                    onPress={() => {
+                      if (r.kind === "album") router.push(`/music/album/${r.id}`);
+                      else if (r.kind === "movie") router.push(`/movies/movie/${r.id}`);
+                      else if (r.kind === "series") router.push(`/movies/show/${r.id}`);
+                      else router.push(`/watch/${r.id}`);
+                    }}
+                  />
+                ))}
+              </ScrollView>
+            )}
+          </QueryState>
+        )}
+      </TVFocusZone>
     </Screen>
   );
 }
@@ -65,13 +84,14 @@ export default function TvSearch(): React.ReactElement {
 const styles = StyleSheet.create({
   box: { paddingVertical: spacing.md },
   input: {
-    minHeight: MIN_TOUCH + 12,
+    minHeight: 72,
     backgroundColor: colors.surface,
     borderRadius: radius.md,
     paddingHorizontal: spacing.lg,
     color: colors.text,
-    fontSize: 24,
+    fontFamily: fonts.ui,
+    fontSize: 28,
   },
   flex: { flex: 1 },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.lg },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.lg, paddingBottom: spacing.xxl },
 });

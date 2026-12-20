@@ -1,0 +1,73 @@
+import { useRouter } from "expo-router";
+import { Pause, Play, RotateCw, SkipForward } from "lucide-react-native";
+import React from "react";
+import { StyleSheet, Text, View } from "react-native";
+
+import { usePlayer } from "@/player/PlayerProvider";
+import { colors, fonts, radius, spacing } from "@/state/theme";
+import { TVPressable } from "@/tv/TVPressable";
+import { Artwork } from "./Artwork";
+import { IconButton } from "./IconButton.tv";
+
+/** TV variant of the persistent mini player: sits under the screen, one focus stop for "open the full
+ * player" plus play / pause and next, each with a ring. The phone's 3-dot track menu is not on TV. */
+export function MiniPlayer(): React.ReactElement | null {
+  const { nowPlaying, isPlaying, togglePlay, next, hasQueue, skipBy } = usePlayer();
+  const router = useRouter();
+
+  if (!hasQueue || !nowPlaying) return null;
+
+  return (
+    <View style={styles.wrap}>
+      <TVPressable
+        onPress={() => router.push("/now-playing")}
+        accessibilityRole="button"
+        accessibilityLabel={`Now playing ${nowPlaying.title}. Open full player.`}
+        style={styles.open}
+        focusStyle={styles.openFocused}
+      >
+        <Artwork path={nowPlaying.artPath} size={64} rounded />
+        <View style={styles.meta}>
+          <Text style={styles.title} numberOfLines={1}>
+            {nowPlaying.title}
+          </Text>
+          {nowPlaying.artist ? (
+            <Text style={styles.artist} numberOfLines={1}>
+              {nowPlaying.artist}
+            </Text>
+          ) : null}
+        </View>
+      </TVPressable>
+      <IconButton
+        icon={isPlaying ? Pause : Play}
+        onPress={togglePlay}
+        accessibilityLabel={isPlaying ? "Pause" : "Play"}
+        size={32}
+        fill
+      />
+      {nowPlaying.kind === "podcast" ? (
+        <IconButton icon={RotateCw} onPress={() => void skipBy(1)} accessibilityLabel="Forward 30 seconds" />
+      ) : (
+        <IconButton icon={SkipForward} onPress={next} accessibilityLabel="Next track" fill />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    paddingHorizontal: spacing.xxl,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  open: { flex: 1, flexDirection: "row", alignItems: "center", gap: spacing.md, borderRadius: radius.md, padding: 2 },
+  openFocused: { backgroundColor: colors.surfaceAlt },
+  meta: { flex: 1 },
+  title: { fontFamily: fonts.uiSemiBold, fontSize: 26, color: colors.text },
+  artist: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+});

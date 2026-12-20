@@ -19,9 +19,11 @@ import { loginMessage } from "@/api/loginMessage";
 import { cleartextWarning, isPublicCleartext } from "@/lib/serverUrl";
 import { passkeysAvailable, serverHasPasskeys } from "@/auth/passkey";
 import { useAuth } from "@/state/auth";
-import { getApiBase, normalizeServerUrl, saveServerUrl } from "@/state/config";
+import { getApiBase, IS_TV, normalizeServerUrl, saveServerUrl } from "@/state/config";
 import { keyboardAvoidBehavior } from "@/lib/keyboardBehavior";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
+import { loginInitialField } from "@/tv/loginFocus";
+import { useTVFocus } from "@/tv/useTVFocus";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { IconButton } from "@/ui/IconButton";
 import { TV_FOCUS } from "@/ui/tvFocus";
@@ -62,6 +64,13 @@ export default function LoginScreen(): React.ReactElement {
   const usernameRef = useRef<TextInput>(null);
   const passwordRef = useRef<TextInput>(null);
   const [field, setField] = useState<"server" | "username" | "password" | null>(null);
+  // TV only. Pressable's own `focused` never turns true on the old architecture, so the two buttons read
+  // the remote's focus from the tracker (src/tv); the phone's copies stay false and draw nothing new.
+  const passkeyTv = useTVFocus();
+  const signInTv = useTVFocus();
+  // Where the remote starts: the username when the server is already filled in. Fixed at mount so
+  // typing in the server field never pulls focus away.
+  const firstField = useRef(loginInitialField(getApiBase())).current;
 
   // Offer passkey sign-in only when this device can do it and the typed server
   // has passkeys on (https). Re-checked shortly after the address stops changing.
@@ -163,6 +172,7 @@ export default function LoginScreen(): React.ReactElement {
             style={[styles.input, field === "server" && styles.fieldFocused]}
             onFocus={() => setField("server")}
             onBlur={() => setField((f) => (f === "server" ? null : f))}
+            hasTVPreferredFocus={IS_TV && firstField === "server"}
             placeholder="Server, e.g. 192.168.1.20:3001"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -178,6 +188,9 @@ export default function LoginScreen(): React.ReactElement {
           {showPasskey ? (
             <>
               <Pressable
+                ref={passkeyTv.ref}
+                onFocus={passkeyTv.onFocus}
+                onBlur={passkeyTv.onBlur}
                 onPress={onPasskey}
                 disabled={passkeyBusy || busy}
                 accessibilityRole="button"
@@ -185,7 +198,7 @@ export default function LoginScreen(): React.ReactElement {
                 style={({ pressed, focused }) => [
                   styles.passkeyButton,
                   pressed && styles.passkeyButtonPressed,
-                  focused && styles.focusRing,
+                  (focused || passkeyTv.focused) && styles.focusRing,
                   (passkeyBusy || busy) && styles.buttonBusy,
                 ]}
               >
@@ -209,6 +222,7 @@ export default function LoginScreen(): React.ReactElement {
             style={[styles.input, field === "username" && styles.fieldFocused]}
             onFocus={() => setField("username")}
             onBlur={() => setField((f) => (f === "username" ? null : f))}
+            hasTVPreferredFocus={IS_TV && firstField === "username"}
             placeholder="Username"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -250,6 +264,9 @@ export default function LoginScreen(): React.ReactElement {
           ) : null}
 
           <Pressable
+            ref={signInTv.ref}
+            onFocus={signInTv.onFocus}
+            onBlur={signInTv.onBlur}
             onPress={submit}
             disabled={busy || passkeyBusy}
             accessibilityRole="button"
@@ -257,7 +274,7 @@ export default function LoginScreen(): React.ReactElement {
             style={({ pressed, focused }) => [
               styles.button,
               pressed && styles.buttonPressed,
-              focused && styles.focusRing,
+              (focused || signInTv.focused) && styles.focusRing,
               busy && styles.buttonBusy,
             ]}
           >

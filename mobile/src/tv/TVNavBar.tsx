@@ -1,0 +1,82 @@
+// The TV's top navigation: the wordmark, then one button per TV tab. Replaces the phone's bottom tab
+// bar, which a remote cannot reach from a row of posters. The bar is one focus zone, so Up from any
+// row lands on it (on the tab last used), Down goes back to the row, and Left / Right stop at the
+// ends instead of sliding off.
+import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
+import { Film, Home, Music, Search } from "lucide-react-native";
+import React from "react";
+import { StyleSheet, Text, View } from "react-native";
+
+import { colors, fonts, spacing } from "@/state/theme";
+import { HiveWordmark } from "@/ui/HiveWordmark";
+import { Icon } from "@/ui/Icon";
+import { tvNavItems } from "./backPolicy";
+import { TVFocusZone, TVNoFocus } from "./TVFocusZone";
+import { TVPressable } from "./TVPressable";
+
+const ICONS = { index: Home, music: Music, movies: Film, search: Search } as const;
+
+export function TVNavBar({ state, navigation }: BottomTabBarProps): React.ReactElement {
+  const items = tvNavItems(state.routes.map((r) => r.name));
+  const activeName = state.routes[state.index]?.name;
+  return (
+    <TVFocusZone style={styles.zone}>
+      <View style={styles.bar}>
+        <TVNoFocus>
+          <HiveWordmark height={40} />
+        </TVNoFocus>
+        <TVFocusZone trap={["left", "right"]} style={styles.items}>
+          {items.map((it) => {
+            const route = state.routes.find((r) => r.name === it.route);
+            const on = it.route === activeName;
+            return (
+              <TVPressable
+                key={it.route}
+                accessibilityRole="tab"
+                accessibilityLabel={it.label}
+                accessibilityState={{ selected: on }}
+                onPress={() => {
+                  if (!route) return;
+                  const evt = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+                  if (!on && !evt.defaultPrevented) navigation.navigate(route.name, route.params);
+                }}
+                style={[styles.item, on && styles.itemOn]}
+                focusStyle={styles.itemFocus}
+              >
+                <Icon icon={ICONS[it.route as keyof typeof ICONS] ?? Home} size={28} color={on ? colors.onHive : colors.text} />
+                <Text style={[styles.label, on && styles.labelOn]}>{it.label}</Text>
+              </TVPressable>
+            );
+          })}
+        </TVFocusZone>
+      </View>
+    </TVFocusZone>
+  );
+}
+
+const styles = StyleSheet.create({
+  zone: { flex: 0 },
+  bar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.xxl,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
+    backgroundColor: colors.background,
+  },
+  items: { flex: 0, flexDirection: "row", alignItems: "center", gap: spacing.md },
+  item: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
+  },
+  itemOn: { backgroundColor: colors.accent },
+  itemFocus: { backgroundColor: colors.surfaceHi },
+  label: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text },
+  labelOn: { color: colors.onHive },
+});

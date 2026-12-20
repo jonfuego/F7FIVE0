@@ -6,6 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAlbums, useContinueWatching, useMovies, useOnDeck, useRecent, useShows } from "@/api/queries";
 import type { RecentItem } from "@/api/types";
 import { colors, fonts, spacing } from "@/state/theme";
+import { TVFocusZone } from "@/tv/TVFocusZone";
 import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard";
 import { MarqueeHeader } from "@/ui/MarqueeHeader";
 import { QueryState } from "@/ui/QueryState";
@@ -36,6 +37,7 @@ export default function TvBrowse(): React.ReactElement {
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       <MarqueeHeader section="Home" />
+      <TVFocusZone>
       <ScrollView contentContainerStyle={styles.content}>
         {(deck.data ?? []).length > 0 ? (
           <>
@@ -124,6 +126,7 @@ export default function TvBrowse(): React.ReactElement {
         </QueryState>
         <View style={{ height: spacing.xxl }} />
       </ScrollView>
+      </TVFocusZone>
     </SafeAreaView>
   );
 }

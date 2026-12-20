@@ -1,19 +1,21 @@
 import { useLocalSearchParams } from "expo-router";
 import React from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { useAlbum } from "@/api/queries";
 import type { SongRow } from "@/api/types";
 import { usePlayer } from "@/player/PlayerProvider";
-import { colors, spacing, typography } from "@/state/theme";
+import { colors, fonts, spacing } from "@/state/theme";
+import { TVFocusZone } from "@/tv/TVFocusZone";
+import { TVPressable } from "@/tv/TVPressable";
 import { Artwork } from "@/ui/Artwork";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
-import { TrackRow } from "@/ui/TrackRow";
-import { tvFocusStyle } from "@/ui/tvFocus";
+import { TrackRow } from "@/ui/TrackRow.tv";
 
-/** TV album detail: large art, a "Play album" button that takes initial D-pad
- * focus (Select plays), and a focusable track list. */
+/** TV album detail: large art, a "Play album" button that takes initial D-pad focus (Select plays),
+ * and a focusable track list under it. The screen is one focus zone, so coming back to it (Back from
+ * the player) returns to the track you were on. */
 export default function TvDetail(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const album = useAlbum(id ?? "");
@@ -37,29 +39,30 @@ export default function TvDetail(): React.ReactElement {
             media_files: t.media_files,
           }));
           return (
-            <ScrollView>
-              <View style={styles.header}>
-                <Artwork path={detail.cover_path} size={220} rounded />
-                <View style={styles.meta}>
-                  <Text style={styles.title}>{detail.title}</Text>
-                  <Text style={styles.sub}>{detail.artist_name}</Text>
-                  <Pressable
-                    hasTVPreferredFocus
-                    onPress={() => playSongs(songs, 0)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Play album"
-                    style={({ focused }) => [styles.play, tvFocusStyle(focused), focused && styles.playFocused]}
-                  >
-                    {({ focused }) => (
-                      <Text style={[styles.playTxt, focused && { color: colors.background }]}>Play album</Text>
-                    )}
-                  </Pressable>
+            <TVFocusZone>
+              <ScrollView contentContainerStyle={styles.scroll}>
+                <View style={styles.header}>
+                  <Artwork path={detail.cover_path} size={260} rounded />
+                  <View style={styles.meta}>
+                    <Text style={styles.title}>{detail.title}</Text>
+                    <Text style={styles.sub}>{detail.artist_name}</Text>
+                    <TVPressable
+                      hasTVPreferredFocus
+                      onPress={() => playSongs(songs, 0)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Play album"
+                      style={styles.play}
+                      focusStyle={styles.playFocused}
+                    >
+                      <Text style={styles.playTxt}>Play album</Text>
+                    </TVPressable>
+                  </View>
                 </View>
-              </View>
-              {songs.map((s, i) => (
-                <TrackRow key={s.id} title={s.title} subtitle={s.artist_name} artPath={s.cover_path} onPress={() => playSongs(songs, i)} />
-              ))}
-            </ScrollView>
+                {songs.map((s, i) => (
+                  <TrackRow key={s.id} title={s.title} subtitle={s.artist_name} artPath={s.cover_path} onPress={() => playSongs(songs, i)} />
+                ))}
+              </ScrollView>
+            </TVFocusZone>
           );
         }}
       </QueryState>
@@ -68,20 +71,20 @@ export default function TvDetail(): React.ReactElement {
 }
 
 const styles = StyleSheet.create({
+  scroll: { paddingBottom: spacing.xxl },
   play: {
     alignSelf: "flex-start",
     marginTop: spacing.md,
+    minHeight: 64,
     paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.md,
+    justifyContent: "center",
     borderRadius: 999,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 2,
-    borderColor: "transparent",
+    backgroundColor: colors.accent,
   },
-  playFocused: { backgroundColor: colors.accent },
-  playTxt: { ...typography.heading, color: colors.text },
+  playFocused: { backgroundColor: colors.hiveHover },
+  playTxt: { fontFamily: fonts.uiBold, fontSize: 28, color: colors.onHive },
   header: { flexDirection: "row", gap: spacing.xl, paddingVertical: spacing.xl, alignItems: "center" },
   meta: { flex: 1, gap: spacing.sm },
-  title: { ...typography.title },
-  sub: { ...typography.body, color: colors.textMuted },
+  title: { fontFamily: fonts.display, fontSize: 48, color: colors.text },
+  sub: { fontFamily: fonts.ui, fontSize: 28, color: colors.textMuted },
 });

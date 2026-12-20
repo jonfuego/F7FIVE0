@@ -1,0 +1,36 @@
+// The focus look every focusable thing on the TV shares: a scale-up, a 4 dp white ring and a soft
+// glow. The ring is always laid out (transparent at rest) so nothing shifts when focus arrives.
+import type { ViewStyle } from "react-native";
+
+import { colors } from "@/state/theme";
+import { TV_FOCUS } from "@/ui/tvFocus";
+
+export const TV_RING = {
+  scale: TV_FOCUS.scale,
+  width: TV_FOCUS.ringWidth,
+  color: TV_FOCUS.ringColor,
+  /** Hive-red glow behind a focused element (shadow colour is honoured by Android 9 and up). */
+  glow: colors.accent,
+} as const;
+
+/** Scale + border + glow for an element that has (or lacks) the remote's focus. */
+export function tvRing(focused: boolean): ViewStyle {
+  return {
+    transform: [{ scale: focused ? TV_RING.scale : 1 }],
+    borderWidth: TV_RING.width,
+    borderColor: focused ? TV_RING.color : "transparent",
+    elevation: focused ? 12 : 0,
+    shadowColor: TV_RING.glow,
+    shadowOpacity: focused ? 0.9 : 0,
+    shadowRadius: focused ? 16 : 0,
+    shadowOffset: { width: 0, height: 0 },
+  };
+}
+
+/** Ring for a TextInput or other element that already draws its own box. Same look, no scale. */
+export function tvFieldRing(focused: boolean): { borderWidth: number; borderColor: string } {
+  return {
+    borderWidth: TV_RING.width,
+    borderColor: focused ? TV_RING.color : "transparent",
+  };
+}

@@ -8,10 +8,12 @@ const login = readFileSync(join(__dirname, "..", "..", "app", "login.tsx"), "utf
 
 describe("sign-in screen on a TV", () => {
   it("draws a focus ring on the Sign in button and the passkey button", () => {
-    // The style callback of each button reads `focused` and applies the shared TV ring.
+    // The style callback of each button reads `focused` (Pressable's own, which a phone keyboard sets) or
+    // the remote's tracked focus (src/tv), and applies the shared TV ring. Pressable's own `focused`
+    // never turns true on the TV build (old architecture), which is why the tracked state was added.
     const callbacks = login.match(/style=\{\(\{ pressed, focused \}\) => \[ styles\.(button|passkeyButton),/g) ?? [];
     expect(callbacks).toHaveLength(2);
-    expect(login.match(/focused && styles\.focusRing/g) ?? []).toHaveLength(2);
+    expect(login.match(/\(focused \|\| (signInTv|passkeyTv)\.focused\) && styles\.focusRing/g) ?? []).toHaveLength(2);
     expect(login).toContain("focusRing: { borderWidth: TV_FOCUS.ringWidth, borderColor: TV_FOCUS.ringColor, transform: [{ scale: TV_FOCUS.scale }], }");
   });
 
