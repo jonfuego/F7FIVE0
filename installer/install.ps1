@@ -1089,7 +1089,7 @@ if ($haveWheels) {
     Info "installing the Python packages from the copy bundled with Setup (no download)"
     $pipRes = Invoke-PipLockInstall "bundled"
     if ($pipRes.Rc -ne 0) {
-        Warn "BUNDLED PACKAGE FAILURE — HASH MISMATCH POSSIBLE: check $($pipRes.Out) and $($pipRes.Err) before the online fallback; a hash mismatch means the supplied package is not trusted."
+        Warn "BUNDLED PACKAGE FAILURE - HASH MISMATCH POSSIBLE: check $($pipRes.Out) and $($pipRes.Err) before the online fallback; a hash mismatch means the supplied package is not trusted."
         Warn "The bundled Python packages did not install (pip exit $($pipRes.Rc)). Trying the hash-pinned internet install instead."
         $pipRes = $null
     }
