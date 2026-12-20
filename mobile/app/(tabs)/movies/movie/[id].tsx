@@ -1,3 +1,5 @@
+import TvMovieDetail from "@/screens/tv/MovieDetail";
+import { tvOr } from "@/screens/tv/tvOr";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -24,7 +26,7 @@ function formatTime(sec: number): string {
 
 /** Movie detail: poster, facts, overview, and Play / Resume. The movie id is
  * resolved to its first media file here, because /watch takes a media file id. */
-export default function MovieDetailScreen(): React.ReactElement {
+function MovieDetailScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const api = useApi();
@@ -218,3 +220,6 @@ const styles = StyleSheet.create({
   },
   castName: { fontFamily: fonts.uiMedium, fontSize: 13, color: colors.text, maxWidth: 140 },
 });
+
+/** The phone keeps the screen above; the TV build swaps in its own (src/screens/tv/MovieDetail.tv.tsx). */
+export default tvOr(MovieDetailScreen, TvMovieDetail);

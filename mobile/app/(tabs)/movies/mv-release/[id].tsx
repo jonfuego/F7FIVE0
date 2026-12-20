@@ -1,3 +1,5 @@
+import TvMusicVideoRelease from "@/screens/tv/MusicVideoRelease";
+import { tvOr } from "@/screens/tv/tvOr";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -11,7 +13,7 @@ import { Screen } from "@/ui/Screen";
 import { TrackRow } from "@/ui/TrackRow";
 
 /** Music video release: its videos; tapping one plays it full screen. */
-export default function MusicVideoReleaseScreen(): React.ReactElement {
+function MusicVideoReleaseScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const release = useMusicVideoRelease(id ?? "");
@@ -61,3 +63,6 @@ const styles = StyleSheet.create({
   title: { ...typography.heading, textAlign: "center" },
   sub: { ...typography.body, color: colors.textMuted },
 });
+
+/** The phone keeps the screen above; the TV build swaps in its own (src/screens/tv/MusicVideoRelease.tv.tsx). */
+export default tvOr(MusicVideoReleaseScreen, TvMusicVideoRelease);

@@ -13,12 +13,13 @@ describe("Home continue rail", () => {
   });
 });
 
-// The Android TV Home rail holds the same mixed items, so it follows the phone.
-const tvSource = readFileSync(join(__dirname, "..", "..", "..", "app-tv", "browse.tv.tsx"), "utf8");
+// The Android TV Home rail holds the same mixed items, so it follows the phone. The TV Home builds its
+// rows from src/tv/homeRows.ts, so the title is checked there.
+const tvRows = readFileSync(join(__dirname, "..", "..", "tv", "homeRows.ts"), "utf8");
 
 describe("TV continue rail", () => {
   it("is titled Continue, not Continue Watching", () => {
-    expect(tvSource).not.toMatch(/>Continue Watching</);
-    expect(tvSource).toMatch(/<Text style=\{styles\.rail\}>Continue<\/Text>/);
+    expect(tvRows).not.toContain("Continue Watching");
+    expect(tvRows).toContain('{ key: "continue", title: "Continue", wide: true, items: cont }');
   });
 });
