@@ -1,14 +1,15 @@
-// The focus look every focusable thing on the TV shares: a scale-up, a 4 dp white ring and a soft
-// glow. The ring is always laid out (transparent at rest) so nothing shifts when focus arrives.
+// The focus look every focusable thing on the TV shares: a small scale-up, a 3 dp white ring and a soft
+// glow. The numbers are in ./tvTheme. The ring is always laid out (transparent at rest) so nothing
+// shifts when focus arrives.
 import type { ViewStyle } from "react-native";
 
 import { colors } from "@/state/theme";
-import { TV_FOCUS } from "@/ui/tvFocus";
+import { TV_RING_STYLE } from "./tvTheme";
 
 export const TV_RING = {
-  scale: TV_FOCUS.scale,
-  width: TV_FOCUS.ringWidth,
-  color: TV_FOCUS.ringColor,
+  scale: TV_RING_STYLE.scale,
+  width: TV_RING_STYLE.width,
+  color: colors.focus,
   /** Hive-red glow behind a focused element (shadow colour is honoured by Android 9 and up). */
   glow: colors.accent,
 } as const;
@@ -19,10 +20,10 @@ export function tvRing(focused: boolean): ViewStyle {
     transform: [{ scale: focused ? TV_RING.scale : 1 }],
     borderWidth: TV_RING.width,
     borderColor: focused ? TV_RING.color : "transparent",
-    elevation: focused ? 12 : 0,
+    elevation: focused ? 6 : 0,
     shadowColor: TV_RING.glow,
-    shadowOpacity: focused ? 0.9 : 0,
-    shadowRadius: focused ? 16 : 0,
+    shadowOpacity: focused ? 0.8 : 0,
+    shadowRadius: focused ? 8 : 0,
     shadowOffset: { width: 0, height: 0 },
   };
 }
