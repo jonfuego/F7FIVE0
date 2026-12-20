@@ -3,7 +3,9 @@ import React from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { colors, fonts, spacing } from "@/state/theme";
+import { useFilterPanelSlot } from "@/tv/filterPanelContext";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_TYPE } from "@/tv/tvTheme";
 import { chipStyles } from "./ChipBar.tv";
 import { Icon } from "./Icon";
 import type { FilterOption, SortDir, SortOption } from "./sortFilter";
@@ -20,7 +22,7 @@ interface SortFilterBarProps<T> {
   filterLabel?: string;
 }
 
-/** TV variant of the sort and filter row: the same chips as the phone at 24 sp, each one a remote stop. */
+/** TV variant of the sort and filter row. Inside a hub or library page it is not drawn: its rows go to the Filter & sort panel. Without one, the same chips as the phone at 14 sp, each a remote stop. */
 export function SortFilterBar<T>({
   sorts,
   filters,
@@ -31,7 +33,31 @@ export function SortFilterBar<T>({
   onToggleDir,
   onFilterKey,
   filterLabel,
-}: SortFilterBarProps<T>): React.ReactElement {
+}: SortFilterBarProps<T>): React.ReactElement | null {
+  const hasFilters = !!filters && filters.length > 0;
+  const statusInPanel = useFilterPanelSlot(
+    "status",
+    hasFilters
+      ? {
+          slot: "status",
+          title: filterLabel ?? "Show",
+          options: [{ key: "all", label: "All" }, ...(filters ?? []).map((f) => ({ key: f.key, label: f.label }))],
+          value: filterKey ?? "all",
+          onSelect: (key) => onFilterKey(key === "all" ? null : key),
+        }
+      : null,
+  );
+  const sortInPanel = useFilterPanelSlot("sort", {
+    slot: "sort",
+    title: "Sort by",
+    options: sorts.map((s) => ({ key: s.key, label: s.label })),
+    value: sortKey,
+    onSelect: onSortKey,
+    dir,
+    onToggleDir,
+  });
+  // Inside a hub or library page the Filter & sort panel owns these rows; the screen draws none.
+  if (sortInPanel || statusInPanel) return null;
   const chip = (key: string, label: string, on: boolean, a11y: string, onPress: () => void) => (
     <TVPressable
       key={key}
@@ -64,7 +90,7 @@ export function SortFilterBar<T>({
           style={styles.dirBtn}
           focusStyle={chipStyles.focused}
         >
-          <Icon icon={dir === "asc" ? ArrowUp : ArrowDown} size={28} color={colors.text} />
+          <Icon icon={dir === "asc" ? ArrowUp : ArrowDown} size={TV_CONTROL.iconGlyph} color={colors.text} />
         </TVPressable>
       </ScrollView>
     </View>
@@ -74,6 +100,6 @@ export function SortFilterBar<T>({
 const styles = StyleSheet.create({
   wrap: { paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
   row: { gap: spacing.md, alignItems: "center", paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  lbl: { fontFamily: fonts.mono, fontSize: 22, letterSpacing: 2, color: colors.textMuted },
-  dirBtn: { width: 56, height: 56, borderRadius: 999, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" },
+  lbl: { fontFamily: fonts.mono, fontSize: TV_TYPE.caption, letterSpacing: 2, color: colors.textMuted },
+  dirBtn: { width: TV_CONTROL.chip, height: TV_CONTROL.chip, borderRadius: 999, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" },
 });

@@ -16,6 +16,7 @@ module.exports = {
       {
         tsconfig: {
           strict: true,
+          jsx: "react-jsx",
           esModuleInterop: true,
           skipLibCheck: true,
         },
