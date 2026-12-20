@@ -6,7 +6,6 @@ import { colors } from "@/state/theme";
 import { TVFocusZone } from "@/tv/TVFocusZone";
 import { useTVBack } from "@/tv/useTVBack";
 import { ChipBar, type ChipOption } from "./ChipBar.tv";
-import { PageTitle } from "./PageTitle";
 
 export interface HubSection extends ChipOption {
   title: string;
@@ -33,7 +32,6 @@ export function HubScreen({ selected, onSelect, sections, header }: HubScreenPro
   return (
     <SafeAreaView style={styles.safe} edges={["left", "right"]}>
       {header}
-      <PageTitle>{current.title}</PageTitle>
       <ChipBar
         label="Browse"
         options={sections.map(({ key, label }) => ({ key, label }))}
