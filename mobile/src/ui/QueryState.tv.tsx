@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { colors, fonts, spacing } from "@/state/theme";
 import { TVPressable } from "@/tv/TVPressable";
-import { TV_CONTROL, TV_TYPE } from "@/tv/tvTheme";
+import { TV_CONTROL, TV_TYPE, TV_WIDTH } from "@/tv/tvTheme";
 
 interface QueryStateProps<T> {
   isLoading: boolean;
@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl, gap: spacing.md, backgroundColor: colors.background },
   title: { fontFamily: fonts.uiBold, fontSize: TV_TYPE.heading, color: colors.text, textAlign: "center" },
   muted: { fontFamily: fonts.ui, fontSize: TV_TYPE.body, color: colors.textMuted, textAlign: "center" },
-  retry: { marginTop: spacing.md, minHeight: TV_CONTROL.button, minWidth: 120, paddingHorizontal: spacing.lg, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent, borderRadius: 999 },
+  retry: { marginTop: spacing.md, minHeight: TV_CONTROL.button, minWidth: TV_WIDTH.retryButton, paddingHorizontal: spacing.lg, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent, borderRadius: 999 },
   retryFocused: { backgroundColor: colors.hiveHover },
   retryText: { fontFamily: fonts.uiBold, fontSize: TV_TYPE.button, color: colors.onHive },
 });

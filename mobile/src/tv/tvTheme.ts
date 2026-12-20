@@ -100,7 +100,9 @@ export const TV_WIDTH = {
   /** The player's Up Next card. */
   upNext: 320,
   /** A value under a track button in the player. */
-  trackValue: 200,
+  trackValue: 140,
+  /** The Retry / Refresh button on an error or empty screen. */
+  retryButton: 120,
   /** The sign-in column. */
   form: 480,
   /** A paragraph of overview text. */
