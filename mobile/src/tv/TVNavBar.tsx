@@ -13,6 +13,7 @@ import { Icon } from "@/ui/Icon";
 import { tvNavItems } from "./backPolicy";
 import { TVNoFocus, TVFocusZone } from "./TVFocusZone";
 import { TVPressable } from "./TVPressable";
+import { TV_CONTROL, TV_TYPE } from "./tvTheme";
 import { useTVLayout } from "./useTVLayout";
 
 const ICONS = { index: Home, music: Music, movies: Film, search: Search } as const;
@@ -25,7 +26,7 @@ export function TVNavBar({ state, navigation }: BottomTabBarProps): React.ReactE
     <TVFocusZone style={styles.zone}>
       <View style={[styles.bar, { paddingHorizontal: insets.h, paddingTop: insets.v }]}>
         <TVNoFocus>
-          <HiveWordmark height={40} />
+          <HiveWordmark height={TV_CONTROL.logo} />
         </TVNoFocus>
         <TVFocusZone trap={["left", "right"]} style={styles.items}>
           {items.map((it) => {
@@ -45,8 +46,10 @@ export function TVNavBar({ state, navigation }: BottomTabBarProps): React.ReactE
                 style={[styles.item, on && styles.itemOn]}
                 focusStyle={styles.itemFocus}
               >
-                <Icon icon={ICONS[it.route as keyof typeof ICONS] ?? Home} size={28} color={on ? colors.onHive : colors.text} />
-                <Text style={[styles.label, on && styles.labelOn]}>{it.label}</Text>
+                <Icon icon={ICONS[it.route as keyof typeof ICONS] ?? Home} size={TV_CONTROL.navIcon} color={on ? colors.onHive : colors.text} />
+                <Text style={[styles.label, on && styles.labelOn]} numberOfLines={1}>
+                  {it.label}
+                </Text>
               </TVPressable>
             );
           })}
@@ -65,18 +68,19 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.sm,
     backgroundColor: colors.background,
   },
-  items: { flex: 0, flexDirection: "row", alignItems: "center", gap: spacing.md },
+  items: { flex: 0, flexShrink: 0, flexDirection: "row", alignItems: "center", gap: spacing.sm },
   item: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+    flexShrink: 0,
+    minHeight: TV_CONTROL.nav,
+    paddingHorizontal: spacing.md,
     borderRadius: 999,
     backgroundColor: colors.surface,
   },
   itemOn: { backgroundColor: colors.accent },
   itemFocus: { backgroundColor: colors.surfaceHi },
-  label: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text },
+  label: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.nav, color: colors.text },
   labelOn: { color: colors.onHive },
 });
