@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { atLeast, TV_MIN } from "@/tv/sizes";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_TYPE } from "@/tv/tvTheme";
 import { Artwork } from "./Artwork";
 
 interface TileProps {
@@ -60,8 +61,8 @@ export function Tile({
 }
 
 const styles = StyleSheet.create({
-  tile: { padding: spacing.sm - 4, marginBottom: spacing.md, borderRadius: radius.md, alignItems: "center" },
+  tile: { padding: spacing.sm - 4, marginBottom: spacing.sm, borderRadius: radius.md, alignItems: "center" },
   focused: { backgroundColor: colors.surfaceAlt },
-  title: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text, marginTop: spacing.xs },
-  subtitle: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+  title: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.body, color: colors.text, marginTop: spacing.xs },
+  subtitle: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

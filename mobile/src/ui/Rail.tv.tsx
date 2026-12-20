@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { colors, fonts, spacing } from "@/state/theme";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_TYPE } from "@/tv/tvTheme";
 import { Icon } from "./Icon";
 
 interface RailProps {
@@ -32,7 +33,7 @@ export function Rail({ title, onSeeAll, children }: RailProps): React.ReactEleme
             focusStyle={styles.moreFocused}
           >
             <Text style={styles.moreText}>See all</Text>
-            <Icon icon={ChevronRight} size={32} color={colors.text} />
+            <Icon icon={ChevronRight} size={TV_CONTROL.iconGlyph} color={colors.text} />
           </TVPressable>
         ) : null}
       </ScrollView>
@@ -42,18 +43,18 @@ export function Rail({ title, onSeeAll, children }: RailProps): React.ReactEleme
 
 const styles = StyleSheet.create({
   wrap: { marginTop: spacing.lg },
-  title: { fontFamily: fonts.display, fontSize: 36, letterSpacing: 1, color: colors.text, marginBottom: spacing.sm },
+  title: { fontFamily: fonts.display, fontSize: TV_TYPE.heading, letterSpacing: 1, color: colors.text, marginBottom: spacing.sm },
   row: { gap: spacing.lg, paddingVertical: spacing.md, paddingHorizontal: spacing.sm, alignItems: "flex-start" },
   more: {
     alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
-    minHeight: 64,
-    paddingHorizontal: spacing.xl,
+    minHeight: TV_CONTROL.button,
+    paddingHorizontal: spacing.lg,
     borderRadius: 999,
     backgroundColor: colors.surface,
   },
   moreFocused: { backgroundColor: colors.surfaceHi },
-  moreText: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text },
+  moreText: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.button, color: colors.text },
 });

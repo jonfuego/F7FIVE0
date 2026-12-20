@@ -5,7 +5,8 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAlbums, useContinueWatching, useMovies, useOnDeck, useRecent, useShows } from "@/api/queries";
 import { colors, fonts, spacing } from "@/state/theme";
 import { buildRails, createInfoStore, initialFocus, itemInfo, type FocusSpot, type InfoStore, type Rail, type RailItem } from "@/tv/homeRows";
-import { TV_TYPE } from "@/tv/layout";
+import { TV_GRID_GAP, TV_TYPE } from "@/tv/layout";
+import { TV_POSTER } from "@/tv/tvTheme";
 import { TVFocusZone } from "@/tv/TVFocusZone";
 import { TVInfoPanel } from "@/tv/TVInfoPanel";
 import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard.tv";
@@ -106,7 +107,7 @@ function HomeCard({
         artPath={item.artPath}
         positionSec={item.positionSec}
         durationSec={item.durationSec}
-        width={360}
+        width={TV_POSTER.wide}
         hasTVPreferredFocus={preferred}
         onFocusGain={onFocused}
         onPress={onOpen}
@@ -119,7 +120,7 @@ function HomeCard({
         title={item.title}
         subtitle={item.subtitle}
         artPath={item.artPath}
-        size={200}
+        size={TV_POSTER.tile}
         hasTVPreferredFocus={preferred}
         onFocusGain={onFocused}
         onPress={onOpen}
@@ -131,7 +132,7 @@ function HomeCard({
       title={item.title}
       meta={item.subtitle}
       artPath={item.artPath}
-      width={200}
+      width={TV_POSTER.row}
       hasTVPreferredFocus={preferred}
       onFocusGain={onFocused}
       onPress={onOpen}
@@ -140,8 +141,8 @@ function HomeCard({
 }
 
 const styles = StyleSheet.create({
-  content: { paddingBottom: spacing.xxl * 2 },
+  content: { paddingBottom: spacing.xl },
   rail: { marginBottom: spacing.md },
-  railTitle: { fontFamily: fonts.display, fontSize: TV_TYPE.heading + 4, letterSpacing: 1, color: colors.text, marginBottom: spacing.xs },
-  row: { gap: spacing.lg, paddingVertical: spacing.md, paddingHorizontal: spacing.xs },
+  railTitle: { fontFamily: fonts.display, fontSize: TV_TYPE.heading, letterSpacing: 1, color: colors.text, marginBottom: spacing.xs },
+  row: { gap: TV_GRID_GAP, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
 });

@@ -7,6 +7,7 @@ import { useApi } from "@/state/auth";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { atLeast, TV_MIN } from "@/tv/sizes";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_RING_STYLE, TV_TYPE } from "@/tv/tvTheme";
 import { Icon } from "./Icon";
 
 interface ContinueWatchingCardProps {
@@ -65,7 +66,7 @@ export function ContinueWatchingCard({
       onFocusGain={onFocusGain}
       accessibilityRole="button"
       accessibilityLabel={left ? `${title}, ${left}` : title}
-      style={[styles.card, { width: width + 8 }]}
+      style={[styles.card, { width: width + TV_RING_STYLE.room }]}
       focusStyle={styles.focused}
     >
       <View style={[styles.frame, frame]}>
@@ -79,11 +80,11 @@ export function ContinueWatchingCard({
           />
         ) : (
           <View style={[styles.placeholder, frame]}>
-            <Icon icon={PlayCircle} size={64} color={colors.textFaint} />
+            <Icon icon={PlayCircle} size={TV_CONTROL.rowArt} color={colors.textFaint} />
           </View>
         )}
         <View style={styles.overlay}>
-          <Icon icon={Play} size={30} color={colors.background} fill />
+          <Icon icon={Play} size={Math.round(TV_CONTROL.playDisc * 0.55)} color={colors.background} fill />
         </View>
         {left ? <Text style={styles.badge}>{left}</Text> : null}
         {pct > 0 ? (
@@ -105,7 +106,7 @@ export function ContinueWatchingCard({
 }
 
 const styles = StyleSheet.create({
-  card: { marginBottom: spacing.md, borderRadius: radius.md },
+  card: { marginBottom: spacing.sm, borderRadius: radius.md },
   focused: { backgroundColor: colors.surfaceAlt },
   frame: { borderRadius: radius.sm, overflow: "hidden", backgroundColor: colors.surfaceAlt },
   art: { position: "absolute", left: 0, top: 0 },
@@ -114,26 +115,26 @@ const styles = StyleSheet.create({
     position: "absolute",
     alignSelf: "center",
     top: "50%",
-    marginTop: -28,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    marginTop: -TV_CONTROL.playDisc / 2,
+    width: TV_CONTROL.playDisc,
+    height: TV_CONTROL.playDisc,
+    borderRadius: TV_CONTROL.playDisc / 2,
     backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
   badge: {
     position: "absolute",
-    left: 10,
-    bottom: 12,
+    left: 6,
+    bottom: 8,
     fontFamily: fonts.uiSemiBold,
-    fontSize: 22,
+    fontSize: TV_TYPE.caption,
     color: colors.text,
     textShadowColor: "rgba(0,0,0,0.9)",
     textShadowRadius: 4,
   },
-  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 6, backgroundColor: "rgba(0,0,0,0.5)" },
-  progressFill: { height: 6, backgroundColor: colors.accent },
-  title: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text, marginTop: spacing.xs },
-  subtitle: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 4, backgroundColor: "rgba(0,0,0,0.5)" },
+  progressFill: { height: 4, backgroundColor: colors.accent },
+  title: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.body, color: colors.text, marginTop: spacing.xs },
+  subtitle: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

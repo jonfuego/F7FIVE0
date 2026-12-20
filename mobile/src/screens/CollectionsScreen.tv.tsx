@@ -5,7 +5,9 @@ import { ActivityIndicator, FlatList, StyleSheet, Text, View } from "react-nativ
 import { useMovies } from "@/api/queries";
 import { useApi } from "@/state/auth";
 import { colors, fonts, spacing } from "@/state/theme";
-import { TV_MIN } from "@/tv/sizes";
+import { TV_GRID_GAP } from "@/tv/layout";
+import { useTVLayout } from "@/tv/useTVLayout";
+import { TV_CONTROL, TV_RING_STYLE, TV_TYPE } from "@/tv/tvTheme";
 import { TVFocusZone } from "@/tv/TVFocusZone";
 import { TVPressable } from "@/tv/TVPressable";
 import { useTVBack } from "@/tv/useTVBack";
@@ -23,8 +25,6 @@ type CollectionSummary = {
 
 type CollectionDetail = CollectionSummary & { items: { entity_kind: string; entity_id: string; sort_order: number }[] };
 
-const COLUMNS = 5;
-
 /** TV Collections: a grid of large, focusable collection cards. The phone opens a collection on a route
  * the app does not have (the tap lands on Not found); on the TV a collection opens in place as a grid of
  * its movie posters, and Back closes it to the list before it leaves the screen. */
@@ -32,6 +32,7 @@ export default function CollectionsScreen(): React.ReactElement {
   const api = useApi();
   const router = useRouter();
   const movies = useMovies();
+  const { columns, itemWidth } = useTVLayout();
   const [collections, setCollections] = useState<CollectionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<CollectionDetail | null>(null);
@@ -110,7 +111,7 @@ export default function CollectionsScreen(): React.ReactElement {
         <FlatList
           data={openMovies}
           keyExtractor={(m) => m.id}
-          numColumns={COLUMNS}
+          numColumns={columns}
           contentContainerStyle={styles.grid}
           columnWrapperStyle={styles.row}
           renderItem={({ item, index }) => (
@@ -118,7 +119,7 @@ export default function CollectionsScreen(): React.ReactElement {
               title={item.title}
               meta={item.year ? String(item.year) : undefined}
               artPath={item.poster_path}
-              width={TV_MIN.poster}
+              width={itemWidth}
               onPress={() => router.push(`/movies/movie/${item.id}`)}
               hasTVPreferredFocus={index === 0}
             />
@@ -141,7 +142,7 @@ export default function CollectionsScreen(): React.ReactElement {
       <FlatList
         data={collections}
         keyExtractor={(c) => c.id}
-        numColumns={COLUMNS}
+        numColumns={columns}
         contentContainerStyle={styles.grid}
         columnWrapperStyle={styles.row}
         renderItem={({ item, index }) => (
@@ -151,10 +152,10 @@ export default function CollectionsScreen(): React.ReactElement {
             accessibilityLabel={`${item.name}, ${item.item_count} ${item.item_count === 1 ? "movie" : "movies"}`}
             onPress={() => void openCollection(item)}
             disabled={opening !== null}
-            style={styles.card}
+            style={[styles.card, { width: itemWidth + TV_RING_STYLE.room }]}
             focusStyle={styles.cardFocused}
           >
-            <View style={styles.poster}>
+            <View style={[styles.poster, { width: itemWidth, height: Math.round(itemWidth * 1.5) }]}>
               <Text style={styles.posterInitial}>{item.name.charAt(0).toUpperCase()}</Text>
             </View>
             <Text style={styles.name} numberOfLines={2}>
@@ -172,16 +173,16 @@ export default function CollectionsScreen(): React.ReactElement {
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.lg, backgroundColor: colors.background },
-  heading: { fontFamily: fonts.display, fontSize: 40, color: colors.text, paddingVertical: spacing.md },
-  error: { fontFamily: fonts.ui, fontSize: 26, color: colors.hiveText },
-  button: { minHeight: 64, paddingHorizontal: spacing.xl, borderRadius: 999, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
-  buttonText: { fontFamily: fonts.uiBold, fontSize: 26, color: colors.onHive },
+  heading: { fontFamily: fonts.display, fontSize: TV_TYPE.title, color: colors.text, paddingVertical: spacing.md },
+  error: { fontFamily: fonts.ui, fontSize: TV_TYPE.button, color: colors.hiveText },
+  button: { minHeight: TV_CONTROL.button, paddingHorizontal: spacing.lg, borderRadius: 999, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
+  buttonText: { fontFamily: fonts.uiBold, fontSize: TV_TYPE.button, color: colors.onHive },
   grid: { paddingBottom: spacing.xxl, paddingTop: spacing.sm },
-  row: { gap: spacing.lg },
-  card: { width: TV_MIN.poster + 8, marginBottom: spacing.lg, borderRadius: 4 },
+  row: { gap: TV_GRID_GAP },
+  card: { marginBottom: spacing.sm, borderRadius: 4 },
   cardFocused: { backgroundColor: colors.surfaceAlt },
-  poster: { width: TV_MIN.poster, height: Math.round(TV_MIN.poster * 1.5), backgroundColor: colors.surfaceAlt, borderRadius: 4, alignItems: "center", justifyContent: "center" },
-  posterInitial: { fontFamily: fonts.display, fontSize: 72, color: colors.textMuted },
-  name: { fontFamily: fonts.uiBold, fontSize: 24, color: colors.text, marginTop: spacing.xs },
-  count: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+  poster: { backgroundColor: colors.surfaceAlt, borderRadius: 4, alignItems: "center", justifyContent: "center" },
+  posterInitial: { fontFamily: fonts.display, fontSize: TV_TYPE.display, color: colors.textMuted },
+  name: { fontFamily: fonts.uiBold, fontSize: TV_TYPE.body, color: colors.text, marginTop: spacing.xs },
+  count: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

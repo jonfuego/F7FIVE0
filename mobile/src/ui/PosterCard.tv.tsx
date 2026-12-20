@@ -7,6 +7,7 @@ import { useApi } from "@/state/auth";
 import { colors, fonts, radius, spacing } from "@/state/theme";
 import { atLeast, TV_MIN } from "@/tv/sizes";
 import { TVPressable } from "@/tv/TVPressable";
+import { TV_CONTROL, TV_RING_STYLE, TV_TYPE } from "@/tv/tvTheme";
 import { Icon } from "./Icon";
 
 interface PosterCardProps {
@@ -70,7 +71,7 @@ export function PosterCard({
       onFocusGain={onFocusGain}
       accessibilityRole="button"
       accessibilityLabel={meta ? `${title}, ${meta}` : title}
-      style={[styles.card, { width: width + 8 }]}
+      style={[styles.card, { width: width + TV_RING_STYLE.room }]}
       focusStyle={styles.focused}
     >
       <View style={[styles.frame, frame]}>
@@ -89,7 +90,7 @@ export function PosterCard({
         )}
         {watched ? (
           <View style={styles.check}>
-            <Icon icon={Check} size={22} color={colors.background} />
+            <Icon icon={Check} size={Math.round(TV_CONTROL.badge * 0.6)} color={colors.background} />
           </View>
         ) : null}
         {pct > 0 ? (
@@ -111,24 +112,24 @@ export function PosterCard({
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 0, marginBottom: spacing.md, borderRadius: radius.md },
+  card: { padding: 0, marginBottom: spacing.sm, borderRadius: radius.md },
   focused: { backgroundColor: colors.surfaceAlt },
   frame: { overflow: "hidden" },
   art: { position: "absolute", left: 0, top: 0 },
   placeholder: { alignItems: "center", justifyContent: "center" },
   check: {
     position: "absolute",
-    top: 8,
-    right: 8,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    top: 4,
+    right: 4,
+    width: TV_CONTROL.badge,
+    height: TV_CONTROL.badge,
+    borderRadius: TV_CONTROL.badge / 2,
     backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
-  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 6, backgroundColor: "rgba(0,0,0,0.5)" },
-  progressFill: { height: 6, backgroundColor: colors.accent },
-  title: { fontFamily: fonts.uiSemiBold, fontSize: 24, color: colors.text, marginTop: spacing.xs },
-  meta: { fontFamily: fonts.ui, fontSize: 22, color: colors.textMuted },
+  progressTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 4, backgroundColor: "rgba(0,0,0,0.5)" },
+  progressFill: { height: 4, backgroundColor: colors.accent },
+  title: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.body, color: colors.text, marginTop: spacing.xs },
+  meta: { fontFamily: fonts.ui, fontSize: TV_TYPE.caption, color: colors.textMuted },
 });

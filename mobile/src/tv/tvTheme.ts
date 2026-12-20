@@ -116,7 +116,7 @@ export const TV_WIDTH = {
 /** Heights that belong to one screen. */
 export const TV_HEIGHT = {
   /** The details panel above the Home rows. */
-  infoPanel: 104,
+  infoPanel: 112,
   /** The key art behind a detail screen. */
   backdrop: 220,
   /** The player's play button. */

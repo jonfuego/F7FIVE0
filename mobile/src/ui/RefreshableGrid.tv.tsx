@@ -43,6 +43,6 @@ export function RefreshableGrid<T>({
 }
 
 const styles = StyleSheet.create({
-  content: { paddingBottom: spacing.xxl * 2, paddingTop: spacing.md },
+  content: { paddingBottom: spacing.xl, paddingTop: spacing.xs },
   column: { justifyContent: "flex-start", gap: TV_GRID_GAP },
 });

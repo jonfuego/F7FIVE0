@@ -5,9 +5,10 @@ import { StyleSheet, Text, View } from "react-native";
 
 import { colors, fonts, spacing } from "@/state/theme";
 import { TV_READING_MAX_WIDTH, TV_TYPE } from "./layout";
+import { TV_HEIGHT } from "./tvTheme";
 import type { InfoStore } from "./homeRows";
 
-export const INFO_PANEL_HEIGHT = 230;
+export const INFO_PANEL_HEIGHT = TV_HEIGHT.infoPanel;
 
 export function TVInfoPanel({ store, fallbackTitle }: { store: InfoStore; fallbackTitle: string }): React.ReactElement {
   const info = useSyncExternalStore(store.subscribe, store.get);
@@ -22,7 +23,7 @@ export function TVInfoPanel({ store, fallbackTitle }: { store: InfoStore; fallba
         </Text>
       ) : null}
       {info?.overview ? (
-        <Text style={styles.overview} numberOfLines={3}>
+        <Text style={styles.overview} numberOfLines={2}>
           {info.overview}
         </Text>
       ) : null}
@@ -31,8 +32,8 @@ export function TVInfoPanel({ store, fallbackTitle }: { store: InfoStore; fallba
 }
 
 const styles = StyleSheet.create({
-  panel: { height: INFO_PANEL_HEIGHT, justifyContent: "flex-end", paddingBottom: spacing.md, gap: spacing.xs },
-  title: { fontFamily: fonts.display, fontSize: TV_TYPE.display, color: colors.text },
-  meta: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.heading, color: colors.hiveText },
+  panel: { height: INFO_PANEL_HEIGHT, justifyContent: "flex-end", paddingBottom: spacing.sm, gap: spacing.xs },
+  title: { fontFamily: fonts.display, fontSize: TV_TYPE.title, color: colors.text },
+  meta: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.nav, color: colors.hiveText },
   overview: { fontFamily: fonts.ui, fontSize: TV_TYPE.body, color: colors.textMuted, maxWidth: TV_READING_MAX_WIDTH },
 });
