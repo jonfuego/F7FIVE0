@@ -1,4 +1,4 @@
-# Pester test: every installer\*.ps1 and scripts\*.ps1 is ASCII-only or starts
+# Pester test: every .ps1, .psm1 and .psd1 under installer\ (tests\ included) and every scripts\*.ps1 is ASCII-only or starts
 # with a UTF-8 BOM. Windows PowerShell 5.1 reads a BOM-less file as the ANSI
 # code page, so a UTF-8 em dash inside a string ends the string and the file
 # stops parsing (install.ps1 line 1092 in 2aa915d: 9 parse errors).
@@ -21,7 +21,7 @@ function Get-NonAsciiReport([string]$path) {
 }
 
 $root = Join-Path $PSScriptRoot "..\.."
-$files = @(Get-ChildItem -Path (Join-Path $root "installer\*.ps1"), (Join-Path $root "scripts\*.ps1") -File)
+$files = @(Get-ChildItem -Path (Join-Path $root "installer") -Recurse -File -Include "*.ps1", "*.psm1", "*.psd1") + @(Get-ChildItem -Path (Join-Path $root "scripts\*.ps1") -File)
 
 Describe "PowerShell scripts are safe for Windows PowerShell 5.1" {
     It "finds the installer and release scripts" {
