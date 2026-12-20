@@ -210,3 +210,72 @@ test("main fails when the audit gives no usable report", () => {
     console.error = error;
   }
 });
+
+// S-2 (Sentinel gate v2): the tar exception must cover only the @expo/cli > tar chain, not
+// "tar" wherever it turns up.
+const CLI_TAR = "node_modules/@expo/cli/node_modules/tar";
+const tarReport = (nodes) => ({
+  vulnerabilities: {
+    tar: { nodes, via: [advisory(90, "tar", "high", "GHSA-tar0-tar0-tar0")] },
+    "@expo/cli": { nodes: ["node_modules/@expo/cli"], via: ["tar"] },
+  },
+});
+const tarScoped = () => ({
+  package: "tar",
+  reason: "Build machine only: expo -> @expo/cli -> tar; no fixed 7.x",
+  scope: "build",
+  expires: "2026-12-31",
+  nodes: [CLI_TAR],
+});
+
+test("parseAdvisories records where the package is installed", () => {
+  const [a] = parseAdvisories(tarReport([CLI_TAR]));
+  assert.deepEqual(a.nodes, [CLI_TAR]);
+  assert.deepEqual(parseAdvisories({ vulnerabilities: { x: { via: [advisory(1, "x", "high", "GHSA-xxxx-xxxx-xxxx")] } } })[0].nodes, []);
+});
+
+test("an exception with nodes covers the listed install path only", () => {
+  const { exceptions, errors } = loadExceptions({ exceptions: [tarScoped()] });
+  assert.deepEqual(errors, []);
+  const at = (nodes) => evaluate(parseAdvisories(tarReport(nodes)), exceptions, "2026-12-19");
+  assert.equal(at([CLI_TAR]).failures.length, 0);
+  assert.equal(at([CLI_TAR]).accepted.length, 1);
+  // A second tar copy (a runtime chain, say) is not covered by the @expo/cli review.
+  assert.equal(at(["node_modules/tar"]).failures.length, 1);
+  assert.equal(at([CLI_TAR, "node_modules/some-app/node_modules/tar"]).failures.length, 1);
+  // A report that names no location is not covered either.
+  assert.equal(at([]).failures.length, 1);
+});
+
+test("loadExceptions rejects a bad nodes list", () => {
+  for (const nodes of [[], "node_modules/tar", [""], [7]]) {
+    const { errors } = loadExceptions({ exceptions: [{ ...tarScoped(), nodes }] });
+    assert.ok(errors.some((e) => /nodes must be/.test(e)), JSON.stringify(nodes));
+  }
+});
+
+test("the shipped mobile tar exception is tied to @expo/cli's tar and nothing else", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const doc = JSON.parse(fs.readFileSync(path.join(root, "mobile", "npm-audit-exceptions.json"), "utf8"));
+  const tar = loadExceptions(doc).exceptions.filter((e) => e.package === "tar");
+  assert.equal(tar.length, 1);
+  assert.deepEqual(tar[0].nodes, [CLI_TAR]);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-gate-"));
+  const run = (nodes) => {
+    const file = path.join(dir, `tar-${nodes.length}-${nodes[0] || "none"}`.replace(/[^\w.-]/g, "_") + ".json");
+    fs.writeFileSync(file, JSON.stringify(tarReport(nodes)));
+    const { log, error } = console;
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      return main(["mobile", "--audit-json", file, "--today", "2026-12-19"]);
+    } finally {
+      console.log = log;
+      console.error = error;
+    }
+  };
+  assert.equal(run([CLI_TAR]), 0, "the @expo/cli chain stays excepted");
+  assert.equal(run(["node_modules/tar"]), 1, "a top-level tar copy is not excepted");
+  assert.equal(run([CLI_TAR, "node_modules/expo-router/node_modules/tar"]), 1, "a second copy is not excepted");
+});

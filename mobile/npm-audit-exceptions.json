@@ -38,6 +38,7 @@
     },
     {
       "package": "tar",
+      "nodes": ["node_modules/@expo/cli/node_modules/tar"],
       "reason": "Build machine only: the single chain is expo -> @expo/cli 54.0.27 -> tar, which extracts the Expo template tarball during `expo prebuild`; no fixed 7.x; tar 8 breaks expo prebuild. Every advisory on tar 7.5.24 (the newest 7.x, pinned by the @expo/cli override) is fixed only in 8.x, and @expo/cli declares tar ^7.5.2: tar 8.1.10 fails there with 'TypeError: extract needs input or file' (npm.js extractNpmTarballAsync), found on 2026-12-19 when 1.0.26 prebuild stopped. The extracted input is Expo's own template from the npm registry, not user data. Retires with the Expo SDK upgrade (an @expo/cli that supports tar 8).",
       "scope": "build",
       "expires": "2027-01-06"

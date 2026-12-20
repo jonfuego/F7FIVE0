@@ -11,6 +11,8 @@
 //       { "advisory": "GHSA-xxxx-xxxx-xxxx",   // or "package": "name" for every advisory in a package
 //         "package": "name",                     // optional label when "advisory" is given
 //         "reason": "why it is accepted for now",
+//         "nodes": ["node_modules/a/node_modules/name"], // optional: only these install paths are covered;
+//                                                        // a copy anywhere else fails the gate
 //         "scope": "runtime" | "build",          // runtime = ships in the app; build = dev machine tooling
 //         "expires": "YYYY-MM-DD" } ] }          // on or before 2027-01-06
 //
@@ -58,11 +60,19 @@ export function parseAdvisories(report) {
           severity: String(via.severity || "").toLowerCase(),
           title: via.title || "",
           range: via.range || "",
+          nodes: new Set(),
         });
       }
+      // Where the affected package is installed (npm's `nodes`, lock-style paths such as
+      // node_modules/@expo/cli/node_modules/tar). An advisory seen under several packages
+      // collects every location.
+      const owner = vulnerabilities[via.name || pkg] || vuln;
+      for (const n of owner.nodes || []) found.get(id).nodes.add(String(n));
     }
   }
-  return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return [...found.values()]
+    .map((a) => ({ ...a, nodes: [...a.nodes].sort() }))
+    .sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /** Validate an exceptions document. Returns { exceptions, errors }. */
@@ -82,20 +92,35 @@ export function loadExceptions(doc) {
     } else if (e.expires > HARD_EXPIRY) {
       errors.push(`${label}: expires ${e.expires} is after the hard cap ${HARD_EXPIRY}`);
     }
+    let nodes = null;
+    if (e.nodes !== undefined) {
+      if (!Array.isArray(e.nodes) || e.nodes.length === 0 || !e.nodes.every((n) => typeof n === "string" && n.trim())) {
+        errors.push(`${label}: nodes must be a non-empty array of install paths`);
+      } else {
+        nodes = e.nodes.map((n) => n.trim());
+      }
+    }
     exceptions.push({
       advisory: e.advisory ? String(e.advisory).toUpperCase() : null,
       package: e.package ? String(e.package) : null,
       reason: String(e.reason || ""),
       scope: e.scope,
       expires: String(e.expires || ""),
+      nodes,
     });
   });
   return { exceptions, errors };
 }
 
+// An exception with `nodes` covers an advisory only while every place that advisory's package
+// is installed (npm audit's `nodes`) is on the list. A second copy somewhere else, or a report
+// that names no location, is not covered and fails the gate until it is reviewed on its own.
 function matches(exception, advisory) {
-  if (exception.advisory) return exception.advisory === advisory.id;
-  return exception.package === advisory.package;
+  const same = exception.advisory ? exception.advisory === advisory.id : exception.package === advisory.package;
+  if (!same) return false;
+  if (!exception.nodes) return true;
+  const where = advisory.nodes || [];
+  return where.length > 0 && where.every((n) => exception.nodes.includes(n));
 }
 
 /** Decide the gate. `today` is YYYY-MM-DD. */

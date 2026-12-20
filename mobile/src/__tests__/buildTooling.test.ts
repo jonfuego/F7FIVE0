@@ -11,6 +11,8 @@ const pkg = JSON.parse(readFileSync(join(mobile, "package.json"), "utf8"));
 const lock = JSON.parse(readFileSync(join(mobile, "package-lock.json"), "utf8"));
 const exceptions = JSON.parse(readFileSync(join(mobile, "npm-audit-exceptions.json"), "utf8"));
 
+const CLI_TAR = "node_modules/@expo/cli/node_modules/tar";
+
 describe("tar for @expo/cli", () => {
   it("does not force one tar version across the whole tree", () => {
     expect(pkg.overrides.tar).toBeUndefined();
@@ -20,13 +22,14 @@ describe("tar for @expo/cli", () => {
     expect(pkg.overrides["@expo/cli"].tar).toMatch(/^7\.\d+\.\d+$/);
   });
 
-  it("locks every tar copy at 7.x", () => {
-    const copies = Object.entries(lock.packages as Record<string, { version: string }>).filter(
-      ([name]) => name === "node_modules/tar" || name.endsWith("/node_modules/tar"),
-    );
-    expect(copies.length).toBeGreaterThan(0);
-    for (const [, entry] of copies) expect(entry.version).toMatch(/^7\./);
-    expect(lock.packages["node_modules/@expo/cli/node_modules/tar"].version).toBe(pkg.overrides["@expo/cli"].tar);
+  it("locks exactly one tar copy, under @expo/cli, at the pinned 7.x", () => {
+    // The tar build exception covers only this chain. A second tar copy (any version, any
+    // parent) must fail here so it gets its own review instead of riding on the exception.
+    const packages = lock.packages as Record<string, { version: string }>;
+    const copies = Object.keys(packages).filter((name) => name === "node_modules/tar" || name.endsWith("/node_modules/tar"));
+    expect(copies).toEqual([CLI_TAR]);
+    expect(packages[CLI_TAR].version).toMatch(/^7\./);
+    expect(packages[CLI_TAR].version).toBe(pkg.overrides["@expo/cli"].tar);
   });
 
   it("resolves tar 7 from @expo/cli in the installed tree", () => {
@@ -42,5 +45,10 @@ describe("tar for @expo/cli", () => {
     expect(entry.scope).toBe("build");
     expect(entry.reason).toContain("no fixed 7.x; tar 8 breaks expo prebuild");
     expect(entry.reason).toContain("@expo/cli");
+  });
+
+  it("ties the exception to the @expo/cli install path, not to the name tar", () => {
+    const entry = exceptions.exceptions.find((e: { package?: string }) => e.package === "tar");
+    expect(entry.nodes).toEqual([CLI_TAR]);
   });
 });
