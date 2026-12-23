@@ -28,7 +28,7 @@ from app.models.request import (
     STATUS_DENIED, STATUS_PENDING,
 )
 from app.models.tv import Series
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.services.arr._base import ArrClientError
 from app.services.arr.radarr import RadarrClient
 from app.services.arr.sonarr import SonarrClient
@@ -82,6 +82,38 @@ def _to_out(req: Request, *, requested_by: Optional[str] = None) -> RequestOut:
     out = RequestOut.model_validate(req)
     out.requested_by = requested_by
     return out
+
+
+def _add_to_arr(req: Request) -> None:
+    """Add the requested title to Radarr or Sonarr with the saved quality profile
+    and root folder. An unset pair is a 422 (HTTPException) so a misconfigured
+    deploy fails loudly; an *arr error is raised as ArrClientError."""
+    app_name = "radarr" if req.kind == KIND_MOVIE else "sonarr"
+    profile = arr_settings.quality_profile_id(app_name)
+    root = arr_settings.root_folder(app_name)
+    if not profile or not root:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{app_name}_quality_profile_id / {app_name}_root_folder not configured",
+        )
+    if req.kind == KIND_MOVIE:
+        with RadarrClient(*arr_settings.creds("radarr")) as rc:
+            rc.add_movie(int(req.external_id), profile, root)
+    else:
+        with SonarrClient(*arr_settings.creds("sonarr")) as sc:
+            sc.add_series(int(req.external_id), profile, root)
+
+
+def _approve_in_arr(db: Session, req: Request) -> None:
+    """Add to the *arr, then mark approved. On any failure the status stays as it
+    was (the 422 / 502 propagates before anything is written)."""
+    try:
+        _add_to_arr(req)
+    except ArrClientError as exc:
+        raise HTTPException(status_code=502, detail=f"arr_add_failed: {exc}")
+    req.status = STATUS_APPROVED
+    db.commit()
+    db.refresh(req)
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +214,10 @@ def create_request(
         db.rollback()
         raise HTTPException(status_code=409, detail="already_requested")
     db.refresh(req)
+    if user.role == UserRole.admin:
+        # An admin's own request needs no approval: add it now. If the *arr
+        # refuses, the error goes back and the row stays pending in the queue.
+        _approve_in_arr(db, req)
     return _to_out(req)
 
 
@@ -240,37 +276,7 @@ def approve_request(
     if req.status != STATUS_PENDING:
         raise HTTPException(status_code=409, detail=f"request_not_pending: {req.status}")
 
-    try:
-        if req.kind == KIND_MOVIE:
-            if not arr_settings.quality_profile_id("radarr") or not arr_settings.root_folder("radarr"):
-                raise HTTPException(
-                    status_code=422,
-                    detail="radarr_quality_profile_id / radarr_root_folder not configured",
-                )
-            with RadarrClient(*arr_settings.creds("radarr")) as rc:
-                rc.add_movie(
-                    int(req.external_id),
-                    arr_settings.quality_profile_id("radarr"),
-                    arr_settings.root_folder("radarr"),
-                )
-        else:
-            if not arr_settings.quality_profile_id("sonarr") or not arr_settings.root_folder("sonarr"):
-                raise HTTPException(
-                    status_code=422,
-                    detail="sonarr_quality_profile_id / sonarr_root_folder not configured",
-                )
-            with SonarrClient(*arr_settings.creds("sonarr")) as sc:
-                sc.add_series(
-                    int(req.external_id),
-                    arr_settings.quality_profile_id("sonarr"),
-                    arr_settings.root_folder("sonarr"),
-                )
-    except ArrClientError as exc:
-        raise HTTPException(status_code=502, detail=f"arr_add_failed: {exc}")
-
-    req.status = STATUS_APPROVED
-    db.commit()
-    db.refresh(req)
+    _approve_in_arr(db, req)
     return _to_out(req)
 
 

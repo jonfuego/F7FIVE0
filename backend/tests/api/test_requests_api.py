@@ -328,3 +328,56 @@ def test_the_radarr_upsert_runs_the_flip(api):
     api.db.commit()
     assert _status(api.db, str(approved.id)) == STATUS_AVAILABLE
     assert api.db.scalar(select(func.count()).select_from(Request)) == 1
+
+
+# ---------------------------------------------------------------- admin's own requests
+def test_an_admins_own_movie_request_is_approved_and_added_to_radarr_at_once(api):
+    r = api.c.post("/api/requests", json=_body())
+    assert r.status_code == 201 and r.json()["status"] == STATUS_APPROVED
+    assert api.radarr.added == [(603, 4, "D:\Movies")]
+    assert _status(api.db, r.json()["id"]) == STATUS_APPROVED
+
+
+def test_an_admins_own_series_request_is_added_to_sonarr(api):
+    r = api.c.post("/api/requests", json=_body(KIND_SERIES, "81189", "Breaking Bad"))
+    assert r.status_code == 201 and r.json()["status"] == STATUS_APPROVED
+    assert api.sonarr.added == [(81189, 7, "D:\TV")]
+    assert api.radarr.added == []
+
+
+def test_an_admin_request_the_arr_refuses_returns_the_error_and_stays_pending(api):
+    api.radarr.fail = "connection refused"
+    r = api.c.post("/api/requests", json=_body())
+    assert r.status_code == 502 and r.json()["detail"].startswith("arr_add_failed")
+    rows = _rows(api.db, external_id="603")
+    assert len(rows) == 1 and rows[0].status == STATUS_PENDING
+    assert api.radarr.added == []
+    # still pending, so the admin can approve it once the arr is back
+    api.radarr.fail = None
+    ok = api.c.post(f"/api/requests/{rows[0].id}/approve")
+    assert ok.status_code == 200 and api.radarr.added == [(603, 4, "D:\Movies")]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("radarr_quality_profile_id", 0), ("radarr_root_folder", ""),
+])
+def test_an_admin_request_without_quality_profile_or_folder_is_422_and_stays_pending(
+        api, field, value):
+    api.monkeypatch.setattr(settings, field, value)
+    r = api.c.post("/api/requests", json=_body())
+    assert r.status_code == 422
+    rows = _rows(api.db, external_id="603")
+    assert len(rows) == 1 and rows[0].status == STATUS_PENDING
+    assert api.radarr.added == []
+
+
+def test_an_admin_asking_for_a_title_already_open_is_409_and_adds_nothing(api):
+    _make(api, api.member)
+    r = api.c.post("/api/requests", json=_body())
+    assert r.status_code == 409 and api.radarr.added == []
+
+
+def test_a_member_request_is_still_pending_and_adds_nothing(api):
+    api.as_(api.member)
+    r = api.c.post("/api/requests", json=_body())
+    assert r.json()["status"] == STATUS_PENDING and api.radarr.added == []
