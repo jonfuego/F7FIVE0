@@ -693,7 +693,7 @@ export function eventLines(events: AuthEventLike[], now: number): EventLine[] {
 export type UserLike = { id: string; role: string };
 export type MetadataLike = { tmdb: { configured: boolean } };
 export type ArrLike = { apps: { app: string; label: string; configured: boolean }[] };
-export type AudioProgressLike = { analyzed: number; total: number; pending: number };
+export type AudioProgressLike = { analyzed: number; total: number; pending: number; failed?: number };
 export type FoldersLike = { libraries: { folders: unknown[] }[] };
 
 export type SettingsSources = {
@@ -758,7 +758,9 @@ export function settingsTiles(src: SettingsSources): SettingsTile[] {
   if (src.arr) status.arr.text = arrStatus(src.arr);
   if (src.audio) {
     status["audio-analysis"].text =
-      src.audio.total > 0 ? `${src.audio.analyzed} of ${src.audio.total} tracks done` : "No music to analyze";
+      src.audio.total > 0
+        ? `${src.audio.analyzed} of ${src.audio.total} tracks done${src.audio.failed ? `, ${src.audio.failed} failed` : ""}`
+        : "No music to analyze";
   }
   if (src.remote) {
     const s = remoteAccessSummary(src.remote);

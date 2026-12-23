@@ -385,6 +385,8 @@ def _fold_track_analysis(db: Session, sid, lid) -> dict[str, Any]:
     if invalidated:
         kept.analyzed_at = None
         kept.media_file_id = ready_ids[0] if ready_ids else None
+        kept.failure_count = 0   # a different file may now be the one analyzed
+        kept.failed_at = None
     return {"kept_row_id": str(kept.id), "reason": reason, "invalidated": invalidated}
 
 

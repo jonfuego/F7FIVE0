@@ -803,7 +803,16 @@ def _run_audio_analysis_step() -> None:
             # the next re-arm.
             tid = status = None
             for candidate in pending:
-                status = aa.analyze_track(db, candidate)
+                try:
+                    status = aa.analyze_track(db, candidate)
+                except Exception:
+                    # A crash while analyzing this track counts as one failure against it (see
+                    # MAX_ANALYSIS_FAILURES), so a file that always blows up is skipped after three
+                    # tries instead of stopping the walk on every re-arm.
+                    log.exception("audio analysis: track %s raised", candidate)
+                    db.rollback()
+                    aa.record_failure(db, candidate)
+                    status = aa.STATUS_FAILED
                 if status != aa.STATUS_NO_FILE:
                     tid = candidate
                     break

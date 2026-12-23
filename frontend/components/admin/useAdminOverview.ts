@@ -33,7 +33,7 @@ export const FAST_POLL_MS = 10_000;
 /** The slow group runs on every Nth fast tick: 6 x 10 s = 60 s. */
 export const SLOW_EVERY_TICKS = 6;
 
-type AudioProgress = { analyzed: number; total: number; pending: number };
+type AudioProgress = { analyzed: number; total: number; pending: number; failed?: number };
 
 export type OverviewData = {
   reminders: AdminReminder[];

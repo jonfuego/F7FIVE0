@@ -20,9 +20,11 @@ def _config(url: str) -> Config:
     return cfg
 
 
-def test_0034_is_the_single_head():
+def test_0034_is_in_a_single_chain():
     script = ScriptDirectory.from_config(_config("sqlite://"))
-    assert list(script.get_heads()) == ["0034"]
+    heads = list(script.get_heads())
+    assert len(heads) == 1
+    assert "0034" in {r.revision for r in script.walk_revisions()}
 
 
 def test_0034_adds_a_nullable_indexed_family_id_and_round_trips(tmp_path, monkeypatch):

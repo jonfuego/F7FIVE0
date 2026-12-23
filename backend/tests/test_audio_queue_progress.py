@@ -281,8 +281,9 @@ def test_unreadable_path_does_not_stall_the_queue_and_is_not_dropped(lib, queue,
 
 
 def test_failed_step_rolls_back_the_track_and_leaves_it_eligible(lib, queue, monkeypatch):
-    # Control for commit/rollback: an error mid-analysis stamps nothing, queues nothing,
-    # and the next re-arm retries the same track.
+    # Control for commit/rollback: an error mid-analysis stamps nothing and writes no half-finished
+    # analysis; it counts as ONE failure (below the limit, so the track stays eligible), the walk
+    # carries on, and the next step retries once ffmpeg works again.
     lib.track(10, ScanState.ready)
 
     def boom(*_a, **_k):
@@ -292,16 +293,19 @@ def test_failed_step_rolls_back_the_track_and_leaves_it_eligible(lib, queue, mon
     monkeypatch.setattr(audio_analysis, "compute_waveform", lambda *_a, **_k: [1])
     scheduler._kick_audio_analysis()
     queue.kicks = 0
-    assert queue.drain() == 1 and queue.kicks == 0
+    assert queue.drain(limit=1) == 1 and queue.kicks == 1  # the walk is re-queued, not abandoned
     assert lib.stamped() == set()
     with lib.sessions() as db:
-        assert db.scalar(select(TrackAudioAnalysis)) is None  # no half-written row survived
+        row = db.scalar(select(TrackAudioAnalysis))
+        assert row.analyzed_at is None and row.integrated_lufs is None and row.waveform_peaks is None
+        assert row.failure_count == 1
     assert lib.needing() == [lib.tid(10)]
 
     monkeypatch.setattr(audio_analysis, "measure_loudness", lambda *_a, **_k: -14.0)
-    scheduler._kick_audio_analysis()
     queue.drain()
     assert lib.stamped() == {lib.tid(10)}
+    with lib.sessions() as db:
+        assert db.scalar(select(TrackAudioAnalysis)).failure_count == 0
 
 
 def test_analysis_commits_before_the_similarity_pass(lib, queue, measured, monkeypatch):
@@ -318,11 +322,144 @@ def test_analysis_commits_before_the_similarity_pass(lib, queue, measured, monke
     assert lib.stamped() == {lib.tid(10)}
 
 
-def test_progress_total_counts_every_track(lib):
-    # Documented, unchanged: `analysis_progress` totals every track, including
-    # those waiting for a ready file.
+def test_progress_leaves_out_tracks_with_no_ready_file(lib):
+    # A track with no ready file cannot be analyzed, so it is not part of the total (it used to be,
+    # which left the readout stuck below 100 percent). Failed tracks are counted on their own.
     lib.track(1, None)
     lib.track(10, ScanState.ready)
     with lib.sessions() as db:
-        assert audio_analysis.analysis_progress(db) == {"analyzed": 0, "total": 2}
+        assert audio_analysis.analysis_progress(db) == {"analyzed": 0, "total": 1, "failed": 0}
 
+
+# ---------------------------------------------------------------------------
+# A track whose analysis keeps failing (ffmpeg produces nothing, or raises) is tried
+# MAX_ANALYSIS_FAILURES times, then marked failed and skipped, so it cannot hold the queue.
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def ffmpeg_fails_for(monkeypatch):
+    """ffmpeg 'fails' on the named track numbers (via lib.path) and works on the rest."""
+    state = {"bad": set(), "mode": "none", "calls": []}
+
+    def loud(path, timeout=120.0):
+        state["calls"].append(path)
+        if any(path == str(state["lib"].path(n)) for n in state["bad"]):
+            if state["mode"] == "raise":
+                raise RuntimeError("synthetic ffmpeg crash")
+            return None
+        return -14.0
+
+    def wave(path, *_a, **_k):
+        if any(path == str(state["lib"].path(n)) for n in state["bad"]):
+            return None
+        return [10, 50, 90]
+
+    monkeypatch.setattr(audio_analysis, "measure_loudness", loud)
+    monkeypatch.setattr(audio_analysis, "compute_waveform", wave)
+    return state
+
+
+def _row(lib, n):
+    with lib.sessions() as db:
+        return db.scalar(select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == lib.tid(n)))
+
+
+@pytest.mark.parametrize("mode", ["none", "raise"])
+def test_a_track_that_keeps_failing_is_marked_failed_and_the_queue_moves_on(
+    mode, lib, queue, ffmpeg_fails_for,
+):
+    ffmpeg_fails_for.update(lib=lib, bad={1}, mode=mode)
+    lib.track(1, ScanState.ready)    # sorts first and always fails
+    lib.track(10, ScanState.ready)
+    lib.track(11, ScanState.ready)
+
+    scheduler._kick_audio_analysis()
+    queue.drain(limit=20)
+
+    assert lib.stamped() == {lib.tid(10), lib.tid(11)}, "the tracks behind the bad one still run"
+    bad_calls = [p for p in ffmpeg_fails_for["calls"] if p == str(lib.path(1))]
+    assert len(bad_calls) == audio_analysis.MAX_ANALYSIS_FAILURES
+    row = _row(lib, 1)
+    assert row.failure_count == audio_analysis.MAX_ANALYSIS_FAILURES
+    assert row.analyzed_at is None and row.failed_at is not None
+    assert lib.needing() == []
+    assert queue.job is None, "idle once every analyzable track is analyzed or failed"
+    with lib.sessions() as db:
+        assert audio_analysis.analysis_progress(db) == {"analyzed": 2, "total": 3, "failed": 1}
+
+
+def test_a_track_below_the_limit_is_still_retried(lib, queue, ffmpeg_fails_for):
+    ffmpeg_fails_for.update(lib=lib, bad={1})
+    lib.track(1, ScanState.ready)
+    with lib.sessions() as db:
+        assert audio_analysis.analyze_track(db, lib.tid(1)) == audio_analysis.STATUS_FAILED
+        db.commit()
+    assert _row(lib, 1).failure_count == 1
+    assert lib.needing() == [lib.tid(1)]
+
+
+def test_a_success_clears_the_failure_count(lib, queue, ffmpeg_fails_for):
+    ffmpeg_fails_for.update(lib=lib, bad={1})
+    lib.track(1, ScanState.ready)
+    with lib.sessions() as db:
+        audio_analysis.analyze_track(db, lib.tid(1))
+        audio_analysis.analyze_track(db, lib.tid(1))
+        db.commit()
+    assert _row(lib, 1).failure_count == 2
+    ffmpeg_fails_for["bad"] = set()
+    with lib.sessions() as db:
+        assert audio_analysis.analyze_track(db, lib.tid(1)) == audio_analysis.STATUS_ANALYZED
+        db.commit()
+    row = _row(lib, 1)
+    assert row.failure_count == 0 and row.failed_at is None and row.analyzed_at is not None
+
+
+def test_admin_retry_puts_failed_tracks_back_in_the_queue(lib, queue, ffmpeg_fails_for):
+    ffmpeg_fails_for.update(lib=lib, bad={1})
+    lib.track(1, ScanState.ready)
+    lib.track(10, ScanState.ready)
+    scheduler._kick_audio_analysis()
+    queue.drain(limit=20)
+    assert lib.needing() == [] and lib.stamped() == {lib.tid(10)}
+
+    ffmpeg_fails_for["bad"] = set()  # ffmpeg is fixed
+    with lib.sessions() as db:
+        assert audio_analysis.retry_failed(db) == 1
+        db.commit()
+    assert lib.needing() == [lib.tid(1)]
+    scheduler._kick_audio_analysis()
+    queue.drain(limit=20)
+    assert lib.stamped() == {lib.tid(1), lib.tid(10)}
+    with lib.sessions() as db:
+        assert audio_analysis.analysis_progress(db) == {"analyzed": 2, "total": 2, "failed": 0}
+        assert audio_analysis.retry_failed(db) == 0
+
+
+def test_a_swapped_file_gets_a_fresh_start(lib, queue, ffmpeg_fails_for):
+    ffmpeg_fails_for.update(lib=lib, bad={1})
+    old_file = lib.track(1, ScanState.ready)
+    scheduler._kick_audio_analysis()
+    queue.drain(limit=20)
+    assert lib.needing() == []  # failed on that file
+
+    # A re-scan replaces the file: the old one is gone, a new one is ready.
+    with lib.sessions() as db:
+        db.get(MediaFile, old_file).scan_state = ScanState.missing
+        db.add(MediaFile(kind=MediaKind.track, ref_id=lib.tid(1),
+                         path=str(lib.tmp_path / "t1-new.flac"), scan_state=ScanState.ready))
+        db.commit()
+    assert lib.needing() == [lib.tid(1)]
+
+
+def test_a_forced_reanalysis_that_fails_does_not_mark_an_analyzed_track_failed(lib, ffmpeg_fails_for):
+    ffmpeg_fails_for.update(lib=lib, bad=set())
+    lib.track(1, ScanState.ready)
+    with lib.sessions() as db:
+        assert audio_analysis.analyze_track(db, lib.tid(1)) == audio_analysis.STATUS_ANALYZED
+        db.commit()
+    ffmpeg_fails_for["bad"] = {1}
+    with lib.sessions() as db:
+        for _ in range(audio_analysis.MAX_ANALYSIS_FAILURES + 1):
+            assert audio_analysis.analyze_track(db, lib.tid(1), force=True) == audio_analysis.STATUS_FAILED
+        db.commit()
+        assert audio_analysis.analysis_progress(db) == {"analyzed": 1, "total": 1, "failed": 0}
+    assert _row(lib, 1).failure_count == 0

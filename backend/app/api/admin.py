@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from app import scheduler
 from app.api.deps import evict_session_cache, get_db, require_admin
 from app.api.schemas import (
-    AudioAnalysisProgressOut, AudioAnalysisStartOut,
+    AudioAnalysisProgressOut, AudioAnalysisRetryOut, AudioAnalysisStartOut,
     LibraryFolderOut, LibraryFoldersIn, LibraryFoldersLibraryOut, LibraryFoldersOut,
     MergeArtistIn, MergePreviewOut, MergeResultOut, UndoMergeResultOut,
     MetadataSettingsOut, NasCredentialIn, NasCredentialOut, NasSaveOut,
@@ -395,7 +395,8 @@ def audio_analysis_progress(
     return AudioAnalysisProgressOut(
         analyzed=prog["analyzed"],
         total=prog["total"],
-        pending=max(0, prog["total"] - prog["analyzed"]),
+        failed=prog["failed"],
+        pending=max(0, prog["total"] - prog["analyzed"] - prog["failed"]),
     )
 
 
@@ -409,13 +410,31 @@ def analyze_audio_now(
     Backs the 'Analyze music now' admin action. The work runs out of band on
     the scheduler, one track at a time, using the same engine as the
     analyze-audio CLI. Already-analyzed tracks are skipped, so this is safe to
-    click repeatedly; it just fills whatever is still pending."""
+    click repeatedly; it just fills whatever is still pending. Failed tracks
+    stay skipped (see /audio/retry-failed)."""
     from app.services import audio_analysis as aa
     prog = aa.analysis_progress(db)
-    pending = max(0, prog["total"] - prog["analyzed"])
+    pending = max(0, prog["total"] - prog["analyzed"] - prog["failed"])
     scheduler.trigger_audio_analysis_now()
     return AudioAnalysisStartOut(
         status="enqueued", pending=pending, total=prog["total"],
+    )
+
+
+@router.post("/audio/retry-failed", response_model=AudioAnalysisRetryOut)
+def retry_failed_audio(
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AudioAnalysisRetryOut:
+    """Put every failed track (three failed analyses) back in the queue and wake the job."""
+    from app.services import audio_analysis as aa
+    retried = aa.retry_failed(db)
+    db.commit()
+    prog = aa.analysis_progress(db)
+    scheduler.trigger_audio_analysis_now()
+    return AudioAnalysisRetryOut(
+        retried=retried,
+        pending=max(0, prog["total"] - prog["analyzed"] - prog["failed"]),
     )
 
 
