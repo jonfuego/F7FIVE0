@@ -252,7 +252,26 @@ export interface MediaRequest {
   year?: number | null;
   poster_url?: string | null;
   status: string;
+  note?: string | null;
+  requested_by?: string | null;
+  approved_at?: string | null;
+  stuck?: boolean;
   created_at: string;
+}
+
+/** In-app notifications (no push channel configured). */
+export interface NotificationItem {
+  id: string;
+  kind: "request_new" | "request_available" | "request_denied";
+  title: string;
+  body?: string | null;
+  request_id?: string | null;
+  created_at: string;
+  read: boolean;
+}
+export interface NotificationList {
+  unread: number;
+  items: NotificationItem[];
 }
 
 /** One catalogue hit from GET /api/requests/search (Radarr/Sonarr lookup). */

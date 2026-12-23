@@ -13,13 +13,14 @@ import React, { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View, RefreshControl } from "react-native";
 
 import { changePassword, updateProfile } from "@/api/media";
-import { revokeOtherSessions, revokeSession, useMySessions } from "@/api/queries";
+import { revokeOtherSessions, revokeSession, useMySessions, useNotifications } from "@/api/queries";
 import type { DeviceSession } from "@/api/types";
 import { AuthError } from "@/api/client";
 import { useApi, useAuth } from "@/state/auth";
 import { passkeysAvailable } from "@/auth/passkey";
 import { getApiBase } from "@/state/config";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
+import { requestBadge } from "@/screens/requestUi";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/IconButton";
 import { AppUpdateCard } from "@/ui/AppUpdate";
@@ -28,6 +29,7 @@ import { Screen } from "@/ui/Screen";
 
 export default function AccountScreen(): React.ReactElement {
   const sessions = useMySessions();
+  const notifications = useNotifications();
   const api = useApi();
   const { signOut } = useAuth();
   const router = useRouter();
@@ -129,6 +131,12 @@ export default function AccountScreen(): React.ReactElement {
           >
             <Icon icon={PlusCircle} size={22} color={colors.accent} />
             <Text style={styles.linkText}>My requests</Text>
+            {requestBadge(notifications.data?.unread) ? (
+              <Text accessibilityLabel={`${notifications.data?.unread} unread notifications`}
+                style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
+                {requestBadge(notifications.data?.unread)}
+              </Text>
+            ) : null}
             <Icon icon={ChevronRight} size={20} color={colors.textFaint} />
           </Pressable>
         ) : null}

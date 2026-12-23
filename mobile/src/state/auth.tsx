@@ -13,6 +13,8 @@ import { secureTokenStore } from "@/api/tokenStore";
 import { LoginThrottledError } from "@/api/throttle";
 import { passkeyLogin } from "@/auth/passkey";
 import { APP_VERSION, clientPlatform, deviceName, getApiBase } from "./config";
+import { queryClient } from "./query";
+import { clearPrivateQueries } from "./sessionCache";
 
 type AuthStatus = "loading" | "signedOut" | "signedIn";
 
@@ -39,7 +41,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       createApiClient({
         baseUrl: getApiBase,
         tokenStore: secureTokenStore,
-        onLogout: () => setStatusRef.current("signedOut"),
+        onLogout: () => { clearPrivateQueries(queryClient); setStatusRef.current("signedOut"); },
         clientMeta: {
           device_name: deviceName(),
           platform: clientPlatform(),
@@ -70,6 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (username: string, password: string) => {
       try {
         await client.login(username, password);
+        clearPrivateQueries(queryClient);
         setStatus("signedIn");
       } catch (e) {
         // A 429 lockout keeps its own error (code too_many_attempts plus the
@@ -94,6 +97,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const pair = await passkeyLogin();
       await client.adoptSession(pair);
+      clearPrivateQueries(queryClient);
       setStatus("signedIn");
     } catch (e) {
       if (e instanceof LoginThrottledError) throw e;
@@ -119,6 +123,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore; local state is cleared regardless
     }
+    clearPrivateQueries(queryClient);
     setStatus("signedOut");
   }, [client]);
 

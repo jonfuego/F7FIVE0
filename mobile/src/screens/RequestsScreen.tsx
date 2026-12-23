@@ -2,9 +2,13 @@ import React, { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ApiError } from "@/api/client";
-import { createRequest, requestErrorDetail, searchRequests } from "@/api/media";
-import { useMyRequests } from "@/api/queries";
-import type { RequestSearchResult } from "@/api/types";
+import {
+  approveRequest, createRequest, denyRequest, readNotifications,
+  requestErrorDetail, retryRequestSearch, searchRequests,
+} from "@/api/media";
+import { useAdminRequests, useMe, useMyRequests, useNotifications } from "@/api/queries";
+import type { MediaRequest, RequestSearchResult } from "@/api/types";
+import { adminQueueRows, canModerateRequest, requestFailureMessage, visibleRequestSections } from "./requestUi";
 import { useApi } from "@/state/auth";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { QueryState } from "@/ui/QueryState";
@@ -13,6 +17,7 @@ import { Screen } from "@/ui/Screen";
 const STATUS_COLOR: Record<string, string> = {
   pending: colors.accent,
   approved: "#22c55e",
+  stuck: colors.danger,
   available: "#22c55e",
   denied: colors.danger,
 };
@@ -20,6 +25,26 @@ const STATUS_COLOR: Record<string, string> = {
 export default function RequestsScreen(): React.ReactElement {
   const api = useApi();
   const requests = useMyRequests();
+  const me = useMe();
+  const role = me.data?.role;
+  const admin = useAdminRequests(role === "admin");
+  const notifications = useNotifications();
+  const [acting, setActing] = useState<string | null>(null);
+
+  const action = async (r: MediaRequest, kind: "approve" | "deny" | "retry") => {
+    setActing(r.id);
+    try {
+      if (kind === "approve") await approveRequest(api, r.id);
+      if (kind === "deny") await denyRequest(api, r.id);
+      if (kind === "retry") await retryRequestSearch(api, r.id);
+      await Promise.all([admin.refetch(), requests.refetch()]);
+    } catch (e) {
+      const detail = requestErrorDetail(e);
+      Alert.alert("Request action failed", requestFailureMessage(detail, e instanceof ApiError ? e.status : undefined));
+    } finally {
+      setActing(null);
+    }
+  };
   const [kind, setKind] = useState<"movie" | "series">("movie");
   const [q, setQ] = useState("");
   const [results, setResults] = useState<RequestSearchResult[]>([]);
@@ -55,7 +80,7 @@ export default function RequestsScreen(): React.ReactElement {
         Alert.alert("Request failed", "Requests are turned off on this server.");
         return;
       }
-      Alert.alert("Request failed", "That request didn't go through. Please try again.");
+      Alert.alert("Request failed", requestFailureMessage(requestErrorDetail(e), e instanceof ApiError ? e.status : undefined));
     }
   };
 
@@ -127,7 +152,6 @@ export default function RequestsScreen(): React.ReactElement {
           onRetry={requests.refetch}
           isEmpty={(d) => d.length === 0}
           emptyTitle="No requests"
-          emptyMessage="Titles you request show up here with their status."
         >
           {(rows) => (
             <View>
@@ -139,14 +163,93 @@ export default function RequestsScreen(): React.ReactElement {
                     </Text>
                     <Text style={styles.kindLabel}>{item.kind}</Text>
                   </View>
-                  <Text style={[styles.status, { color: STATUS_COLOR[item.status] ?? colors.textMuted }]}>
-                    {item.status}
+                  <Text style={[styles.status, { color: STATUS_COLOR[item.stuck ? "stuck" : item.status] ?? colors.textMuted }]}>
+                    {item.stuck ? "Stuck" : item.status}
                   </Text>
                 </View>
               ))}
             </View>
           )}
         </QueryState>
+
+        {visibleRequestSections(role).includes("admin") ? (
+          <View>
+            <Text style={styles.section}>Admin queue</Text>
+            {admin.isError ? (
+              <Pressable onPress={() => void admin.refetch()} accessibilityRole="button">
+                <Text style={styles.kindLabel}>Could not load the queue. Retry</Text>
+              </Pressable>
+            ) : admin.isLoading ? (
+              <ActivityIndicator color={colors.accent} />
+            ) : adminQueueRows(admin.data ?? []).length === 0 ? (
+              <Text style={styles.kindLabel}>Nothing waiting on you.</Text>
+            ) : adminQueueRows(admin.data ?? []).map((item) => (
+              <View key={item.id} style={styles.row}>
+                <View style={styles.meta}>
+                  <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
+                  <Text style={styles.kindLabel}>
+                    {item.kind} · {item.requested_by ?? "unknown"} · {item.stuck ? "Stuck" : "Pending"}
+                  </Text>
+                </View>
+                {canModerateRequest(role, item.status) ? (
+                  <View style={styles.actions}>
+                    <Pressable disabled={acting === item.id} onPress={() => void action(item, "approve")}
+                      accessibilityRole="button" accessibilityLabel={`Approve ${item.title}`} style={styles.reqBtn}>
+                      <Text style={styles.reqText}>Approve</Text>
+                    </Pressable>
+                    <Pressable disabled={acting === item.id} onPress={() => void action(item, "deny")}
+                      accessibilityRole="button" accessibilityLabel={`Deny ${item.title}`} style={styles.reqBtn}>
+                      <Text style={styles.reqText}>Deny</Text>
+                    </Pressable>
+                  </View>
+                ) : item.stuck ? (
+                  <Pressable disabled={acting === item.id} onPress={() => void action(item, "retry")}
+                    accessibilityRole="button" accessibilityLabel={`Retry search for ${item.title}`} style={styles.reqBtn}>
+                    <Text style={styles.reqText}>Retry search</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.notificationHeader}>
+          <Text style={styles.section}>Notifications{notifications.data?.unread ? ` (${notifications.data.unread})` : ""}</Text>
+          {notifications.data?.unread ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Mark all notifications read"
+              onPress={async () => {
+                try {
+                  await readNotifications(api);
+                  await notifications.refetch();
+                } catch { Alert.alert("Couldn't mark notifications read", "Please try again."); }
+              }}>
+              <Text style={styles.kindLabel}>Mark all read</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        {notifications.isError ? (
+          <Pressable accessibilityRole="button" onPress={() => void notifications.refetch()}>
+            <Text style={styles.kindLabel}>Could not load notifications. Retry</Text>
+          </Pressable>
+        ) : notifications.data?.items.length === 0 ? (
+          <Text style={styles.kindLabel}>No notifications.</Text>
+        ) : notifications.data?.items.map((note) => (
+          <Pressable key={note.id} accessibilityRole="button"
+            accessibilityLabel={`${note.read ? "Read" : "Unread"}: ${note.title}`}
+            onPress={async () => {
+              if (note.read) return;
+              try {
+                await readNotifications(api, [note.id]);
+                await notifications.refetch();
+              } catch { Alert.alert("Couldn't mark notification read", "Please try again."); }
+            }} style={styles.row}>
+            <View style={styles.meta}>
+              <Text style={[styles.title, note.read && styles.readTitle]}>{note.title}</Text>
+              {note.body ? <Text style={styles.kindLabel}>{note.body}</Text> : null}
+            </View>
+            {!note.read ? <Text style={styles.unread}>●</Text> : null}
+          </Pressable>
+        ))}
       </ScrollView>
     </Screen>
   );
@@ -217,4 +320,8 @@ const styles = StyleSheet.create({
   title: { ...typography.body },
   kindLabel: { ...typography.caption, textTransform: "capitalize" },
   status: { ...typography.label, textTransform: "capitalize" },
+  actions: { flexDirection: "row", gap: spacing.xs },
+  notificationHeader: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" },
+  readTitle: { color: colors.textMuted },
+  unread: { color: colors.accent, fontSize: 16 },
 });

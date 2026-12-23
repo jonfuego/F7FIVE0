@@ -12,6 +12,8 @@ import type {
   ContinueWatchingItem,
   DeviceSession,
   MediaRequest,
+  Me,
+  NotificationList,
   Mix,
   Movie,
   Progress,
@@ -120,6 +122,23 @@ export const useAllProgress = () => useJsonQuery<Progress[]>(["progress-all"], "
 export const useOnDeck = () => useJsonQuery<OnDeckItem[]>(["on-deck"], "/api/on-deck?limit=20");
 export const useRecent = () => useJsonQuery<RecentItem[]>(["recent"], "/api/recent?limit=20");
 export const useMyRequests = () => useJsonQuery<MediaRequest[]>(["requests"], "/api/requests/mine");
+export const useMe = () => useJsonQuery<Me>(["me"], "/api/auth/me");
+export function useAdminRequests(enabled: boolean) {
+  const api = useApi();
+  return useQuery<MediaRequest[]>({
+    queryKey: ["requests", "admin"],
+    queryFn: () => api.json<MediaRequest[]>("/api/requests"),
+    enabled,
+  });
+}
+export function useNotifications() {
+  const api = useApi();
+  return useQuery<NotificationList>({
+    queryKey: ["notifications"],
+    queryFn: () => api.json<NotificationList>("/api/requests/notifications"),
+    refetchInterval: 60_000,
+  });
+}
 export const useMySessions = () => useJsonQuery<DeviceSession[]>(["sessions"], "/api/sessions");
 
 /** `artists` asks the server to include artist rows (kind "artist"). Off by
