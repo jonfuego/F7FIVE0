@@ -15,7 +15,9 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 import { Icon } from "@/components/Icon";
-import { refreshSession } from "@/lib/client-api";
+import { apiGet, refreshSession } from "@/lib/client-api";
+import { notificationBadge } from "@/lib/requests";
+import type { RequestNotifications } from "@/lib/types";
 import { loadUpdateBadge } from "@/lib/update-badge";
 
 type Me = {
@@ -31,6 +33,7 @@ export function GearMenu() {
   const [signingOut, setSigningOut] = useState(false);
   // Only offer the Android app when this server has one to hand out.
   const [hasApp, setHasApp] = useState(false);
+  const [unread, setUnread] = useState(0);
   // Admins only: a newer F7FIVE0 is waiting (from the last stored check).
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -56,6 +59,20 @@ export function GearMenu() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!me) return;
+    let active = true;
+    async function check() {
+      try {
+        const notes = await apiGet<RequestNotifications>("/api/requests/notifications");
+        if (active) setUnread(notes.unread);
+      } catch { /* keep the last count until the next poll */ }
+    }
+    void check();
+    const timer = setInterval(() => { void check(); }, 60_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [me]);
 
   useEffect(() => {
     if (!open) return;
@@ -115,6 +132,15 @@ export function GearMenu() {
             onClick={() => setOpen(false)}
           >
             Account
+          </Link>
+          <Link href="/requests" className="gear-item" role="menuitem"
+            onClick={() => setOpen(false)}>
+            Requests
+            {notificationBadge(unread) ? (
+              <span className="update-badge" role="status" aria-label={`${unread} unread notifications`}>
+                {notificationBadge(unread)}
+              </span>
+            ) : null}
           </Link>
           {hasApp ? (
             <a
