@@ -325,6 +325,16 @@ if ($IsUpgrade) {
 }
 Set-InstallAcl $InstallDir $svcSid -Upgrade:$aclLocked
 Ok "only administrators can change F7FIVE0's files"
+# The Cloudflare tunnel folder (tunnel credential, cert.pem, config) is Administrators and SYSTEM only.
+# Repaired on every run: Setup before this left it readable by every local account. A missing folder is
+# created later, already private, by remote access setup.
+$cfProtect = Join-Path $InstallDir "cloudflared"
+if (Test-Path -LiteralPath $cfProtect) {
+    Protect-CloudflaredDir $cfProtect -Readers @($svcSid)
+    $cfProblems = @(Get-CloudflaredDirProblems $cfProtect -Readers @($svcSid))
+    if ($cfProblems.Count -gt 0) { Fail ("could not protect the cloudflared folder: " + ($cfProblems -join "; ")) }
+    Ok "the Cloudflare tunnel folder is private (Administrators and SYSTEM only)"
+}
 # Let Users read Setup's own install log without elevation. Set-InstallAcl just
 # reset the logs folder, so grant the log file now (and again at the end once
 # the transcript has flushed). Service logs are not touched, so they stay
@@ -922,7 +932,11 @@ if (-not $IsUpgrade -and $want["DATABASE_URL"]) { $portKeys["DATABASE_URL"] = $w
 # replaced; a real one is never changed, so sessions and signed links survive.
 $added = Merge-EnvFile $EnvFile $want $portKeys @("ARR_WEBHOOK_SECRET", "JWT_SECRET", "STREAM_HMAC_SECRET")
 # The services read .env, so their account (when not SYSTEM) gets read access.
+# Everything else is removed: a stale entry from an account that once ran the services is
+# gone after this call, and the result is read back (a .env others can read stops Setup).
 Set-PrivateAcl $EnvFile @($svcSid)
+$envProblems = @(Get-PrivateAclProblems $EnvFile @($svcSid))
+if ($envProblems.Count -gt 0) { Fail (".env is not private: " + ($envProblems -join "; ")) }
 Ok ("{0} ({1} new setting(s))" -f $EnvFile, $added)
 
 # An older Setup refreshed DuckDNS from a hidden PowerShell scheduled task

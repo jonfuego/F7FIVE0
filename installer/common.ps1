@@ -200,13 +200,322 @@ function Invoke-Winget([string]$id, [string[]]$extra = @()) {
     }
 }
 
-function Set-PrivateAcl([string]$path, [string[]]$readers = @()) {
-    # Only Administrators and SYSTEM can read files that hold secrets, plus
-    # any account SIDs passed in $readers (read only).
-    $grants = @("*S-1-5-32-544:F", "*S-1-5-18:F")
-    foreach ($sid in $readers) { if ($sid) { $grants += "*${sid}:R" } }
-    & icacls $path /inheritance:r /grant:r @grants | Out-Null
+# ---------------------------------------------------------------------------
+# Private files and folders (.env, the Cloudflare tunnel credential, cert.pem).
+#
+# Set-PrivateAcl used to run `icacls /inheritance:r /grant:r`, which only replaces the entries for
+# the SIDs it names: any other explicit entry stayed. An account that once ran the services (or
+# anything a person granted by hand) kept its access to .env for good, so every process running as
+# that account could read the F7FIVE0 secrets after the services moved back to SYSTEM. Now the whole
+# DACL is replaced in one write, on a handle opened without following links, and then read back.
+#
+# Who may read .env: Administrators and SYSTEM (full), plus the one account the services run as when
+# it is not SYSTEM (read only, passed as a SID in $readers). Nothing else.
+# ---------------------------------------------------------------------------
+$script:F7AclSource = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class F7Pinned : IDisposable
+{
+    public string Path;
+    public SafeFileHandle Handle;
+    public bool IsDirectory;
+    public bool IsReparse;
+    public uint Links;
+    public uint VolumeSerial;
+    public ulong FileId;
+    public string FinalPath;
+    public void Dispose()
+    {
+        if (Handle != null) { Handle.Dispose(); Handle = null; }
+    }
 }
+
+public static class F7Acl
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct FILETIME { public uint Low; public uint High; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BY_HANDLE_FILE_INFORMATION
+    {
+        public uint FileAttributes;
+        public FILETIME CreationTime;
+        public FILETIME LastAccessTime;
+        public FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle h, out BY_HANDLE_FILE_INFORMATION info);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buffer, uint length, uint flags);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(SafeFileHandle h, uint info, byte[] descriptor);
+
+    // Opens the entry itself (a link is opened as a link, never followed), asking only for the rights
+    // to read and change its security, and letting others read it but not write or delete it.
+    public static F7Pinned Open(string path, bool wantOwner)
+    {
+        // READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES; FILE_SHARE_READ;
+        // OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+        SafeFileHandle h = CreateFileW(path, 0x20000u | 0x40000u | (wantOwner ? 0x80000u : 0u) | 0x80u, 1u, IntPtr.Zero, 3u, 0x02000000u | 0x00200000u, IntPtr.Zero);
+        if (h.IsInvalid)
+        {
+            int e = Marshal.GetLastWin32Error();
+            throw new IOException("cannot open " + path + " (Windows error " + e + ")");
+        }
+        F7Pinned p = new F7Pinned();
+        p.Path = path;
+        p.Handle = h;
+        Refresh(p);
+        return p;
+    }
+
+    // Re-reads what the handle really is: link or not, number of hard links, volume and file id, real path.
+    public static void Refresh(F7Pinned p)
+    {
+        BY_HANDLE_FILE_INFORMATION i;
+        if (!GetFileInformationByHandle(p.Handle, out i))
+        {
+            throw new IOException("cannot read " + p.Path + " (Windows error " + Marshal.GetLastWin32Error() + ")");
+        }
+        p.IsDirectory = (i.FileAttributes & 0x10u) != 0;
+        p.IsReparse = (i.FileAttributes & 0x400u) != 0;
+        p.Links = i.NumberOfLinks;
+        p.VolumeSerial = i.VolumeSerialNumber;
+        p.FileId = ((ulong)i.FileIndexHigh << 32) | i.FileIndexLow;
+        StringBuilder sb = new StringBuilder(2048);
+        uint n = GetFinalPathNameByHandleW(p.Handle, sb, 2048u, 0u);
+        p.FinalPath = (n > 0 && n < 2048) ? sb.ToString() : "";
+    }
+
+    // Writes owner and/or DACL from a self-relative security descriptor, on the pinned handle.
+    public static void Apply(F7Pinned p, uint info, byte[] descriptor)
+    {
+        if (!SetKernelObjectSecurity(p.Handle, info, descriptor))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
+
+function Initialize-F7Acl {
+    if ("F7Acl" -as [type]) { return }
+    Add-Type -TypeDefinition $script:F7AclSource -Language CSharp
+}
+
+# \\?\C:\x -> C:\x ; \\?\UNC\h\s -> \\h\s
+function Convert-FinalPath([string]$p) {
+    if ($p.StartsWith("\\?\UNC\", [StringComparison]::OrdinalIgnoreCase)) { return "\\" + $p.Substring(8) }
+    if ($p.StartsWith("\\?\")) { return $p.Substring(4) }
+    return $p
+}
+
+function Test-SamePath([string]$a, [string]$b) {
+    $x = [IO.Path]::GetFullPath($a).TrimEnd('\')
+    $y = [IO.Path]::GetFullPath($b).TrimEnd('\')
+    return ($x -ieq $y)
+}
+
+# The self-relative security descriptor of a private file or folder: owner Administrators, no
+# inheritance, Administrators and SYSTEM full control, and read for each SID in $readers. A folder's
+# entries inherit to what is created in it later (so a file written by cloudflared is private from
+# its first moment).
+function New-PrivateSecurityBytes([bool]$isDir, [string[]]$readers = @()) {
+    $admins = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+    $system = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+    if ($isDir) { $sec = New-Object System.Security.AccessControl.DirectorySecurity }
+    else { $sec = New-Object System.Security.AccessControl.FileSecurity }
+    $sec.SetOwner($admins)
+    $sec.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+    if ($isDir) { $inherit = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit" }
+    $none = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    foreach ($sid in @($admins, $system)) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, $none, $allow)))
+    }
+    foreach ($r in $readers) {
+        if (-not $r) { continue }
+        $rsid = New-Object System.Security.Principal.SecurityIdentifier($r)
+        if ($rsid.Value -eq "S-1-5-18" -or $rsid.Value -eq "S-1-5-32-544") { continue }
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($rsid, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, $none, $allow)))
+    }
+    return $sec.GetSecurityDescriptorBinaryForm()
+}
+
+# Security information flags for F7Acl.Apply: owner, DACL, and a protected DACL (no inheritance).
+$script:PrivInfoOwnerDacl = [uint32]2147483653
+$script:PrivInfoDacl      = [uint32]2147483652
+
+# Replaces the whole DACL of one file with the private one (see above). $KeepOwner skips the owner
+# change (tests that are not elevated). Fails loudly: a secret that stays readable must stop Setup.
+function Set-PrivateAcl([string]$path, [string[]]$readers = @(), [switch]$KeepOwner) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    Initialize-F7Acl
+    $p = $null
+    $err = $null
+    try {
+        $p = [F7Acl]::Open($path, (-not $KeepOwner))
+        if ($p.IsReparse) { $err = "$path is a link; refusing to change its permissions" }
+        elseif ($p.IsDirectory) { $err = "$path is a folder; use Protect-CloudflaredDir for folders" }
+        elseif ($p.Links -ne 1) { $err = "$path has more than one hard link; refusing to change its permissions" }
+        else {
+            $info = if ($KeepOwner) { $script:PrivInfoDacl } else { $script:PrivInfoOwnerDacl }
+            [F7Acl]::Apply($p, $info, (New-PrivateSecurityBytes $false $readers))
+        }
+    } catch {
+        $err = "could not make $path private ($($_.Exception.Message))"
+    } finally {
+        if ($p) { $p.Dispose() }
+    }
+    if ($err) { Fail $err }
+}
+
+# Read-only check of one private file or folder. One line per problem, empty when private: any
+# entry for a SID other than Administrators, SYSTEM and $readers, any deny entry, any entry that is
+# inherited, a readers entry that can write, or an owner other than Administrators or SYSTEM.
+function Get-PrivateAclProblems([string]$path, [string[]]$readers = @(), [switch]$KeepOwner) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $allowed = @("S-1-5-32-544", "S-1-5-18") + @($readers | Where-Object { $_ })
+    $acl = Get-Acl -LiteralPath $path
+    if (-not $KeepOwner) {
+        $owner = ""
+        try { $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = "" }
+        if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { $problems.Add("$path : owner is $owner, not Administrators or SYSTEM") }
+    }
+    foreach ($ace in $acl.Access) {
+        $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($ace.AccessControlType -ne "Allow") { $problems.Add("$path : deny entry for $sid"); continue }
+        if ($ace.IsInherited) { $problems.Add("$path : inherited entry for $sid"); continue }
+        if ($allowed -notcontains $sid) { $problems.Add("$path : $sid can reach it"); continue }
+        $isReader = ($sid -ne "S-1-5-32-544" -and $sid -ne "S-1-5-18")
+        $writeBits = [System.Security.AccessControl.FileSystemRights]"WriteData, AppendData, Delete, ChangePermissions, TakeOwnership"
+        if ($isReader -and (($ace.FileSystemRights -band $writeBits) -ne 0)) { $problems.Add("$path : $sid can write it") }
+    }
+    return @($problems)
+}
+
+function Get-PinnedFinalPath($pin) { return (Convert-FinalPath $pin.FinalPath) }
+
+# Opens one entry and every entry under it without following a link, and pins each handle. Fills $pins;
+# any link, hard-linked file or path surprise goes to $problems and nothing under it is entered.
+function Add-PinnedEntry([string]$path, $pins, $seen, $problems, [bool]$wantOwner = $true) {
+    $key = $path.ToLowerInvariant()
+    if ($seen.ContainsKey($key)) { return }
+    $p = $null
+    try { $p = [F7Acl]::Open($path, $wantOwner) } catch { $problems.Add("$path : $($_.Exception.Message)"); return }
+    $seen[$key] = $true
+    if ($p.IsReparse) { $problems.Add("$path : is a link or reparse point"); $p.Dispose(); return }
+    if (-not $p.IsDirectory -and $p.Links -ne 1) { $problems.Add("$path : has more than one hard link"); $p.Dispose(); return }
+    if (-not (Test-SamePath (Get-PinnedFinalPath $p) $path)) { $problems.Add("$path : its real path is $(Get-PinnedFinalPath $p)"); $p.Dispose(); return }
+    [void]$pins.Add($p)
+    if ($p.IsDirectory) {
+        foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($path)) { Add-PinnedEntry $child $pins $seen $problems $wantOwner }
+    }
+}
+
+function Close-Pins($pins) { foreach ($p in $pins) { $p.Dispose() } }
+
+# Makes <InstallDir>\cloudflared private: Administrators and SYSTEM only, on the folder and on every
+# file in it (cert.pem, config.yml, the tunnel credential), owner Administrators, inherited by
+# anything created there later. Phase 0 creates a missing folder already private. Phase 1 opens and
+# pins every entry (the install folder, the folder, everything under it) without following links:
+# a link, a hard-linked file or a path that is not where it should be refuses the whole run before
+# one change. Phase 2 changes the security of each pinned handle after re-reading on that same handle
+# what it is. Phase 3 pins names that appeared in between (at most 3 walks). Never uses icacls /T or
+# a path-based security call. $BetweenPhases is a test hook that runs after phase 1.
+function Protect-CloudflaredDir([string]$Dir, [scriptblock]$BetweenPhases = $null, [switch]$KeepOwner, [string[]]$Readers = @()) {
+    Initialize-F7Acl
+    $Dir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $parent = Split-Path -Parent $Dir
+    if (-not (Test-Path -LiteralPath $Dir)) {
+        $sdBytes = New-PrivateSecurityBytes $true $Readers
+        $dirSec = New-Object System.Security.AccessControl.DirectorySecurity
+        $dirSec.SetSecurityDescriptorBinaryForm($sdBytes)
+        $created = $false
+        try { [void][IO.Directory]::CreateDirectory($Dir, $dirSec); $created = $true } catch { }
+        if (-not $created) {
+            try { [void][System.IO.FileSystemAclExtensions]::Create((New-Object IO.DirectoryInfo($Dir)), $dirSec); $created = $true } catch { }
+        }
+        if (-not $created) { New-Item -ItemType Directory -Path $Dir | Out-Null }
+    }
+    $pins = New-Object System.Collections.ArrayList
+    $seen = @{}
+    $problems = New-Object System.Collections.Generic.List[string]
+    $info = if ($KeepOwner) { $script:PrivInfoDacl } else { $script:PrivInfoOwnerDacl }
+    $done = @{}
+    try {
+        # The parent (the install folder) must be a real folder too.
+        $pp = [F7Acl]::Open($parent, $false)
+        try {
+            if ($pp.IsReparse -or -not $pp.IsDirectory -or -not (Test-SamePath (Get-PinnedFinalPath $pp) $parent)) {
+                Fail "$parent is not a plain folder; refusing to change $Dir"
+            }
+        } finally { $pp.Dispose() }
+        Add-PinnedEntry $Dir $pins $seen $problems (-not $KeepOwner)
+        if ($problems.Count -gt 0) { Fail ("refusing to protect $Dir before any change: " + ($problems -join "; ")) }
+        if ($BetweenPhases) { & $BetweenPhases }
+        for ($walk = 0; $walk -lt 3; $walk++) {
+            foreach ($p in @($pins)) {
+                if ($done.ContainsKey($p.Path.ToLowerInvariant())) { continue }
+                $before = "{0}|{1}|{2}|{3}|{4}" -f $p.IsReparse, $p.Links, $p.VolumeSerial, $p.FileId, (Get-PinnedFinalPath $p)
+                [F7Acl]::Refresh($p)
+                $after = "{0}|{1}|{2}|{3}|{4}" -f $p.IsReparse, $p.Links, $p.VolumeSerial, $p.FileId, (Get-PinnedFinalPath $p)
+                if ($before -ne $after) { Fail "$($p.Path) changed while it was being checked; nothing more was changed" }
+                [F7Acl]::Apply($p, $info, (New-PrivateSecurityBytes $p.IsDirectory $Readers))
+                $done[$p.Path.ToLowerInvariant()] = $true
+            }
+            # Phase 3: names that appeared since phase 1.
+            $before = $pins.Count
+            foreach ($p in @($pins)) {
+                if ($p.IsDirectory) {
+                    foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($p.Path)) { Add-PinnedEntry $child $pins $seen $problems (-not $KeepOwner) }
+                }
+            }
+            if ($problems.Count -gt 0) { Fail ("refusing to protect ${Dir}: " + ($problems -join "; ")) }
+            if ($pins.Count -eq $before) { break }
+            if ($walk -eq 2) { Fail "$Dir kept changing while it was being protected" }
+        }
+    } finally {
+        Close-Pins $pins
+    }
+}
+
+# Read-only: one line per problem under <Dir> (links, hard-linked files, and every entry that is not
+# private), empty when the folder and everything in it is private. Never follows a link.
+function Get-CloudflaredDirProblems([string]$Dir, [switch]$KeepOwner, [string[]]$Readers = @()) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+    Initialize-F7Acl
+    $pins = New-Object System.Collections.ArrayList
+    try {
+        Add-PinnedEntry ([IO.Path]::GetFullPath($Dir).TrimEnd('\')) $pins @{} $problems $false
+        foreach ($p in @($pins)) {
+            foreach ($line in @(Get-PrivateAclProblems $p.Path $Readers -KeepOwner:$KeepOwner)) { $problems.Add($line) }
+        }
+    } finally { Close-Pins $pins }
+    return @($problems)
+}
+
 
 # SID for a Windows account name, or $null when it can't be resolved.
 function Get-AccountSid([string]$account) {

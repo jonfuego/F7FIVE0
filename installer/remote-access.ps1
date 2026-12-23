@@ -341,7 +341,9 @@ function Confirm-TunnelDns([string]$certPath, [string]$hostName, [string]$tunnel
 function Setup-Cloudflare([string]$hostName) {
     $cfd = Get-Cloudflared
     $cfDir = Join-Path $InstallDir "cloudflared"
-    if (-not (Test-Path $cfDir)) { New-Item -ItemType Directory -Path $cfDir | Out-Null }
+    # Created (or repaired) private before the first cloudflared call, so a tunnel credential written
+    # there is never readable by Users, not even for a moment.
+    Protect-CloudflaredDir $cfDir -Readers @(Get-ServiceAccountSid)
     $cert = Join-Path $cfDir "cert.pem"
     $cred = Join-Path $cfDir "tunnel.json"
     $cfg  = Join-Path $cfDir "config.yml"
@@ -363,7 +365,7 @@ function Setup-Cloudflare([string]$hostName) {
             }
             Move-Item -Force $userCert $cert
             if (Test-Path "$userCert.bak-f7five0") { Move-Item -Force "$userCert.bak-f7five0" $userCert }
-            Set-PrivateAcl $cert
+            Set-PrivateAcl $cert @(Get-ServiceAccountSid)
         }
 
         Step "Choosing the Cloudflare tunnel"
@@ -449,7 +451,7 @@ function Setup-Cloudflare([string]$hostName) {
             }
         }
         if (-not $tunnel -or -not $credUse) { Warn "Cloudflare tunnel credentials are missing."; return $null }
-        if ($credUse.StartsWith($cfDir, [StringComparison]::OrdinalIgnoreCase)) { Set-PrivateAcl $credUse }
+        if ($credUse.StartsWith($cfDir, [StringComparison]::OrdinalIgnoreCase)) { Set-PrivateAcl $credUse @(Get-ServiceAccountSid) }
 
         Step "Pointing $hostName at the tunnel"
         $routeOut = @(& $cfd tunnel --origincert $cert route dns --overwrite-dns $name $hostName 2>&1 | ForEach-Object { "$_" })
@@ -474,7 +476,11 @@ function Setup-Cloudflare([string]$hostName) {
         Start-Service -Name "F7FIVE0-Tunnel"
         if (-not (Wait-ServiceRunning "F7FIVE0-Tunnel" 30)) { Warn "The F7FIVE0-Tunnel service did not start. See $LogsDir\F7FIVE0-Tunnel.err.log"; return $null }
         return "https://$hostName"
-    } finally { $ErrorActionPreference = $prev }
+    } finally {
+        $ErrorActionPreference = $prev
+        # Every way out (the early returns after the cert move included) leaves the folder private.
+        try { Protect-CloudflaredDir $cfDir -Readers @(Get-ServiceAccountSid) } catch { Warn "Could not lock the Cloudflare tunnel folder: $($_.Exception.Message)" }
+    }
 }
 
 function Setup-TunnelToken([string]$hostName, [string]$token) {
