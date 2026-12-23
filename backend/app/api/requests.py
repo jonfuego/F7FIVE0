@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Optional
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, update
@@ -101,10 +101,12 @@ def _to_out(req: Request, *, requested_by: Optional[str] = None) -> RequestOut:
     return out
 
 
-def _add_to_arr(req: Request) -> None:
-    """Add the requested title to Radarr or Sonarr with the saved quality profile
-    and root folder. An unset pair is a 422 (HTTPException) so a misconfigured
-    deploy fails loudly; an *arr error is raised as ArrClientError."""
+def _prepare_add(req: Request) -> Callable[[], None]:
+    """Read the saved quality profile, root folder and credentials, and return the call that
+    adds the requested title to Radarr or Sonarr. An unset pair is a 422 (HTTPException) so
+    a misconfigured deploy fails loudly; the call raises ArrClientError on an *arr error.
+    Settings are read here, before the request row is claimed, so the claim's transaction
+    does nothing but the claim until the network call."""
     app_name = "radarr" if req.kind == KIND_MOVIE else "sonarr"
     profile = arr_settings.quality_profile_id(app_name)
     root = arr_settings.root_folder(app_name)
@@ -113,23 +115,58 @@ def _add_to_arr(req: Request) -> None:
             status_code=422,
             detail=f"{app_name}_quality_profile_id / {app_name}_root_folder not configured",
         )
-    if req.kind == KIND_MOVIE:
-        with RadarrClient(*arr_settings.creds("radarr")) as rc:
-            rc.add_movie(int(req.external_id), profile, root)
-    else:
-        with SonarrClient(*arr_settings.creds("sonarr")) as sc:
-            sc.add_series(int(req.external_id), profile, root)
+    creds = arr_settings.creds(app_name)
+    external_id = int(req.external_id)
+
+    def add() -> None:
+        if req.kind == KIND_MOVIE:
+            with RadarrClient(*creds) as rc:
+                rc.add_movie(external_id, profile, root)
+        else:
+            with SonarrClient(*creds) as sc:
+                sc.add_series(external_id, profile, root)
+
+    return add
+
+
+def _claim_pending(db: Session, request_id: uuid.UUID, **values) -> None:
+    """Move a request out of pending with one conditional UPDATE. Of two callers racing on
+    the same row only one matches `status = 'pending'`: the other waits on the row lock
+    until the winner commits (PostgreSQL re-checks the condition) or rolls back, then
+    matches nothing and gets a 409 naming the status it found. The row stays locked in
+    this transaction until the caller commits, so the winner's *arr call and
+    notification happen with the loser held out, never alongside it."""
+    claimed = db.execute(
+        update(Request)
+        .where(Request.id == request_id, Request.status == STATUS_PENDING)
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if claimed == 1:
+        return
+    db.rollback()
+    current = db.scalar(select(Request.status).where(Request.id == request_id))
+    if current is None:
+        raise HTTPException(status_code=404, detail="request_not_found")
+    raise HTTPException(status_code=409, detail=f"request_not_pending: {current}")
 
 
 def _approve_in_arr(db: Session, req: Request) -> None:
-    """Add to the *arr, then mark approved. On any failure the status stays as it
-    was (the 422 / 502 propagates before anything is written)."""
+    """Claim the pending row, add to the *arr, then commit. Only the claim's winner
+    reaches the *arr. On any failure the claim is rolled back and the request stays
+    pending (the 422 / 502 propagates with nothing written)."""
+    add = _prepare_add(req)
+    _claim_pending(
+        db, req.id, status=STATUS_APPROVED, approved_at=datetime.now(timezone.utc),
+    )
     try:
-        _add_to_arr(req)
+        add()
     except ArrClientError:
+        db.rollback()
         raise HTTPException(status_code=502, detail="arr_add_failed")
-    req.status = STATUS_APPROVED
-    req.approved_at = datetime.now(timezone.utc)
+    except BaseException:
+        db.rollback()
+        raise
     db.commit()
     db.refresh(req)
 
@@ -345,9 +382,6 @@ def approve_request(
     req = db.get(Request, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="request_not_found")
-    if req.status != STATUS_PENDING:
-        raise HTTPException(status_code=409, detail=f"request_not_pending: {req.status}")
-
     _approve_in_arr(db, req)
     return _to_out(req)
 
@@ -364,13 +398,13 @@ def deny_request(
     req = db.get(Request, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="request_not_found")
-    if req.status != STATUS_PENDING:
-        # An approved or available title is already in the *arr; denying it would
-        # free its slot and tell the requester no while the title is coming.
-        raise HTTPException(status_code=409, detail=f"request_not_pending: {req.status}")
-    req.status = STATUS_DENIED
-    req.note = body.note
-    req.resolved_at = datetime.now(timezone.utc)
+    # An approved or available title is already in the *arr; denying it would free its
+    # slot and tell the requester no while the title is coming. The claim is atomic, so a
+    # deny racing an approve gets the 409 and sends no notification.
+    _claim_pending(
+        db, req.id, status=STATUS_DENIED, note=body.note,
+        resolved_at=datetime.now(timezone.utc),
+    )
     notifications.notify_denied(db, req, body.note)
     db.commit()
     db.refresh(req)

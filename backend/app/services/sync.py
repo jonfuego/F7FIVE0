@@ -491,6 +491,23 @@ def _resolve_requests(db: Session, kind: str, external_id) -> None:
         request_notifications.notify_available(db, req)
 
 
+def _series_has_files(episodes: list, files_by_id: dict) -> bool:
+    """True when Sonarr reports at least one episode with a file on disk (hasFile and an
+    episode file it also lists). A request names a whole series, so one playable episode
+    makes it available; a series with metadata only does not."""
+    for ep in episodes:
+        file_id = ep.get("episodeFileId") or 0
+        if ep.get("hasFile") and file_id and file_id in files_by_id:
+            return True
+    return False
+
+
+def _resolve_series_requests(db: Session, series_payload: dict, episodes: list, files_by_id: dict) -> None:
+    tvdb_id = _nullify_sentinel(series_payload.get("tvdbId"))
+    if tvdb_id is not None and _series_has_files(episodes, files_by_id):
+        _resolve_requests(db, "series", tvdb_id)
+
+
 def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:
     if ids is None:
         movies = rc.list_movies()
@@ -695,7 +712,9 @@ def _upsert_movie(
 
     db.flush()  # populate movie.id
     stats.movies_upserted += 1
-    if tmdb_id is not None:
+    # Only a movie Radarr holds a file for is available: a record added with no download yet
+    # (hasFile false) must not tell the requester it is ready or clear the stuck flag.
+    if tmdb_id is not None and payload.get("hasFile"):
         _resolve_requests(db, "movie", tmdb_id)
     stats.pending_movies.append(movie.id)
 
@@ -771,6 +790,7 @@ def _sync_sonarr(db: Session, sc: SonarrClient, stats: SyncStats, *, ids: Option
                 db.flush()
             _upsert_episode(db, series, ep_payload, files_by_id, stats)
         db.flush()
+        _resolve_series_requests(db, s_payload, episodes, files_by_id)
         # Season thumbs on the show page: Sonarr's own season images, once
         # the season rows exist. Admin and folder art are kept.
         apply_sonarr_season_posters(
@@ -952,8 +972,6 @@ def _upsert_series(
 
     db.flush()
     stats.series_upserted += 1
-    if tvdb_id is not None:
-        _resolve_requests(db, "series", tvdb_id)
 
     _throttle_after(
         download_art_on_sync(
@@ -1812,6 +1830,7 @@ def refresh_series(db: Session, sonarr_id: int) -> Optional[Series]:
                 db.add(Season(series_id=series.id, season_number=season_num))
                 db.flush()
             _upsert_episode(db, series, ep_payload, files_by_id, stats)
+        _resolve_series_requests(db, payload, episodes, files_by_id)
     stats.log_summary()
     return series
 
