@@ -55,7 +55,7 @@ describe("the player on a TV", () => {
     const watch = flat("app-tv/playback.tv.tsx");
     expect(watch).toContain("const resumeSec = explicit ?? resumePointFor(progress.data);");
     expect(watch).toContain("resumeSec={resumeSec}");
-    expect(watch).toContain("onPlayNext={(nextId) => router.replace(`/watch/${nextId}`)}");
+    expect(watch).toContain("onPlayNext={(nextId) => router.replace(`/watch/${nextId}?auto=1`)}");
     // Progress is still reported every 15 s and keyed by the media file.
     expect(src).toContain("const PROGRESS_INTERVAL_SEC = 15;");
     expect(src).toContain("`/api/progress/${mediaFileId}`");

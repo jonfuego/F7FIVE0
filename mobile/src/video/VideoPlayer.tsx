@@ -57,6 +57,7 @@ import {
   subtitleLabel,
 } from "./streamChoices";
 import { pinnedVideoTrack, type PinnedTrack } from "./rungPin";
+import { controlsMayAutoShow, initialControlsVisible } from "./tvAutoStart";
 import { remoteActions, type RemoteEvent } from "./tvRemote";
 import { createHoldSeek, runRemoteAction, type HoldSeek, type RemoteIO } from "./tvRemoteRunner";
 import { panelSections, panelTitle, playerBackLayers, preferredRowKey, trackSummary, type PanelPick, type TvPanel } from "./tvPlayerModel";
@@ -70,6 +71,8 @@ interface VideoPlayerProps {
   onClose: () => void;
   /** Play another media file in place (Up Next auto-advance, crit 37). */
   onPlayNext?: (mediaFileId: string) => void;
+  /** TV: this episode began by itself after the previous one; keep the controls hidden until a remote key. */
+  autoStarted?: boolean;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
@@ -91,7 +94,7 @@ function qualitySettingKey(): string {
  * pickers (crit 41). Resumes from saved progress (HLS resume offsets are
  * bucketed server-side, so the timeline is re-based), reports progress every
  * 15 s, re-signs once on a load error and whenever a picker choice changes. */
-export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }: VideoPlayerProps): React.ReactElement {
+export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, autoStarted = false }: VideoPlayerProps): React.ReactElement {
   const api = useApi();
   const cast = useCast();
   const receiver = useCastReceiver();
@@ -103,7 +106,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
   const [stream, setStream] = useState<StreamStart | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(initialControlsVisible(autoStarted));
+  // TV: set by the first remote key; until then an auto-started episode keeps its controls hidden.
+  const remoteTouched = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
@@ -475,6 +480,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
   const onRemoteEvent = useCallback(
     (evt: RemoteEvent) => {
       if (!IS_TV || castingRef.current) return;
+      remoteTouched.current = true;
       const actions = remoteActions(evt, {
         controlsVisible: controlsVisibleRef.current,
         seekZone: seekZoneRef.current,
@@ -570,9 +576,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
   const markerKind = marker?.kind ?? null;
   useEffect(() => {
     if (!IS_TV || !markerKind) return;
-    setControlsVisible(true);
+    if (controlsMayAutoShow(autoStarted, remoteTouched.current)) setControlsVisible(true);
     scheduleHide();
-  }, [markerKind, scheduleHide]);
+  }, [markerKind, scheduleHide, autoStarted]);
   const tvPanelState = {
     subtitles: streams.data?.subtitles ?? [],
     audio: streams.data?.audio ?? [],
@@ -652,8 +658,8 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext }:
           onLoad={(d) => {
             // Show the controls when the picture starts: the hide timer runs
             // from mount, so a slow start used to hide them before the first
-            // frame.
-            setControlsVisible(true);
+            // frame. After a TV auto-start they wait for a remote key instead.
+            if (controlsMayAutoShow(autoStarted, remoteTouched.current)) setControlsVisible(true);
             scheduleHide();
             if (stream.mode === "hls") setPinned(pinnedVideoTrack(d.videoTracks));
             if (d.duration > 0) setSeekable(d.duration);
