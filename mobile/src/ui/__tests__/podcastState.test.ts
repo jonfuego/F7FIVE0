@@ -1,4 +1,4 @@
-import { episodeStateLabel, filterEpisodes, progressFraction } from "../podcastState";
+import { episodeIndex, episodeLabel, episodeStateLabel, filterEpisodes, progressFraction } from "../podcastState";
 
 describe("podcast episode state", () => {
   it("words the state", () => {
@@ -30,7 +30,6 @@ describe("podcast episode state", () => {
   });
 });
 
-import { episodeIndex, episodeLabel } from "../podcastState";
 
 describe("In progress items say which episode they are", () => {
   it("leads with the season and number when the feed has them", () => {

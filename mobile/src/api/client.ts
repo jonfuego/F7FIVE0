@@ -114,7 +114,7 @@ export class ApiClient {
    * so we start with a valid access token. A network failure here is not a
    * logout; it just means we start offline and retry lazily. */
   async bootstrap(): Promise<boolean> {
-    const refresh = await this.store.getRefresh();
+    const refresh = await this.readRefresh();
     if (!refresh) return false;
     try {
       await this.refreshAccess();
@@ -157,7 +157,7 @@ export class ApiClient {
     const body = (await res.json()) as TokenPair;
     this.epoch += 1;
     this.accessToken = body.access_token;
-    await this.store.setRefresh(body.refresh_token);
+    await this.inStore(() => this.store.setRefresh(body.refresh_token));
   }
 
   /** Adopt an already-issued token pair (e.g. from a passkey login performed
@@ -166,12 +166,13 @@ export class ApiClient {
   async adoptSession(pair: { access_token: string; refresh_token: string }): Promise<void> {
     this.epoch += 1;
     this.accessToken = pair.access_token;
-    await this.store.setRefresh(pair.refresh_token);
+    await this.inStore(() => this.store.setRefresh(pair.refresh_token));
   }
 
   async logout(): Promise<void> {
     this.epoch += 1;
-    const refresh = await this.store.getRefresh();
+    const epoch = this.epoch;
+    const refresh = await this.readRefresh();
     if (refresh) {
       try {
         await this.fetchImpl(`${this.baseUrl}/api/auth/logout`, {
@@ -186,16 +187,38 @@ export class ApiClient {
         // Best effort; local clear happens regardless.
       }
     }
-    await this.clearSession();
+    await this.clearSession(epoch);
   }
 
   private authHeader(): Record<string, string> {
     return this.accessToken ? { authorization: `Bearer ${this.accessToken}` } : {};
   }
 
-  private async clearSession(): Promise<void> {
+  private async clearSession(epoch?: number): Promise<boolean> {
+    if (epoch !== undefined && this.epoch !== epoch) return false;
     this.accessToken = null;
-    await this.store.clear();
+    // In order with every other store write, and only if that session is still the current one when
+    // it runs: a sign-in that queued its token behind this clear keeps it.
+    await this.inStore(async () => {
+      if (epoch === undefined || this.epoch === epoch) await this.store.clear();
+    });
+    return epoch === undefined || this.epoch === epoch;
+  }
+
+  /** Writes and clears of the refresh token go through one queue, so a slow secure-store write (a
+   * sign-in's token) can never be overtaken by an older clear. Reads wait for the writes already queued,
+   * so a refresh that starts while a sign-in is saving its token reads that token, not nothing. */
+  private storeQueue: Promise<void> = Promise.resolve();
+  private inStore<T>(op: () => Promise<T>): Promise<T> {
+    const run = this.storeQueue.then(op, op);
+    this.storeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+  private readRefresh(): Promise<string | null> {
+    return this.storeQueue.then(() => this.store.getRefresh());
   }
 
   /** Single-flight refresh. All concurrent callers await the same promise. */
@@ -214,11 +237,12 @@ export class ApiClient {
     for (let retriesUsed = 0; ; retriesUsed += 1) {
       // Read the token on every attempt: whoever stored a newer one (a 409
       // retry after another caller rotated it, a sign-in) wins.
-      const refresh = await this.store.getRefresh();
+      const refresh = await this.readRefresh();
       if (this.epoch !== epoch) return this.supersededRefresh();
       if (!refresh) {
-        // No refresh token at all -> definitive: send to login.
-        await this.clearSession();
+        // No refresh token at all -> definitive: send to login. Unless a sign-in or sign-out came in
+        // while the token was being cleared, in which case that session is left alone.
+        if (!(await this.clearSession(epoch))) return this.supersededRefresh();
         this.onLogout?.();
         throw new AuthError("no_refresh_token");
       }
@@ -234,8 +258,8 @@ export class ApiClient {
         continue;
       }
       if (decision === "sign-out") {
-        // Definitive: the API rejected the refresh token. Sign out.
-        await this.clearSession();
+        // Definitive: the API rejected the refresh token. Sign out (of this session only).
+        if (!(await this.clearSession(epoch))) return this.supersededRefresh();
         this.onLogout?.();
         throw new AuthError("refresh_rejected");
       }
@@ -249,7 +273,11 @@ export class ApiClient {
     const body = (await res!.json()) as TokenPair;
     if (this.epoch !== epoch) return this.supersededRefresh();
     this.accessToken = body.access_token;
-    await this.store.setRefresh(body.refresh_token);
+    await this.inStore(async () => {
+      // Queued behind a sign-in's own write: an older chain's token never replaces a newer one.
+      if (this.epoch === epoch) await this.store.setRefresh(body.refresh_token);
+    });
+    if (this.epoch !== epoch) return this.supersededRefresh();
     return this.accessToken;
   }
 
@@ -289,6 +317,7 @@ export class ApiClient {
    * retries the request exactly once. */
   async request(path: string, init: RequestInit = {}): Promise<Response> {
     const url = path.startsWith("http") ? path : `${this.baseUrl}${path}`;
+    const sentEpoch = this.epoch;
     let res: Response;
     try {
       res = await this.fetchImpl(url, this.withAuth(init));
@@ -297,8 +326,15 @@ export class ApiClient {
     }
     if (res.status !== 401) return res;
 
-    // 401 -> refresh (shared) then retry once.
-    await this.refreshAccess();
+    // A sign-in or sign-out happened while this request was away: its 401 belongs to the old session
+    // (or to no session at all), so it must not start a refresh that could clear the new one. After a
+    // sign-in retry once with the new token; after a sign-out there is nothing to retry with.
+    if (this.epoch !== sentEpoch) {
+      if (!this.accessToken) throw new AuthError("session_changed");
+    } else {
+      // 401 -> refresh (shared) then retry once.
+      await this.refreshAccess();
+    }
     try {
       return await this.fetchImpl(url, this.withAuth(init));
     } catch (e) {
