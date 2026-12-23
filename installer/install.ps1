@@ -1408,18 +1408,20 @@ if ($script:PathMappingsWritten.Count -gt 0) {
 }
 # A key saved later in Admin > Metadata lives in the database, so .env alone
 # can only answer on a fresh install. On a rerun or upgrade ask the backend
-# (it reads both); if that fails the line is left out rather than guessed.
-$tmdbMissing = $false
-if (-not $IsUpgrade) {
-    $tmdbMissing = -not (Get-EnvValue "TMDB_API_KEY")
-} else {
+# (it reads both). If it cannot answer, .env decides (Resolve-TmdbMissing), so a
+# missing key still gets its line rather than the line vanishing.
+$tmdbStatus = $null
+if ($IsUpgrade) {
     try {
         $env:PYTHONPATH = $BackendDir
         Push-Location $BackendDir
-        try { $tmdbStatus = "$(Invoke-VenvPy -m app.cli tmdb-key-status 2>$null)".Trim() } finally { Pop-Location }
-        $tmdbMissing = ($tmdbStatus -eq "none")
-    } catch { $tmdbMissing = $false }
+        try {
+            $tmdbStatus = @(Invoke-VenvPy -m app.cli tmdb-key-status 2>$null)
+            if ($LASTEXITCODE -ne 0) { $tmdbStatus = $null }
+        } finally { Pop-Location }
+    } catch { $tmdbStatus = $null }
 }
+$tmdbMissing = Resolve-TmdbMissing $tmdbStatus (Get-EnvValue "TMDB_API_KEY")
 if ($tmdbMissing) {
     $summary.Add("")
     $summary.Add("Next: add a free TMDB key for movie and show posters and descriptions.")

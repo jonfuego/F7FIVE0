@@ -330,6 +330,22 @@ function Get-EnvValue([string]$key) {
     return ""
 }
 
+# Setup's finish page: is a TMDB key missing? $Status is what `app.cli tmdb-key-status` printed on a
+# rerun (it reads .env AND the key saved in Admin > Metadata), or $null when it was not asked or
+# failed. A clear "set" or "none" decides. Anything else (the check failed, odd output) falls back to
+# .env alone, so a missing key still gets its "Next: add a free TMDB key" line instead of the line
+# silently dropping off a rerun.
+function Resolve-TmdbMissing($Status, [string]$EnvKey) {
+    $last = ""
+    foreach ($l in @($Status)) {
+        $t = "$l".Trim()
+        if ($t) { $last = $t }
+    }
+    if ($last -eq "set") { return $false }
+    if ($last -eq "none") { return $true }
+    return (-not $EnvKey)
+}
+
 function Set-EnvKey([string]$key, [string]$value) {
     $lines = New-Object System.Collections.Generic.List[string]
     $found = $false
