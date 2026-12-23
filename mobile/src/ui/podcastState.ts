@@ -45,3 +45,20 @@ export function filterEpisodes<T extends { id: string; state: PodcastEpisodeStat
   if (filter === "downloaded") return episodes.filter((e) => isDownloaded(e.id));
   return [...episodes];
 }
+
+/** What an In progress item calls its episode: "S2 E14 · Title", "E14 · Title" or just the title. A
+ * title that already starts with its own number ("Episode 14: ...", "#14 ...") is left alone. */
+export function episodeLabel(ep: { title: string; season?: number | null; episode?: number | null }): string {
+  const title = ep.title.trim();
+  const n = ep.episode ?? null;
+  if (n == null) return title || "Episode";
+  const lead = /^(?:s\d+\s*)?(?:e|ep|episode)?\.?\s*#?\s*(\d+)\b/i.exec(title);
+  if (lead && Number(lead[1]) === n) return title;
+  const tag = ep.season != null ? `S${ep.season} E${n}` : `E${n}`;
+  return title ? `${tag} \u00b7 ${title}` : tag;
+}
+
+/** Where an episode sits in the list a show screen shows, or -1. */
+export function episodeIndex(episodes: readonly { id: string }[], id: string | undefined): number {
+  return id ? episodes.findIndex((e) => e.id === id) : -1;
+}

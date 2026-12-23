@@ -29,3 +29,56 @@ describe("podcast episode state", () => {
     expect(filterEpisodes(eps, "downloaded", downloaded).map((e) => e.id)).toEqual(["b"]);
   });
 });
+
+import { episodeIndex, episodeLabel } from "../podcastState";
+
+describe("In progress items say which episode they are", () => {
+  it("leads with the season and number when the feed has them", () => {
+    expect(episodeLabel({ title: "The long road", season: 2, episode: 14 })).toBe("S2 E14 \u00b7 The long road");
+    expect(episodeLabel({ title: "The long road", season: null, episode: 14 })).toBe("E14 \u00b7 The long road");
+    expect(episodeLabel({ title: "The long road", season: 3, episode: null })).toBe("The long road");
+    expect(episodeLabel({ title: "The long road" })).toBe("The long road");
+  });
+
+  it("does not repeat a number the title already starts with", () => {
+    expect(episodeLabel({ title: "Episode 14: The long road", episode: 14 })).toBe("Episode 14: The long road");
+    expect(episodeLabel({ title: "#14 The long road", episode: 14 })).toBe("#14 The long road");
+    expect(episodeLabel({ title: "Ep. 14 - The long road", season: 2, episode: 14 })).toBe("Ep. 14 - The long road");
+    expect(episodeLabel({ title: "14. The long road", episode: 14 })).toBe("14. The long road");
+  });
+
+  it("falls back to a bare number when the title is empty", () => {
+    expect(episodeLabel({ title: "", episode: 5 })).toBe("E5");
+    expect(episodeLabel({ title: "  " })).toBe("Episode");
+  });
+
+  it("finds the episode a tap should open on the show screen", () => {
+    const eps = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    expect(episodeIndex(eps, "b")).toBe(1);
+    expect(episodeIndex(eps, "zzz")).toBe(-1);
+    expect(episodeIndex(eps, undefined)).toBe(-1);
+  });
+});
+
+describe("the Podcasts In progress rail", () => {
+  const { readFileSync } = jest.requireActual("fs") as typeof import("fs");
+  const { join } = jest.requireActual("path") as typeof import("path");
+  const flat = (rel: string): string => readFileSync(join(__dirname, "..", "..", "..", rel), "utf8").replace(/\s+/g, " ");
+
+  it("opens the episode on its show instead of playing, and offers Mark listened", () => {
+    const home = flat("app/(tabs)/podcasts/index.tsx");
+    expect(home).toContain("<InProgressItem");
+    expect(home).toContain("router.push(`/podcasts/show/${ep.podcast_id}?episode=${ep.id}`)");
+    expect(home).not.toContain("onPress={() => void resume(ep)}");
+    const item = flat("src/ui/InProgressItem.tsx");
+    expect(item).toContain("episodeLabel(ep)");
+    expect(item).toContain("Mark listened");
+    expect(flat("app/(tabs)/podcasts/index.tsx")).toContain("setEpisodePlayed(api, ep.id, true)");
+  });
+
+  it("the show screen scrolls to and marks the episode named in the link", () => {
+    const show = flat("app/(tabs)/podcasts/show/[id].tsx");
+    expect(show).toContain("useLocalSearchParams<{ id: string; episode?: string }>()");
+    expect(show).toContain("episodeIndex(shown, focusEpisode)");
+  });
+});

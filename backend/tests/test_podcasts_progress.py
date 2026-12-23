@@ -229,3 +229,22 @@ def test_client_label_is_checked(api, db_session):
     url = f"/api/podcasts/episodes/{ep.id}/progress"
     r = api.as_user(a).put(url, json={"position_sec": 5, "client": "bad label; drop"})
     assert r.status_code == 422
+
+
+def test_marking_an_in_progress_episode_listened_takes_it_off_in_progress(api, db_session):
+    """The phone's In progress rail has a Mark listened action: it calls the played endpoint and the
+    episode leaves the rail, with its season and number carried on each row."""
+    u = make_user(db_session)
+    ep = make_episode(db_session, make_podcast(db_session), duration=3600)
+    ep.season, ep.episode = 2, 14
+    db_session.flush()
+    c = api.as_user(u)
+    c.put(f"/api/podcasts/episodes/{ep.id}/progress", json={"position_sec": 300, "duration_sec": 3600})
+    rows = c.get("/api/podcasts").json()["in_progress"]
+    assert [(r["id"], r["season"], r["episode"]) for r in rows] == [(str(ep.id), 2, 14)]
+    assert c.post(f"/api/podcasts/episodes/{ep.id}/played").json()["state"] == {"kind": "played"}
+    assert c.get("/api/podcasts").json()["in_progress"] == []
+    # another listener's rail is untouched
+    other = make_user(db_session)
+    api.as_user(other).put(f"/api/podcasts/episodes/{ep.id}/progress", json={"position_sec": 60, "duration_sec": 3600})
+    assert [r["id"] for r in api.as_user(other).get("/api/podcasts").json()["in_progress"]] == [str(ep.id)]
