@@ -62,3 +62,17 @@ export function episodeLabel(ep: { title: string; season?: number | null; episod
 export function episodeIndex(episodes: readonly { id: string }[], id: string | undefined): number {
   return id ? episodes.findIndex((e) => e.id === id) : -1;
 }
+
+/** The show screen loads the newest 500 episodes; the server also sends the one
+ * episode a link asked for (`focus`), wherever it sits. An episode older than
+ * the page is added after it, so the screen can scroll to and open it. */
+export function withFocusEpisode<T extends { id: string }>(episodes: readonly T[], focus?: T | null): T[] {
+  if (!focus || episodes.some((e) => e.id === focus.id)) return [...episodes];
+  return [...episodes, focus];
+}
+
+/** The request for one show: the newest 500 episodes, plus the one named by a link. */
+export function podcastShowPath(id: string, episode?: string): string {
+  const base = `/api/podcasts/${encodeURIComponent(id)}?limit=500`;
+  return episode ? `${base}&episode=${encodeURIComponent(episode)}` : base;
+}
