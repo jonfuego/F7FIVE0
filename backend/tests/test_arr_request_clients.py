@@ -34,12 +34,12 @@ def wire(monkeypatch):
 def test_find_returns_the_first_match_or_none(wire, cls, path, param, find):
     calls, state = wire
     with cls("http://arr.test", "k") as c:
-        state["body"] = [{"id": 41}, {"id": 42}]
-        assert getattr(c, find)(603) == {"id": 41}
+        state["body"] = [{"id": 42, param: 999}, {"id": 41, param: 603}]
+        assert getattr(c, find)(603) == {"id": 41, param: 603}
         state["body"] = []
         assert getattr(c, find)(603) is None
     assert calls[0].method == "GET" and calls[0].url.path == path
-    assert calls[0].url.params[param] == "603"
+    assert param not in calls[0].url.params  # list and filter locally; both *arrs support list
 
 
 @pytest.mark.parametrize("cls,search,arg,payload", [

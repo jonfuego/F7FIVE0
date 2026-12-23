@@ -37,6 +37,9 @@ from app.models.metadata_lock import MetadataLock  # noqa: F401
 # Media requests
 from app.models.request import Request  # noqa: F401
 
+# In-app notifications (request flow)
+from app.models.notification import Notification  # noqa: F401
+
 # Intro / credits markers
 from app.models.markers import MediaMarker  # noqa: F401
 

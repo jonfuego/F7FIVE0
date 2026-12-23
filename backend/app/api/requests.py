@@ -13,14 +13,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, get_db, require_admin
 from app.api.schemas import (
-    RequestCreate, RequestDeny, RequestOut, RequestSearchResultOut,
+    NotificationListOut, NotificationOut, NotificationsRead, RequestCreate,
+    RequestDeny, RequestOut, RequestSearchResultOut,
 )
+from app.models.notification import Notification
+from app.services import request_notifications as notifications
 from app.services import arr_settings
 from app.models.movie import Movie
 from app.models.request import (
@@ -123,8 +126,8 @@ def _approve_in_arr(db: Session, req: Request) -> None:
     was (the 422 / 502 propagates before anything is written)."""
     try:
         _add_to_arr(req)
-    except ArrClientError as exc:
-        raise HTTPException(status_code=502, detail=f"arr_add_failed: {exc}")
+    except ArrClientError:
+        raise HTTPException(status_code=502, detail="arr_add_failed")
     req.status = STATUS_APPROVED
     req.approved_at = datetime.now(timezone.utc)
     db.commit()
@@ -151,8 +154,8 @@ def search_upstream(
         else:
             with SonarrClient(*arr_settings.creds("sonarr")) as sc:
                 raw = sc.series_lookup(q)
-    except ArrClientError as exc:
-        raise HTTPException(status_code=502, detail=f"arr_lookup_failed: {exc}")
+    except ArrClientError:
+        raise HTTPException(status_code=502, detail="arr_lookup_failed")
 
     open_ids = _open_request_ids(db, kind)
 
@@ -223,6 +226,9 @@ def create_request(
     )
     db.add(req)
     try:
+        if user.role != UserRole.admin:
+            db.flush()
+            notifications.notify_admins_new_request(db, req, user)
         db.commit()
     except IntegrityError:
         # Lost a race against the partial unique index. Treat as a dup.
@@ -247,6 +253,57 @@ def my_requests(
         .order_by(Request.created_at.desc())
     ).all()
     return [_to_out(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# In-app notifications (the caller's own). Same router so the web BFF and the
+# tunnel rule for /api/requests/* already cover them.
+# ---------------------------------------------------------------------------
+def _unread(db: Session, user: User) -> int:
+    return db.scalar(
+        select(func.count()).select_from(Notification).where(
+            Notification.user_id == user.id, Notification.read_at.is_(None),
+        )
+    ) or 0
+
+
+@router.get("/notifications", response_model=NotificationListOut)
+def list_notifications(
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=200),
+) -> NotificationListOut:
+    rows = db.scalars(
+        select(Notification).where(Notification.user_id == user.id)
+        .order_by(Notification.created_at.desc(), Notification.id)
+        .limit(limit)
+    ).all()
+    items = [
+        NotificationOut(
+            id=n.id, kind=n.kind, title=n.title, body=n.body,
+            request_id=n.request_id, created_at=n.created_at, read=n.read_at is not None,
+        )
+        for n in rows
+    ]
+    return NotificationListOut(unread=_unread(db, user), items=items)
+
+
+@router.post("/notifications/read", response_model=NotificationListOut)
+def mark_notifications_read(
+    body: NotificationsRead,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> NotificationListOut:
+    """Mark the given notifications (or all) read. Only the caller's own rows
+    can change; another user's ids are ignored."""
+    stmt = update(Notification).where(
+        Notification.user_id == user.id, Notification.read_at.is_(None),
+    )
+    if body.ids is not None:
+        stmt = stmt.where(Notification.id.in_(body.ids))
+    db.execute(stmt.values(read_at=datetime.now(timezone.utc)))
+    db.commit()
+    return list_notifications(user, db, limit=50)
 
 
 # ---------------------------------------------------------------------------
@@ -307,9 +364,14 @@ def deny_request(
     req = db.get(Request, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="request_not_found")
+    if req.status != STATUS_PENDING:
+        # An approved or available title is already in the *arr; denying it would
+        # free its slot and tell the requester no while the title is coming.
+        raise HTTPException(status_code=409, detail=f"request_not_pending: {req.status}")
     req.status = STATUS_DENIED
     req.note = body.note
     req.resolved_at = datetime.now(timezone.utc)
+    notifications.notify_denied(db, req, body.note)
     db.commit()
     db.refresh(req)
     return _to_out(req)
@@ -340,8 +402,8 @@ def retry_search(
                 item = sc.find_series(int(req.external_id))
                 if item is not None:
                     sc.search_series(int(item["id"]))
-    except ArrClientError as exc:
-        raise HTTPException(status_code=502, detail=f"arr_search_failed: {exc}")
+    except ArrClientError:
+        raise HTTPException(status_code=502, detail="arr_search_failed")
     if item is None:
         raise HTTPException(status_code=409, detail="not_in_arr")
     return _to_out(req)

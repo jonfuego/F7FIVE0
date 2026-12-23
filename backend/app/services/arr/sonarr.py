@@ -55,8 +55,8 @@ class SonarrClient(_ArrClient):
 
     def find_series(self, tvdb_id: int) -> Optional[dict[str, Any]]:
         """The series Sonarr already holds for this TVDB id, or None."""
-        found = self._get("series", params={"tvdbId": tvdb_id})
-        return found[0] if isinstance(found, list) and found else None
+        found = self.list_series()
+        return next((item for item in found if item.get("tvdbId") == tvdb_id), None)
 
     def search_series(self, sonarr_id: int) -> dict[str, Any]:
         """Queue a SeriesSearch command: look for the missing episodes again."""

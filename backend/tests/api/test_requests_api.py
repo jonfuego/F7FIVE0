@@ -355,14 +355,14 @@ def test_the_radarr_upsert_runs_the_flip(api):
 def test_an_admins_own_movie_request_is_approved_and_added_to_radarr_at_once(api):
     r = api.c.post("/api/requests", json=_body())
     assert r.status_code == 201 and r.json()["status"] == STATUS_APPROVED
-    assert api.radarr.added == [(603, 4, "D:\Movies")]
+    assert api.radarr.added == [(603, 4, r"D:\Movies")]
     assert _status(api.db, r.json()["id"]) == STATUS_APPROVED
 
 
 def test_an_admins_own_series_request_is_added_to_sonarr(api):
     r = api.c.post("/api/requests", json=_body(KIND_SERIES, "81189", "Breaking Bad"))
     assert r.status_code == 201 and r.json()["status"] == STATUS_APPROVED
-    assert api.sonarr.added == [(81189, 7, "D:\TV")]
+    assert api.sonarr.added == [(81189, 7, r"D:\TV")]
     assert api.radarr.added == []
 
 
@@ -376,7 +376,7 @@ def test_an_admin_request_the_arr_refuses_returns_the_error_and_stays_pending(ap
     # still pending, so the admin can approve it once the arr is back
     api.radarr.fail = None
     ok = api.c.post(f"/api/requests/{rows[0].id}/approve")
-    assert ok.status_code == 200 and api.radarr.added == [(603, 4, "D:\Movies")]
+    assert ok.status_code == 200 and api.radarr.added == [(603, 4, r"D:\Movies")]
 
 
 @pytest.mark.parametrize("field,value", [
@@ -490,3 +490,127 @@ def test_a_member_cannot_retry_a_search(api):
     api.as_(api.member)
     assert api.c.post(f"/api/requests/{req.id}/retry-search").status_code == 403
     assert api.radarr.searches == []
+
+
+# ---------------------------------------------------------------- notifications (in-app)
+def _notes(db, user):
+    from app.models.notification import Notification
+
+    db.expire_all()
+    return db.scalars(
+        select(Notification).where(Notification.user_id == user.id)
+        .order_by(Notification.created_at.desc())
+    ).all()
+
+
+def test_a_member_request_notifies_every_active_admin_but_not_the_requester(api):
+    admin2 = _user(api.db, "ada", "admin")
+    gone = _user(api.db, "old", "admin")
+    gone.is_active = False
+    api.db.commit()
+    api.as_(api.member)
+    rid = api.c.post("/api/requests", json=_body()).json()["id"]
+    for admin in (api.admin, admin2):
+        (n,) = _notes(api.db, admin)
+        assert n.kind == "request_new" and str(n.request_id) == rid
+        assert "Mia" in n.title and "The Matrix" in n.title and n.read_at is None
+    assert _notes(api.db, gone) == []
+    assert _notes(api.db, api.member) == [] and _notes(api.db, api.other) == []
+
+
+def test_an_admins_own_request_and_a_duplicate_notify_nobody(api):
+    api.c.post("/api/requests", json=_body())               # admin's own, approved
+    assert _notes(api.db, api.admin) == []
+    api.as_(api.member)
+    api.c.post("/api/requests", json=_body(ext="9", title="Other"))   # one for the admin
+    api.c.post("/api/requests", json=_body(ext="9", title="Other"))   # 409
+    assert len(_notes(api.db, api.admin)) == 1
+
+
+def test_losing_the_insert_race_leaves_no_notification(api):
+    _make(api, api.other)
+    api.as_(api.member)
+    api.monkeypatch.setattr(api.db, "scalar", lambda *_a, **_k: None)
+    assert api.c.post("/api/requests", json=_body()).status_code == 409
+    assert _notes(api.db, api.admin) == []
+
+
+def test_denying_notifies_the_requester_with_the_note(api):
+    req = _make(api, api.member)
+    api.c.post(f"/api/requests/{req.id}/deny", json={"note": "already own it"})
+    (n,) = _notes(api.db, api.member)
+    assert n.kind == "request_denied" and n.request_id == req.id
+    assert "The Matrix" in n.title and n.body == "already own it"
+
+
+def test_an_admin_denying_their_own_pending_request_is_notified(api):
+    # An admin can have a pending self-request if the arr refused the add.
+    req = _make(api, api.admin)
+    api.c.post(f"/api/requests/{req.id}/deny", json={})
+    (note,) = _notes(api.db, api.admin)
+    assert note.kind == "request_denied" and note.request_id == req.id
+
+
+@pytest.mark.parametrize("status", [STATUS_APPROVED, STATUS_AVAILABLE, STATUS_DENIED])
+def test_only_a_pending_request_can_be_denied(api, status):
+    req = _make(api, api.member, status=status)
+    r = api.c.post(f"/api/requests/{req.id}/deny", json={})
+    assert r.status_code == 409
+    assert _status(api.db, str(req.id)) == status
+    assert _notes(api.db, api.member) == []
+
+
+def test_the_sync_flip_notifies_the_requester_once(api):
+    req = _make(api, api.member, ext="603", status=STATUS_APPROVED)
+    _make(api, api.other, ext="11", status=STATUS_PENDING)
+    sync._resolve_requests(api.db, KIND_MOVIE, 603)
+    api.db.commit()
+    sync._resolve_requests(api.db, KIND_MOVIE, 603)   # the next sync pass
+    api.db.commit()
+    (n,) = _notes(api.db, api.member)
+    assert n.kind == "request_available" and n.request_id == req.id
+    assert "The Matrix" in n.title
+    assert _notes(api.db, api.other) == []
+
+
+def test_the_list_is_mine_only_newest_first_with_an_unread_count(api):
+    _make(api, api.member)
+    api.c.post(f"/api/requests/{_make(api, api.member, ext='2', title='B').id}/deny", json={})
+    api.as_(api.member)
+    got = api.c.get("/api/requests/notifications").json()
+    assert got["unread"] == 1 and len(got["items"]) == 1
+    assert got["items"][0]["kind"] == "request_denied" and got["items"][0]["read"] is False
+    api.as_(api.other)
+    assert api.c.get("/api/requests/notifications").json() == {"unread": 0, "items": []}
+
+
+def test_marking_read_by_id_or_all_and_never_someone_elses(api):
+    api.as_(api.member)
+    for ext in ("1", "2", "3"):
+        api.c.post("/api/requests", json=_body(ext=ext, title=f"T{ext}"))
+    api.as_(api.admin)
+    items = api.c.get("/api/requests/notifications").json()["items"]
+    assert len(items) == 3
+    api.as_(api.other)
+    r = api.c.post("/api/requests/notifications/read", json={"ids": [items[0]["id"]]})
+    assert r.status_code == 200 and r.json()["unread"] == 0
+    api.as_(api.admin)
+    assert api.c.get("/api/requests/notifications").json()["unread"] == 3   # untouched
+    r = api.c.post("/api/requests/notifications/read", json={"ids": [items[0]["id"]]})
+    assert r.json()["unread"] == 2
+    r = api.c.post("/api/requests/notifications/read", json={})
+    assert r.json()["unread"] == 0
+    assert all(i["read"] for i in api.c.get("/api/requests/notifications").json()["items"])
+
+
+def test_arr_errors_never_echo_a_secret_back_to_the_requester(api):
+    """ArrClientError can include the upstream response body or the URL with an
+    api key; it is not safe to hand that string to an ordinary requester."""
+    api.radarr.fail = "https://arr.test/api/v3/movie?apikey=secret-key: failed"
+    r = api.c.post("/api/requests", json=_body())
+    assert r.status_code == 502
+    assert "secret-key" not in r.text and "arr.test" not in r.text
+    req = _rows(api.db, external_id="603")[0]
+    api.radarr.fail = "GET /api/v3/movie?apikey=secret-key failed"
+    r = api.c.post(f"/api/requests/{req.id}/approve")
+    assert r.status_code == 502 and "secret-key" not in r.text

@@ -916,6 +916,27 @@ class RequestOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class NotificationOut(BaseModel):
+    id: uuid.UUID
+    kind: str  # request_new | request_available | request_denied
+    title: str
+    body: Optional[str] = None
+    request_id: Optional[uuid.UUID] = None
+    created_at: datetime
+    read: bool = False
+
+
+class NotificationListOut(BaseModel):
+    unread: int
+    items: list[NotificationOut]
+
+
+class NotificationsRead(BaseModel):
+    """Mark these read; no `ids` (or null) means all of the caller's."""
+
+    ids: Optional[list[uuid.UUID]] = Field(default=None, max_length=200)
+
+
 # ---- Sort overrides (admin) -----------------------------------------------
 class SortOverrideUpdate(BaseModel):
     """PATCH /api/admin/sort/{kind}/{id} body.

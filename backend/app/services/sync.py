@@ -478,15 +478,17 @@ def _resolve_requests(db: Session, kind: str, external_id) -> None:
     from datetime import datetime, timezone
 
     from app.models.request import Request, STATUS_APPROVED, STATUS_AVAILABLE
+    from app.services import request_notifications
 
-    db.query(Request).filter(
+    rows = db.query(Request).filter(
         Request.kind == kind,
         Request.external_id == str(external_id),
         Request.status == STATUS_APPROVED,
-    ).update(
-        {"status": STATUS_AVAILABLE, "resolved_at": datetime.now(timezone.utc)},
-        synchronize_session=False,
-    )
+    ).all()
+    for req in rows:
+        req.status = STATUS_AVAILABLE
+        req.resolved_at = datetime.now(timezone.utc)
+        request_notifications.notify_available(db, req)
 
 
 def _sync_radarr(db: Session, rc: RadarrClient, stats: SyncStats, *, ids: Optional[list[int]] = None) -> None:

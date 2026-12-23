@@ -52,8 +52,8 @@ class RadarrClient(_ArrClient):
 
     def find_movie(self, tmdb_id: int) -> Optional[dict[str, Any]]:
         """The movie Radarr already holds for this TMDB id, or None."""
-        found = self._get("movie", params={"tmdbId": tmdb_id})
-        return found[0] if isinstance(found, list) and found else None
+        found = self.list_movies()
+        return next((item for item in found if item.get("tmdbId") == tmdb_id), None)
 
     def search_movie(self, radarr_id: int) -> dict[str, Any]:
         """Queue a MoviesSearch command: look for a release again."""
