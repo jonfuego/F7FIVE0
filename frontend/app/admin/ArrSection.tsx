@@ -20,6 +20,8 @@ import type {
   ArrTestResult,
   ArrWebhook,
 } from "@/lib/types";
+import { Tip } from "@/components/Tip";
+import { ArrRootLibraries } from "./ArrRootLibraries";
 
 // What each app manages, in the words people use for the library.
 const LIBRARY_NAME: Record<ArrAppId, string> = {
@@ -52,11 +54,6 @@ export function ArrSection() {
 
   return (
     <div id="arr" className="scroll-mt-24">
-      <p className="text-xs text-ink-3">
-        Radarr, Sonarr and Lidarr are optional. They manage your movies, TV shows and music, and Radarr and Sonarr
-        also switch on Requests. Changes apply right away; no restart. Values saved here win over the ones from Setup
-        (.env).
-      </p>
 
       {loadError ? <p className="mt-4 text-xs text-hive-text">{loadError}</p> : null}
       {!data && !loadError ? (
@@ -144,7 +141,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
         ok: true,
         message:
           body.api_key && !cfg.has_key
-            ? `Saved. ${library} now come from ${label}, and a sync is starting.`
+            ? `Saved. A library scan was queued. ${label} adds details when it is reachable.`
             : "Saved.",
       });
     } catch (err) {
@@ -156,7 +153,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
 
   async function removeKey() {
     if (busy) return;
-    if (!window.confirm(`Remove the ${label} key? ${library} go back to the folder scan.`)) return;
+    if (!window.confirm(`Remove the ${label} key? ${library} keep their folder scan and lose the ${label} details.`)) return;
     setBusy("remove");
     setResult(null);
     try {
@@ -168,7 +165,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
         ok: true,
         message: now?.configured
           ? "Removed. The key from Setup (.env) is used again."
-          : `Removed. ${library} go back to the folder scan.`,
+          : `Removed. ${library} keep their folder scan.`,
       });
     } catch (err) {
       setResult({ ok: false, message: errorText(err, "Could not remove.") });
@@ -184,10 +181,6 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
   return (
     <div className="rounded-lg border border-line p-4">
       <h3 className="text-sm font-semibold text-ink">{label}</h3>
-      <p className="mt-1 text-xs text-ink-2">
-        Setting a {label} key hands {library} from the folder scan to {label}. Remove the key to go back to the
-        folder scan.
-      </p>
 
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-ink-2">{label} API key:</span>
@@ -204,7 +197,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
             ) : null}
           </>
         ) : (
-          <span className="text-warning">not set ({library} use the folder scan)</span>
+          <span className="text-warning">not set ({library} use the folder scan only)</span>
         )}
       </div>
 
@@ -289,13 +282,8 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
                 ))}
               </select>
             </label>
-            <p className="text-xs text-ink-3 sm:col-span-2">
-              Approved Requests are added to {label} with this profile and folder. Requests need both.
-            </p>
           </div>
-        ) : (
-          <p className="text-xs text-ink-3">Lidarr has no Requests settings.</p>
-        )}
+        ) : null}
 
         {options?.error ? <p className="text-xs text-hive-text">{options.error}</p> : null}
 
@@ -313,6 +301,7 @@ function AppCard({ cfg, onSaved }: { cfg: ArrAppSettings; onSaved: (s: ArrSettin
           ) : null}
         </div>
       </form>
+      <ArrRootLibraries app={cfg.app} reloadKey={`${cfg.has_key}`} />
     </div>
   );
 }
@@ -371,13 +360,12 @@ function WebhookBlock() {
 
   return (
     <div className="rounded-lg border border-line p-4">
-      <h3 className="text-sm font-semibold text-ink">Webhooks</h3>
-      <p className="mt-1 text-xs text-ink-2">
-        Optional. With a webhook, a movie, show or album shows up here seconds after the app imports it, instead of at
-        the next sync. In each app open Settings &rsaquo; Connect &rsaquo; Add &rsaquo; Webhook, paste the address,
-        set Method to POST, and paste the token as the Password (any user name). Radarr and Sonarr can also send it in
-        a header named X-Arr-Webhook-Token.
-      </p>
+      <Tip
+        text="In each app open Settings, Connect, Add, Webhook, paste the address, set Method to POST and paste the token as the Password."
+        focusable
+      >
+        <h3 className="text-sm font-semibold text-ink">Webhooks</h3>
+      </Tip>
 
       {!hook ? (
         message ? null : <div className="mt-3 h-12 animate-pulse rounded-lg bg-surface-2" />

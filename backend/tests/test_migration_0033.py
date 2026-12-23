@@ -1,6 +1,6 @@
 """Migration 0033 round-trip on a scratch SQLite database.
 
-Verifies that 0033 is the single Alembic head, creates organizer_journals and
+Verifies that 0033 is in the revision chain, creates organizer_journals and
 organizer_journal_items tables, and that the downgrade removes them cleanly.
 """
 from __future__ import annotations
@@ -43,11 +43,12 @@ def _build_pre_0033(engine) -> None:
         ))
 
 
-def test_0033_is_the_single_head():
+def test_0033_is_in_the_revision_chain():
     cfg = _config("sqlite://")
     script = ScriptDirectory.from_config(cfg)
-    heads = list(script.get_heads())
-    assert heads == ["0033"], heads
+    # 0034 supersedes 0033 as the head; 0033 is still a valid revision.
+    assert "0033" in {r.revision for r in script.walk_revisions()}
+    assert len(script.get_heads()) == 1
 
 
 def test_0033_upgrade_then_downgrade_round_trip(tmp_path, monkeypatch):

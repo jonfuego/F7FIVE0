@@ -30,7 +30,6 @@ export type MixCardProps = {
   kind: string;
   tag: string;
   title: string;
-  description: string;
   buildUrl: (input?: PickerInput) => string | null;
   picker?: PickerSpec;
   index: number;
@@ -59,7 +58,6 @@ export function MixCard({
   kind,
   tag,
   title,
-  description,
   buildUrl,
   picker,
   index,
@@ -164,7 +162,6 @@ export function MixCard({
       <div className="pb-body">
         <div className="pb-tag">{tag}</div>
         <h3>{title}</h3>
-        <p className="pb-sub">{description}</p>
 
         {picker && pickerOpen ? (
           <PickerInputs

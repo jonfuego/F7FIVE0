@@ -15,6 +15,56 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Required env vars for app.config.Settings. Set BEFORE importing the app.
+# The app is production unless told otherwise; the suite runs with weak secrets
+# and the API docs, so it opts into development explicitly.
+os.environ.setdefault("ENVIRONMENT", "development")
+# No inherited URL may reach app.db (which constructs an engine on import) until
+# the target has passed the destructive-test gate below.
+from sqlalchemy.engine import make_url
+
+
+def _validate_test_database_url(raw: str, opt_in: str | None) -> None:
+    """Refuse any target except in-memory SQLite or an explicitly opted-in local scratch DB."""
+    import re
+
+    try:
+        url = make_url(raw)
+    except Exception as exc:
+        raise RuntimeError("unsafe test DATABASE_URL: invalid URL") from exc
+    # libpq reads dbname, host, hostaddr, port and service from the query string and
+    # they win over the URL's own parts, so a gate that checks only the parsed fields
+    # can be pointed at another database. No query string is accepted at all.
+    if url.query or "?" in raw:
+        raise RuntimeError("unsafe test DATABASE_URL: a query string is not allowed "
+                           "(it can retarget dbname, host or port)")
+    if url.drivername == "sqlite" and url.database == ":memory:":
+        return
+    if (url.drivername not in ("postgresql", "postgresql+psycopg")
+            or opt_in != "I_ACCEPT_DESTRUCTIVE_TEST_DB"
+            or url.host != "127.0.0.1" or url.port != 55433
+            or not re.fullmatch(r"f7five0_test_[a-z0-9_]+", url.database or "")):
+        raise RuntimeError("unsafe test DATABASE_URL: requires explicit F7FIVE0_TEST_DB_WRITE opt-in, "
+                           "127.0.0.1:55433 and f7five0_test_* database")
+
+
+def require_pg_scratch_url(raw: str) -> None:
+    """The gate for the opt-in PostgreSQL test files (F7FIVE0_PG_TEST_URL).
+
+    Same rules as the suite's DATABASE_URL: the F7FIVE0_TEST_DB_WRITE opt-in, a PostgreSQL
+    URL on 127.0.0.1:55433, a test-only database name (f7five0_test_*) and no query string.
+    Raises RuntimeError before any connection is made.
+    """
+    try:
+        url = make_url(raw)
+    except Exception as exc:
+        raise RuntimeError("unsafe test DATABASE_URL: invalid URL") from exc
+    if not url.drivername.startswith("postgresql"):
+        raise RuntimeError("unsafe test DATABASE_URL: F7FIVE0_PG_TEST_URL must be a PostgreSQL URL")
+    _validate_test_database_url(raw, os.environ.get("F7FIVE0_TEST_DB_WRITE"))
+
+
+_validate_test_database_url(os.environ.get("DATABASE_URL", "sqlite:///:memory:"),
+                            os.environ.get("F7FIVE0_TEST_DB_WRITE"))
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret")
 os.environ.setdefault("STREAM_HMAC_SECRET", "test-stream-secret")
@@ -57,6 +107,9 @@ def engine():
 
     import re
 
+    if _engine.dialect.name != "sqlite":
+        return _postgres_engine(_engine, Base)
+
     @event.listens_for(_engine, "connect")
     def _enable_fk(dbapi_connection, _record):  # noqa: ANN001
         cursor = dbapi_connection.cursor()
@@ -75,9 +128,17 @@ def engine():
             "regexp_replace", 4, _regexp_replace,
         )
 
-    # Strip Postgres-specific server defaults (`'[]'::jsonb`,
-    # `gen_random_uuid()`) so SQLite create_all doesn't choke. Tests
-    # don't depend on server-side defaults; ORM-side defaults still fire.
+    _strip_pg_server_defaults(Base)
+    Base.metadata.create_all(_engine)
+    return _engine
+
+
+def _strip_pg_server_defaults(Base) -> None:
+    """Strip Postgres-specific server defaults (`'[]'::jsonb`, `gen_random_uuid()`)
+    so SQLite create_all doesn't choke. Tests don't depend on server-side
+    defaults; ORM-side defaults still fire. Module metadata is shared, so the
+    PostgreSQL run strips them too (after its own schema is built): the tests that
+    build a private SQLite file database with create_all need the same metadata."""
     for table in Base.metadata.tables.values():
         for col in table.columns:
             sd = col.server_default
@@ -87,8 +148,72 @@ def engine():
             if "::" in text or "gen_random_uuid" in text:
                 col.server_default = None
 
-    Base.metadata.create_all(_engine)
+
+def wipe_all_tables(bind) -> None:
+    """Delete every row of every table, children first."""
+    from app.db import Base
+
+    with bind.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            conn.execute(table.delete())
+
+
+def private_pg_engine(engine, **kwargs):
+    """A second engine on the same PostgreSQL database as the suite's, with its own
+    pool: separate connections, so a reader sees only what a writer committed. The
+    tests that need that on SQLite build a private file database; on PostgreSQL
+    they use this instead, so the same cross-session assertions run on the real
+    isolation, locks and commit visibility. Call `wipe_all_tables` on it at teardown."""
+    from sqlalchemy import create_engine
+
+    assert engine.dialect.name == "postgresql"
+    return create_engine(engine.url, future=True, **kwargs)
+
+
+def _postgres_engine(_engine, Base):
+    """The suite on PostgreSQL (opt-in: DATABASE_URL names a throwaway database).
+
+    The schema comes from `alembic upgrade head`, the same chain an install runs,
+    so a model/migration difference fails here. Server defaults stay. The
+    migrations seed a few rows (the system user, settings); the SQLite run starts
+    empty, so they are wiped once and every test starts from the same state.
+    Only an explicitly opted-in loopback scratch database is accepted.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    # Defense in depth: check again immediately before Alembic and row deletion.
+    _validate_test_database_url(_engine.url.render_as_string(hide_password=False),
+                                os.environ.get("F7FIVE0_TEST_DB_WRITE"))
+    cfg = Config()
+    cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", _engine.url.render_as_string(hide_password=False).replace("%", "%%"))
+    command.upgrade(cfg, "head")
+    _check_migration_schema(_engine, Base)
+    wipe_all_tables(_engine)
+    # This only changes shared ORM metadata for later SQLite create_all fixtures;
+    # it does not test PostgreSQL server-generated defaults or their ORM behavior.
+    _strip_pg_server_defaults(Base)
     return _engine
+
+
+def _check_migration_schema(bind, Base) -> None:
+    """Do not let ORM create_all conceal a table omitted by Alembic."""
+    from sqlalchemy import inspect
+
+    inspector = inspect(bind)
+    actual = set(inspector.get_table_names())
+    missing = set(Base.metadata.tables) - actual
+    if missing:
+        raise RuntimeError(f"Alembic schema missing model tables: {sorted(missing)}")
+    missing_columns = {
+        table.name: sorted(set(table.columns.keys()) -
+                           {column["name"] for column in inspector.get_columns(table.name)})
+        for table in Base.metadata.tables.values()
+    }
+    missing_columns = {name: columns for name, columns in missing_columns.items() if columns}
+    if missing_columns:
+        raise RuntimeError(f"Alembic schema missing model columns: {missing_columns}")
 
 
 @pytest.fixture()
@@ -211,6 +336,28 @@ def client(db_session: Session):
         c.close()
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _client_address_is_an_address(engine, monkeypatch):
+    """Starlette's TestClient reports the peer as the host name "testclient". The auth
+    audit stores the peer in an INET column: SQLite takes any text, PostgreSQL refuses it
+    (the write is swallowed, the event is missing). On a PostgreSQL run the client gets a
+    documentation-range address (RFC 5737), not loopback, so the trusted-proxy rules
+    still see an outside peer."""
+    if engine.dialect.name == "sqlite":
+        yield
+        return
+    from starlette.testclient import TestClient
+
+    real_init = TestClient.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("client", ("203.0.113.9", 50000))
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(TestClient, "__init__", init)
+    yield
 
 
 @pytest.fixture(autouse=True)

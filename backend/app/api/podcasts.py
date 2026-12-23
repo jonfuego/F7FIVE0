@@ -584,9 +584,16 @@ def get_podcast(
     db: Annotated[Session, Depends(get_db)],
     limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = PAGE_DEFAULT,
     offset: Annotated[int, Query(ge=0)] = 0,
+    episode: Annotated[Optional[uuid.UUID], Query()] = None,
 ) -> PodcastDetailOut:
-    """A show and its episodes, newest first, each with the caller's own state."""
+    """A show and its episodes, newest first, each with the caller's own state.
+    `episode` names one episode of this show that the caller wants whatever its
+    position (an In progress tap on an episode past the page): it comes back as
+    `focus`, or null when it is not an episode of this show."""
     pod = _get_show(db, id)
+    focus_ep = db.get(PodcastEpisode, episode) if episode is not None else None
+    if focus_ep is not None and focus_ep.podcast_id != id:
+        focus_ep = None
     total = db.scalar(select(func.count()).select_from(PodcastEpisode).where(PodcastEpisode.podcast_id == id)) or 0
     episodes = db.scalars(
         select(PodcastEpisode).where(PodcastEpisode.podcast_id == id)
@@ -597,4 +604,5 @@ def get_podcast(
         podcast=_podcast_out(db, user, [pod])[0],
         episodes=_episodes_out(db, user, list(episodes)),
         total=int(total),
+        focus=_episodes_out(db, user, [focus_ep])[0] if focus_ep is not None else None,
     )

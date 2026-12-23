@@ -1,4 +1,4 @@
-// Movies — genre chip filter row above the 2:3 poster wall. Grid is
+// Movies — one Genre button (its panel holds the genre chips) and the sort chips above the 2:3 poster wall. Grid is
 // CSS `repeat(auto-fill, minmax(180px, 1fr))` with `gap: 24px`, rendered
 // by the <Grid> component via the .grid-wall class in globals.css.
 // Admin Edit affordance on each tile opens the unified
@@ -11,6 +11,8 @@ import EditOverridesModal, { algorithmicSortHint } from "@/components/EditOverri
 import { AuthShell } from "@/components/AuthShell";
 import { AlphaRail, alphaLetterOf } from "@/components/AlphaRail";
 import { Grid, GridEmpty } from "@/components/Grid";
+import { GenreFilter } from "@/components/GenreFilter";
+import { ALL_GENRES, activeGenreFor, genreOptions } from "@/lib/genre-filter";
 import { MediaCard } from "@/components/MediaCard";
 import { apiGet } from "@/lib/client-api";
 import { pickProgressFor, statusForFile, useProgressMap } from "@/lib/progress";
@@ -141,22 +143,14 @@ export default function MoviesPage() {
     setEditInitial(null);
   }, []);
 
-  const genres = useMemo(() => {
-    const set = new Set<string>();
-    movies?.forEach((m) => {
-      m.genres?.forEach((g) => {
-        if (g && typeof g === "string") set.add(g);
-      });
-    });
-    return ["All", ...Array.from(set).sort()];
-  }, [movies]);
+  const genres = useMemo(() => genreOptions(movies), [movies]);
 
   // A saved genre the library no longer has falls back to All.
-  const activeGenre = genres.includes(genre) ? genre : "All";
+  const activeGenre = activeGenreFor(genres, genre);
   const filtered = useMemo(() => {
     if (!movies) return null;
     const inGenre =
-      activeGenre === "All"
+      activeGenre === ALL_GENRES
         ? movies
         : movies.filter((m) => Array.isArray(m.genres) && m.genres.includes(activeGenre));
     if (sort === "title") return inGenre;
@@ -170,19 +164,8 @@ export default function MoviesPage() {
     <AuthShell>
       <h1 className="page-title">Movies</h1>
 
-      <div className="filter-bar" role="group" aria-label="Genre">
-        {genres.map((g) => (
-          <button
-            key={g}
-            type="button"
-            className={`chip ${activeGenre === g ? "on" : ""}`}
-            onClick={() => setGenre(g)}
-          >
-            {g}
-          </button>
-        ))}
-      </div>
       <div className="filter-bar" role="group" aria-label="Sort">
+        <GenreFilter genres={genres} active={activeGenre} onChange={setGenre} />
         {MOVIE_SORTS.map((o) => (
           <button
             key={o.key}
@@ -219,7 +202,7 @@ export default function MoviesPage() {
         </Grid>
       ) : filtered.length === 0 ? (
         <GridEmpty
-          message={genre !== "All" ? "Nothing in F7FIVE0 for that filter." : emptyLibraryText("movies", scan.running)}
+          message={activeGenre !== ALL_GENRES ? "Nothing in F7FIVE0 for that filter." : emptyLibraryText("movies", scan.running)}
         />
       ) : (
         <Grid>

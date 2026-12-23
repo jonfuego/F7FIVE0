@@ -317,47 +317,160 @@ STATUS_SKIPPED = "skipped"
 STATUS_NO_FILE = "no_file"
 STATUS_FAILED = "failed"
 
+# A track whose analysis produces nothing this many times in a row is marked failed and skipped by the
+# automatic job, so one bad file cannot hold the queue. An admin can retry failed tracks; a changed file
+# starts over.
+MAX_ANALYSIS_FAILURES = 3
 
-def tracks_needing_analysis(db) -> list:
-    """Track ids that have NO analysis row yet (the automatic job's working set).
 
-    A track is "needing analysis" when no `track_audio_analysis` row exists for
-    it, or the row exists but was never stamped `analyzed_at` (a half-written or
-    failed row). Returns ids ordered by track id for a stable, resumable walk.
-    This is the exact set the scheduler job fills; it never re-touches tracks
-    the CLI already analyzed.
-    """
+def _failed_track_ids(db) -> set:
+    """Tracks that hit MAX_ANALYSIS_FAILURES on a file that is still the track's ready file."""
     from sqlalchemy import select
 
     from app.models.audio_analysis import TrackAudioAnalysis
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+
+    return set(db.scalars(
+        select(TrackAudioAnalysis.track_id)
+        .join(MediaFile, MediaFile.id == TrackAudioAnalysis.media_file_id)
+        .where(
+            TrackAudioAnalysis.analyzed_at.is_(None),
+            TrackAudioAnalysis.failure_count >= MAX_ANALYSIS_FAILURES,
+            MediaFile.kind == MediaKind.track,
+            MediaFile.ref_id == TrackAudioAnalysis.track_id,
+            MediaFile.scan_state == ScanState.ready,
+        )
+    ))
+
+
+def tracks_needing_analysis(db) -> list:
+    """Track ids the automatic job can analyze now (its working set).
+
+    A track is "needing analysis" when no `track_audio_analysis` row exists for
+    it, or the row exists but was never stamped `analyzed_at` (a half-written or
+    failed row, or one a track fold invalidated), AND it has at least one ready
+    media file, AND it has not failed MAX_ANALYSIS_FAILURES times on its current
+    file. A track with no ready file cannot be analyzed, so it must not
+    sit at the head of the queue: it is left out here and comes back by itself
+    the next time the set is read after a scan makes a file ready (nothing is
+    stored, so nothing can be dropped for good). A failed track is skipped the same
+    way until an admin retries it (`retry_failed`) or its file is replaced. Returns ids
+    ordered by track id for a stable, resumable walk. It never re-touches tracks the
+    CLI already analyzed.
+    """
+    from sqlalchemy import exists, select
+
+    from app.models.audio_analysis import TrackAudioAnalysis
+    from app.models.media_file import MediaFile, MediaKind, ScanState
     from app.models.music import Track
 
     analyzed_ids = set(db.scalars(
         select(TrackAudioAnalysis.track_id)
         .where(TrackAudioAnalysis.analyzed_at.isnot(None))
     ))
-    all_ids = list(db.scalars(select(Track.id).order_by(Track.id)))
-    return [tid for tid in all_ids if tid not in analyzed_ids]
+    skip = analyzed_ids | _failed_track_ids(db)
+    has_ready_file = exists().where(
+        MediaFile.kind == MediaKind.track,
+        MediaFile.ref_id == Track.id,
+        MediaFile.scan_state == ScanState.ready,
+    )
+    candidate_ids = list(db.scalars(
+        select(Track.id).where(has_ready_file).order_by(Track.id)
+    ))
+    return [tid for tid in candidate_ids if tid not in skip]
 
 
 def analysis_progress(db) -> dict:
-    """Return {'analyzed': int, 'total': int} for the music library.
+    """Return {'analyzed', 'total', 'failed'} for the music library.
 
-    `total` is every track; `analyzed` is every track with a stamped analysis
-    row. The admin progress readout renders `analyzed / total`.
+    `total` is every track that has a ready file (one with none cannot be analyzed, so it is not
+    counted); `analyzed` is those with a stamped analysis row; `failed` is those that failed
+    MAX_ANALYSIS_FAILURES times and are skipped until retried. The admin readout shows
+    `analyzed / total` and the failed count apart; pending is total - analyzed - failed.
     """
-    from sqlalchemy import func, select
+    from sqlalchemy import exists, func, select
 
     from app.models.audio_analysis import TrackAudioAnalysis
+    from app.models.media_file import MediaFile, MediaKind, ScanState
     from app.models.music import Track
 
-    total = int(db.scalar(select(func.count()).select_from(Track)) or 0)
+    def ready(track_col):
+        return exists().where(
+            MediaFile.kind == MediaKind.track,
+            MediaFile.ref_id == track_col,
+            MediaFile.scan_state == ScanState.ready,
+        )
+
+    total = int(db.scalar(
+        select(func.count()).select_from(Track).where(ready(Track.id))
+    ) or 0)
     analyzed = int(db.scalar(
         select(func.count())
         .select_from(TrackAudioAnalysis)
-        .where(TrackAudioAnalysis.analyzed_at.isnot(None))
+        .where(TrackAudioAnalysis.analyzed_at.isnot(None), ready(TrackAudioAnalysis.track_id))
     ) or 0)
-    return {"analyzed": analyzed, "total": total}
+    return {"analyzed": analyzed, "total": total, "failed": len(_failed_track_ids(db))}
+
+
+def retry_failed(db) -> int:
+    """Admin: forget every recorded failure so the job tries those tracks again. Returns how many
+    were failed (at the limit). Does not commit."""
+    from sqlalchemy import update
+
+    from app.models.audio_analysis import TrackAudioAnalysis
+
+    failed = len(_failed_track_ids(db))
+    db.execute(
+        update(TrackAudioAnalysis)
+        .where(TrackAudioAnalysis.analyzed_at.is_(None), TrackAudioAnalysis.failure_count > 0)
+        .values(failure_count=0, failed_at=None)
+    )
+    db.flush()
+    return failed
+
+
+def record_failure(db, track_id) -> None:
+    """Count one failed analysis of the track's current ready file (ffmpeg produced nothing or
+    crashed). Does not commit. An analyzed track is left alone: a failed re-analysis keeps the
+    data it has."""
+    mf = db.scalar(ready_track_media(track_id).limit(1))
+    if mf is not None:
+        _note_failure(db, track_id, mf)
+
+
+def _note_failure(db, track_id, mf) -> None:
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from app.models.audio_analysis import TrackAudioAnalysis
+
+    row = db.scalar(
+        select(TrackAudioAnalysis).where(TrackAudioAnalysis.track_id == track_id)
+    )
+    if row is not None and row.analyzed_at is not None:
+        return
+    if row is None:
+        row = TrackAudioAnalysis(track_id=track_id, failure_count=0)
+        db.add(row)
+    if row.media_file_id != mf.id:
+        row.media_file_id = mf.id   # a different file: its failures start from zero
+        row.failure_count = 0
+    row.failure_count = (row.failure_count or 0) + 1
+    row.failed_at = datetime.now(timezone.utc)
+    db.flush()
+
+
+def ready_track_media(track_id):
+    """Ready versions in the order the analyzer picks one."""
+    from sqlalchemy import select
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+
+    return select(MediaFile).where(
+        MediaFile.kind == MediaKind.track,
+        MediaFile.ref_id == track_id,
+        MediaFile.scan_state == ScanState.ready,
+    ).order_by(MediaFile.id)
 
 
 def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
@@ -375,7 +488,6 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     from sqlalchemy import select
 
     from app.models.audio_analysis import ANALYSIS_VERSION, TrackAudioAnalysis
-    from app.models.media_file import MediaFile, MediaKind, ScanState
     from fastapi import HTTPException
 
     from app.services import media_paths
@@ -386,16 +498,7 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     if row is not None and row.analyzed_at is not None and not force:
         return STATUS_SKIPPED
 
-    mf = db.scalar(
-        select(MediaFile)
-        .where(
-            MediaFile.kind == MediaKind.track,
-            MediaFile.ref_id == track_id,
-            MediaFile.scan_state == ScanState.ready,
-        )
-        .order_by(MediaFile.id)
-        .limit(1)
-    )
+    mf = db.scalar(ready_track_media(track_id).limit(1))
     if mf is None:
         return STATUS_NO_FILE
 
@@ -407,6 +510,8 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     lufs = measure_loudness(path)
     peaks = compute_waveform(path)
     if lufs is None and peaks is None:
+        # Counted against this file; at MAX_ANALYSIS_FAILURES the job skips the track.
+        _note_failure(db, track_id, mf)
         return STATUS_FAILED
 
     gain = compute_gain_db(lufs, target_lufs=target_lufs, allow_boost=allow_boost)
@@ -419,6 +524,8 @@ def analyze_track(db, track_id, *, target_lufs: float = TARGET_LUFS,
     row.waveform_peaks = peaks
     row.analysis_version = ANALYSIS_VERSION
     row.analyzed_at = datetime.now(timezone.utc)
+    row.failure_count = 0
+    row.failed_at = None
     db.flush()
     return STATUS_ANALYZED
 

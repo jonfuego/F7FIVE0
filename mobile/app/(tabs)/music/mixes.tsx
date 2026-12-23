@@ -14,13 +14,13 @@ import { LibraryScreen } from "@/ui/LibraryScreen";
 // Every auto-playlist kind the backend exposes (app/api/auto_playlist.py, 12
 // routes). Six need no parameter; five are parameterized (pickers below); and
 // "track-radio" (sonic radio, Phase 2) is seeded by the playing track.
-const SIMPLE_KINDS: { slug: string; title: string; subtitle: string }[] = [
-  { slug: "random", title: "Shuffle All", subtitle: "Random picks from the library" },
-  { slug: "recently-added", title: "Recently Added", subtitle: "Fresh in the library" },
-  { slug: "most-played", title: "Most Played", subtitle: "Your heavy rotation" },
-  { slug: "recently-played", title: "Recently Played", subtitle: "Back to what you had on" },
-  { slug: "continue-listening", title: "Continue Listening", subtitle: "Pick up where you left off" },
-  { slug: "never-played", title: "Never Played", subtitle: "Tracks you haven't heard yet" },
+const SIMPLE_KINDS: { slug: string; title: string }[] = [
+  { slug: "random", title: "Shuffle All" },
+  { slug: "recently-added", title: "Recently Added" },
+  { slug: "most-played", title: "Most Played" },
+  { slug: "recently-played", title: "Recently Played" },
+  { slug: "continue-listening", title: "Continue Listening" },
+  { slug: "never-played", title: "Never Played" },
 ];
 
 // Parameterized kinds: by-year, by-decade, by-genre (typed / chips) and
@@ -134,9 +134,11 @@ export function MixesLibrary(): React.ReactElement {
                 </Pressable>
               </View>
               <Text style={styles.cardTitle}>{m.title}</Text>
-              <Text style={styles.cardSub} numberOfLines={2}>
-                {busy === m.slug ? "Loading..." : m.subtitle}
-              </Text>
+              {busy === m.slug ? (
+                <Text style={styles.cardSub} numberOfLines={2}>
+                  Loading...
+                </Text>
+              ) : null}
             </Pressable>
           ))}
           <Pressable

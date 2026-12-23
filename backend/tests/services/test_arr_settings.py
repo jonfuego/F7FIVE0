@@ -75,14 +75,20 @@ def test_a_cold_cache_reads_what_was_committed(db_session, monkeypatch):
     assert arr_settings.configured("lidarr")
 
 
-def test_key_moves_the_library_between_scan_and_arr(db_session, monkeypatch, tmp_path):
+def test_key_adds_details_but_the_folder_scan_stays_on(db_session, monkeypatch, tmp_path):
+    # The folder scan is always the base: a saved key marks the library as
+    # *arr-linked (details are added on top) and never turns the scan off.
     _blank_env(monkeypatch)
     monkeypatch.setattr(settings, "library_root_movies", str(tmp_path))
-    assert scan_library.movies_enabled() and not library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and not library_folders.arr_linked("movies")
     arr_settings.save(db_session, "radarr", api_key="k")
-    assert not scan_library.movies_enabled() and library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and library_folders.arr_linked("movies")
     arr_settings.clear_key(db_session, "radarr")
-    assert scan_library.movies_enabled() and not library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and not library_folders.arr_linked("movies")
+    # No folder, no scan, whatever the key says.
+    monkeypatch.setattr(settings, "library_root_movies", "")
+    arr_settings.save(db_session, "radarr", api_key="k")
+    assert not scan_library.movies_enabled() and library_folders.arr_linked("movies")
 
 
 def test_webhook_secret_saved_wins(db_session, monkeypatch):

@@ -827,13 +827,14 @@ class ServerHealthOut(BaseModel):
 class AudioAnalysisProgressOut(BaseModel):
     """Progress of the automatic audio-analysis backfill for the admin panel.
 
-    `analyzed` is the number of tracks with a stamped analysis row; `total` is
-    every track in the music library; `pending` is the remainder still waiting
-    (total - analyzed). The admin readout shows `analyzed / total`."""
+    `total` is every track that has a ready file (a track with none cannot be analyzed); `analyzed`
+    is those with a stamped analysis row; `failed` is those that failed three times and are skipped
+    until an admin retries; `pending` is the remainder (total - analyzed - failed)."""
 
     analyzed: int
     total: int
     pending: int
+    failed: int = 0
 
 
 class AudioAnalysisStartOut(BaseModel):
@@ -843,6 +844,14 @@ class AudioAnalysisStartOut(BaseModel):
     status: str
     pending: int
     total: int
+
+
+class AudioAnalysisRetryOut(BaseModel):
+    """Response to 'Retry failed': how many failed tracks went back in the queue, and how many
+    tracks are now waiting."""
+
+    retried: int
+    pending: int
 
 
 # ---- ux-extras: new-arrivals badge + intro/credits markers ----------------
@@ -1350,6 +1359,8 @@ class PodcastDetailOut(BaseModel):
     podcast: PodcastOut
     episodes: list[PodcastEpisodeOut]
     total: int
+    # The episode the caller asked for by id (`?episode=`), wherever it sits.
+    focus: Optional[PodcastEpisodeOut] = None
 
 
 class PodcastSubscribeIn(BaseModel):

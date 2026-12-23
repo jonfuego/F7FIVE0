@@ -7,7 +7,8 @@ import type { Movie } from "@/api/types";
 import { AlphaRail } from "@/ui/AlphaRail";
 import { QueryState } from "@/ui/QueryState";
 import { RefreshableGrid } from "@/ui/RefreshableGrid";
-import { ChipBar } from "@/ui/ChipBar";
+import { GenreButton } from "@/ui/GenreButton";
+import { ALL_GENRES, activeGenreKey } from "@/ui/genreFilter";
 import { LibraryScreen, libraryBody } from "@/ui/LibraryScreen";
 import { PosterCard } from "@/ui/PosterCard";
 import type { FilterOption, SortOption } from "@/ui/sortFilter";
@@ -26,13 +27,12 @@ const MOVIE_SORTS: SortOption<Movie>[] = [
   { key: "rating", label: "Rating", value: (m) => m.tmdb_rating ?? null },
 ];
 
-const ALL_GENRES = "__all__";
 
 function isGenre(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && v.length <= 64;
 }
 
-/** Movies: genre chips (like the PWA), status + sort, and a 4-per-row
+/** Movies: one Genre button (its sheet holds the genre chips), status + sort, and a 4-per-row
  * poster grid with watched checks and resume bars. Rendered as a page and
  * inline under the Movies & Shows hub's Movies chip. */
 export function MoviesLibrary(): React.ReactElement {
@@ -69,8 +69,8 @@ export function MoviesLibrary(): React.ReactElement {
     ];
   }, [progress.data]);
   const inGenre = useMemo(
-    () => (genre === ALL_GENRES ? movies.data ?? [] : (movies.data ?? []).filter((m) => (m.genres ?? []).includes(genre))),
-    [movies.data, genre],
+    () => (activeGenreKey(genres, genre) === ALL_GENRES ? movies.data ?? [] : (movies.data ?? []).filter((m) => (m.genres ?? []).includes(genre))),
+    [movies.data, genre, genres],
   );
   // Saved view (server, per user): this screen's sort and filter.
   const sortView = useViewPref("sort:movies", sortFilterInitial(MOVIE_SORTS), isSortFilterState);
@@ -80,14 +80,7 @@ export function MoviesLibrary(): React.ReactElement {
   return (
     <View style={libraryBody.pad}>
       {genres.length > 0 ? (
-        <View style={{ marginHorizontal: -16 }}>
-          <ChipBar
-            label="Genre"
-            options={[{ key: ALL_GENRES, label: "All" }, ...genres.map((g) => ({ key: g, label: g }))]}
-            value={genres.includes(genre) ? genre : ALL_GENRES}
-            onChange={setGenre}
-          />
-        </View>
+        <GenreButton genres={genres} value={activeGenreKey(genres, genre)} onChange={setGenre} />
       ) : null}
       <QueryState
         isLoading={movies.isLoading}

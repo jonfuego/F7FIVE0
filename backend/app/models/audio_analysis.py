@@ -76,6 +76,13 @@ class TrackAudioAnalysis(UUIDPKMixin, TimestampMixin, Base):
     analyzed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True),
     )
+    # How many times analysis of `media_file_id` has produced nothing (ffmpeg failed or crashed) without
+    # a success since. At MAX_ANALYSIS_FAILURES the track is "failed": the automatic job skips it until
+    # an admin retries, or until the file changes. Zero on every success.
+    failure_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0",
+    )
+    failed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index("ix_track_audio_analysis_media_file", "media_file_id"),

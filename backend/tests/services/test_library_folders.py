@@ -68,7 +68,100 @@ def test_removing_a_folder_hides_its_files(db_session, monkeypatch):
     assert a.scan_state == ScanState.ready and b.scan_state == ScanState.missing
 
 
-def test_removing_a_folder_leaves_arr_libraries_alone(db_session, monkeypatch):
+def test_save_keeps_root_identity_across_libraries(db_session):
+    from sqlalchemy import select
+    from app.models.library import Library, LibraryFolder, LibraryKind
+
+    lf.save(db_session, {"movies": [r"D:\Movies"]})
+    first = lf._library_for_kind(db_session, "movies")
+    second = Library(name="Second movies", kind=LibraryKind.movies, sort_order=1)
+    db_session.add(second)
+    db_session.flush()
+    other = LibraryFolder(library_id=second.id, path=r"E:\Movies")
+    db_session.add(other)
+    db_session.flush()
+    ids = {p.path: p.id for p in db_session.scalars(select(LibraryFolder)).all()}
+
+    lf.save(db_session, {"movies": [r"D:\Movies", r"e:\movies\\"]})
+    rows = db_session.scalars(select(LibraryFolder)).all()
+    assert len(rows) == 2
+    assert {lf._key(p.path): p.id for p in rows} == {lf._key(p): id for p, id in ids.items()}
+    assert other.library_id == second.id
+    assert lf.folders(db_session, "movies") == [r"D:\Movies", r"e:\movies\\"]
+
+    lf.save(db_session, {"movies": [r"D:\Movies", r"e:\movies\\", r"F:\New"]})
+    new = db_session.scalar(select(LibraryFolder).where(LibraryFolder.path == r"F:\New"))
+    assert new.library_id == first.id
+    lf.save(db_session, {"movies": [r"D:\Movies", r"F:\New"]})
+    assert db_session.get(LibraryFolder, other.id) is None
+    assert db_session.get(LibraryFolder, ids[r"D:\Movies"]).id == ids[r"D:\Movies"]
+
+
+def test_save_duplicate_root_never_widens_access_or_orphans_file(db_session):
+    import uuid
+    from sqlalchemy import select
+    from app.models.library import Library, LibraryFolder, LibraryKind, UserLibraryAccess
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+    from app.models.user import User
+
+    lf.save(db_session, {"movies": [r"D:\Movies"]})
+    first = lf._library_for_kind(db_session, "movies")
+    second = Library(name="Other movies", kind=LibraryKind.movies, sort_order=1)
+    user = User(username="folder-test", display_name="Folder test", password_hash="!", role="member", is_active=False)
+    db_session.add_all([second, user])
+    db_session.flush()
+    duplicate = LibraryFolder(library_id=second.id, path=r"d:\movies\\")
+    media = MediaFile(kind=MediaKind.movie, ref_id=uuid.uuid4(), path=r"D:\Movies\A.mkv",
+                      library_id=second.id, scan_state=ScanState.ready)
+    db_session.add_all([duplicate, media, UserLibraryAccess(library_id=first.id, user_id=user.id)])
+    db_session.flush()
+
+    with pytest.raises(lf.FolderError, match="different user access"):
+        lf.save(db_session, {"movies": [r"D:\Movies"]})
+    assert db_session.get(LibraryFolder, duplicate.id) is not None
+    assert media.library_id == second.id
+
+    db_session.add(UserLibraryAccess(library_id=second.id, user_id=user.id))
+    db_session.flush()
+    lf.save(db_session, {"movies": [r"D:\Movies"]})
+    assert db_session.get(LibraryFolder, duplicate.id) is None
+    assert media.library_id == first.id
+    assert len(db_session.scalars(select(LibraryFolder)).all()) == 1
+
+
+def test_duplicate_root_refuses_orphan_and_keeps_other_library_stamp(db_session):
+    import uuid
+    from app.models.library import Library, LibraryFolder, LibraryKind
+    from app.models.media_file import MediaFile, MediaKind, ScanState
+
+    lf.save(db_session, {"movies": [r"D:\Movies"]})
+    first = lf._library_for_kind(db_session, "movies")
+    second = Library(name="Second", kind=LibraryKind.movies, sort_order=1)
+    third = Library(name="Third", kind=LibraryKind.movies, sort_order=2)
+    db_session.add_all([second, third])
+    db_session.flush()
+    duplicate = LibraryFolder(library_id=second.id, path=r"d:\movies\\")
+    orphan = MediaFile(kind=MediaKind.movie, ref_id=uuid.uuid4(), path=r"E:\Gone\A.mkv",
+                       library_id=second.id, scan_state=ScanState.ready)
+    other = MediaFile(kind=MediaKind.movie, ref_id=uuid.uuid4(), path=r"D:\Movies\B.mkv",
+                      library_id=third.id, scan_state=ScanState.ready)
+    db_session.add_all([duplicate, orphan, other])
+    db_session.flush()
+    with pytest.raises(lf.FolderError, match="files would lose their library"):
+        lf.save(db_session, {"movies": [r"D:\Movies"]})
+    assert db_session.get(LibraryFolder, duplicate.id) is not None
+    assert orphan.library_id == second.id and orphan.scan_state == ScanState.ready
+    db_session.delete(orphan)
+    db_session.flush()
+    lf.save(db_session, {"movies": [r"D:\Movies"]})
+    assert db_session.get(LibraryFolder, duplicate.id) is None
+    assert other.library_id == third.id
+    assert lf._library_for_kind(db_session, "movies").id == first.id
+
+
+def test_removing_a_folder_hides_files_even_with_an_arr_key(db_session, monkeypatch):
+    # The folder scan owns existence, so a saved key no longer protects files
+    # under a removed folder (this test used to pin the opposite).
     import uuid
     from app.models.media_file import MediaFile, MediaKind, ScanState
     monkeypatch.setattr(settings, "radarr_api_key", "x")
@@ -77,4 +170,4 @@ def test_removing_a_folder_leaves_arr_libraries_alone(db_session, monkeypatch):
     db_session.add(b)
     db_session.flush()
     lf.save(db_session, {"movies": []})
-    assert b.scan_state == ScanState.ready
+    assert b.scan_state == ScanState.missing

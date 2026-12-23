@@ -161,7 +161,7 @@ export default function AccountScreen(): React.ReactElement {
           style={{ color: colors.textFaint, paddingHorizontal: spacing.lg, marginTop: spacing.sm }}
           accessibilityLabel="Server address"
         >
-          Server: {getApiBase()} (sign out to switch servers)
+          Server: {getApiBase()}
         </Text>
         <AppUpdateCard />
 

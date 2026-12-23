@@ -471,6 +471,7 @@ export type LibraryFoldersLibrary = {
   kind: LibraryFolderKind;
   label: string;
   folders: LibraryFolder[];
+  /** Legacy API field name: an app key is set, but F7FIVE0 still scans the folders. */
   arr_managed: boolean;
 };
 

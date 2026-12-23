@@ -5,6 +5,7 @@ import { View } from "react-native";
 import { useProgress } from "@/api/queries";
 import { invalidateWatchState } from "@/state/query";
 import { QueryState } from "@/ui/QueryState";
+import { isAutoStart } from "@/video/tvAutoStart";
 import { resumePointFor } from "@/video/transport";
 import { VideoPlayer } from "@/video/VideoPlayer";
 
@@ -13,7 +14,7 @@ import { VideoPlayer } from "@/video/VideoPlayer";
  * is made of focusable Pressables, so the D-pad moves between them and Select
  * activates. Resumes saved progress like the phone and auto-advances episodes. */
 export default function TvPlayback(): React.ReactElement {
-  const { id, resume } = useLocalSearchParams<{ id: string; resume?: string }>();
+  const { id, resume, auto } = useLocalSearchParams<{ id: string; resume?: string; auto?: string }>();
   const router = useRouter();
   const explicit = resume != null && resume !== "" ? parseInt(resume, 10) || 0 : null;
   const progress = useProgress(explicit == null ? id ?? "" : "");
@@ -27,11 +28,12 @@ export default function TvPlayback(): React.ReactElement {
             key={data.id}
             mediaFileId={data.id}
             resumeSec={resumeSec}
+            autoStarted={isAutoStart(auto)}
             onClose={() => {
               invalidateWatchState();
               router.back();
             }}
-            onPlayNext={(nextId) => router.replace(`/watch/${nextId}`)}
+            onPlayNext={(nextId) => router.replace(`/watch/${nextId}?auto=1`)}
           />
         )}
       </QueryState>

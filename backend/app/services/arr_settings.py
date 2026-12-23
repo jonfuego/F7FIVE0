@@ -17,8 +17,8 @@ Rule (same idea as `tmdb_key`, field by field):
   key, `clear` drops everything saved for the app, `clear_webhook` drops the
   saved token. After a clear, `.env` applies again (if `.env` has a key, the
   app is still on). `.env` itself is never written.
-- A key means the app owns that library (`library_folders.arr_managed`,
-  `scan_library`, `/api/client/features`), so every one of those asks here.
+- A key means the app adds details to that library (`library_folders.arr_linked`,
+  `/api/client/features`); the folder scan stays on.
 
 The saved values are cached in this process and replaced at once on save or
 clear, so nothing needs a restart. The API and its scheduler are one process;

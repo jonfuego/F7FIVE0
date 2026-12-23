@@ -260,9 +260,6 @@ export function UpdatesSection() {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">
-        <p className="text-xs text-ink-3">
-          F7FIVE0 checks GitHub once a day. Updating the server also updates the phone app it hands out.
-        </p>
         <button
           type="button"
           onClick={() => void checkNow()}
@@ -368,16 +365,6 @@ export function UpdatesSection() {
               <div>
                 {uploadOpen ? (
                   <form onSubmit={(e) => void upload(e)} className="space-y-3 rounded-md border border-line p-4">
-                    <p className="text-sm text-ink-2">
-                      Upload a F7FIVE0 Setup (a Setup .exe from a GitHub release). It is installed only if it is
-                      exactly a published release
-                      {status.signer_configured ? " or carries the F7FIVE0 signature" : ""}
-                      , which is checked against GitHub, so this server needs internet for it. Any other file is
-                      refused, and so is the same or an older version.
-                      {!status.signer_configured
-                        ? " Unsigned test builds are always refused."
-                        : ""}
-                    </p>
                     <label className="block text-sm">
                       <span className="text-ink-2">Setup file</span>
                       <input
@@ -386,7 +373,6 @@ export function UpdatesSection() {
                         onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                         className="mt-1 block w-full text-sm text-ink-2"
                       />
-                      <span className="mt-1 block text-xs text-ink-3">Up to {status.max_setup_mb} MB.</span>
                     </label>
                     <label className="block text-sm">
                       <span className="text-ink-2">Your admin password</span>
@@ -397,9 +383,6 @@ export function UpdatesSection() {
                         onChange={(e) => setPassword(e.target.value)}
                         className="mt-1 w-full rounded-md border border-line-strong bg-surface-1 px-3 py-2 font-sans text-sm text-ink"
                       />
-                      <span className="mt-1 block text-xs text-ink-3">
-                        Asked again every time, because an update changes the whole server.
-                      </span>
                     </label>
                     {uploadPct !== null ? (
                       <p className="text-xs text-ink-2">

@@ -57,8 +57,7 @@ export function AppUpdateCard(): React.ReactElement | null {
       <View style={styles.cardText}>
         <Text style={styles.title}>Update to {newer}</Text>
         <Text style={styles.body}>
-          From your server{info.size_bytes ? `, ${formatSize(info.size_bytes)}` : ""}. Open the download and tap
-          Update.
+          From your server{info.size_bytes ? `, ${formatSize(info.size_bytes)}` : ""}
         </Text>
       </View>
       <Pressable

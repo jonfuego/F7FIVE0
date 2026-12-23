@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -229,3 +229,61 @@ def test_client_label_is_checked(api, db_session):
     url = f"/api/podcasts/episodes/{ep.id}/progress"
     r = api.as_user(a).put(url, json={"position_sec": 5, "client": "bad label; drop"})
     assert r.status_code == 422
+
+
+def test_marking_an_in_progress_episode_listened_takes_it_off_in_progress(api, db_session):
+    """The phone's In progress rail has a Mark listened action: it calls the played endpoint and the
+    episode leaves the rail, with its season and number carried on each row."""
+    u = make_user(db_session)
+    ep = make_episode(db_session, make_podcast(db_session), duration=3600)
+    ep.season, ep.episode = 2, 14
+    db_session.flush()
+    c = api.as_user(u)
+    c.put(f"/api/podcasts/episodes/{ep.id}/progress", json={"position_sec": 300, "duration_sec": 3600})
+    rows = c.get("/api/podcasts").json()["in_progress"]
+    assert [(r["id"], r["season"], r["episode"]) for r in rows] == [(str(ep.id), 2, 14)]
+    assert c.post(f"/api/podcasts/episodes/{ep.id}/played").json()["state"] == {"kind": "played"}
+    assert c.get("/api/podcasts").json()["in_progress"] == []
+    # another listener's rail is untouched
+    other = make_user(db_session)
+    api.as_user(other).put(f"/api/podcasts/episodes/{ep.id}/progress", json={"position_sec": 60, "duration_sec": 3600})
+    assert [r["id"] for r in api.as_user(other).get("/api/podcasts").json()["in_progress"]] == [str(ep.id)]
+
+
+# ---------------------------------------------------------------------------
+# An In progress episode older than the page the show screen loads
+# ---------------------------------------------------------------------------
+def _long_show(db_session, n: int = 520):
+    """A show with more episodes than the 500-row page; ep 0 is the oldest."""
+    pod = make_podcast(db_session)
+    base = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    eps = [
+        make_episode(db_session, pod, title=f"Ep {i}", published=base + timedelta(days=i))
+        for i in range(n)
+    ]
+    return pod, eps
+
+
+def test_show_page_returns_the_asked_for_episode_even_past_the_first_500(api, db_session):
+    a = make_user(db_session)
+    pod, eps = _long_show(db_session)
+    subscribe(db_session, a, pod)
+    oldest = eps[0]
+    api.as_user(a).put(f"/api/podcasts/episodes/{oldest.id}/progress", json={"position_sec": 90, "duration_sec": 3600})
+    page = api.as_user(a).get(f"/api/podcasts/{pod.id}?limit=500").json()
+    assert page["total"] == 520 and len(page["episodes"]) == 500
+    assert str(oldest.id) not in [e["id"] for e in page["episodes"]]  # the premise: it is past the page
+    body = api.as_user(a).get(f"/api/podcasts/{pod.id}?limit=500&episode={oldest.id}").json()
+    assert len(body["episodes"]) == 500  # the page itself is unchanged
+    assert body["focus"]["id"] == str(oldest.id)
+    assert body["focus"]["state"] == {"kind": "in_progress", "position_sec": 90}
+
+
+def test_show_page_asked_for_an_episode_of_another_show_returns_no_focus(api, db_session):
+    a = make_user(db_session)
+    pod, _ = _long_show(db_session, 3)
+    other = make_podcast(db_session, feed_url="https://other.example/feed.xml")
+    stranger = make_episode(db_session, other, title="Elsewhere")
+    body = api.as_user(a).get(f"/api/podcasts/{pod.id}?episode={stranger.id}").json()
+    assert body["focus"] is None
+    assert api.as_user(a).get(f"/api/podcasts/{pod.id}").json()["focus"] is None

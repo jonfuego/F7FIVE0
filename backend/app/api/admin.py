@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from app import scheduler
 from app.api.deps import evict_session_cache, get_db, require_admin
 from app.api.schemas import (
-    AudioAnalysisProgressOut, AudioAnalysisStartOut,
+    AudioAnalysisProgressOut, AudioAnalysisRetryOut, AudioAnalysisStartOut,
     LibraryFolderOut, LibraryFoldersIn, LibraryFoldersLibraryOut, LibraryFoldersOut,
     MergeArtistIn, MergePreviewOut, MergeResultOut, UndoMergeResultOut,
     MetadataSettingsOut, NasCredentialIn, NasCredentialOut, NasSaveOut,
@@ -395,7 +395,8 @@ def audio_analysis_progress(
     return AudioAnalysisProgressOut(
         analyzed=prog["analyzed"],
         total=prog["total"],
-        pending=max(0, prog["total"] - prog["analyzed"]),
+        failed=prog["failed"],
+        pending=max(0, prog["total"] - prog["analyzed"] - prog["failed"]),
     )
 
 
@@ -409,13 +410,31 @@ def analyze_audio_now(
     Backs the 'Analyze music now' admin action. The work runs out of band on
     the scheduler, one track at a time, using the same engine as the
     analyze-audio CLI. Already-analyzed tracks are skipped, so this is safe to
-    click repeatedly; it just fills whatever is still pending."""
+    click repeatedly; it just fills whatever is still pending. Failed tracks
+    stay skipped (see /audio/retry-failed)."""
     from app.services import audio_analysis as aa
     prog = aa.analysis_progress(db)
-    pending = max(0, prog["total"] - prog["analyzed"])
+    pending = max(0, prog["total"] - prog["analyzed"] - prog["failed"])
     scheduler.trigger_audio_analysis_now()
     return AudioAnalysisStartOut(
         status="enqueued", pending=pending, total=prog["total"],
+    )
+
+
+@router.post("/audio/retry-failed", response_model=AudioAnalysisRetryOut)
+def retry_failed_audio(
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AudioAnalysisRetryOut:
+    """Put every failed track (three failed analyses) back in the queue and wake the job."""
+    from app.services import audio_analysis as aa
+    retried = aa.retry_failed(db)
+    db.commit()
+    prog = aa.analysis_progress(db)
+    scheduler.trigger_audio_analysis_now()
+    return AudioAnalysisRetryOut(
+        retried=retried,
+        pending=max(0, prog["total"] - prog["analyzed"] - prog["failed"]),
     )
 
 
@@ -1451,7 +1470,7 @@ def _library_folders_out(db: Session) -> LibraryFoldersOut:
                     )
                     for st in (library_folders.status(p, db) for p in current[kind])
                 ],
-                arr_managed=library_folders.arr_managed(kind),
+                arr_managed=library_folders.arr_linked(kind),
             )
             for kind in library_folders.KINDS
         ],
@@ -1498,7 +1517,10 @@ _FOLDER_SCAN_LIBRARIES = ("movies", "tv", "music", "podcasts")
 def _folder_scan_out(db: Session) -> dict:
     """The folder scan's status, plus how many folders each library has, so the
     Scans card knows which libraries it can start."""
+    from app.services import folder_base_report
+
     out = scan_status.read(db)
+    out["first_pass_reports"] = folder_base_report.summaries(db)
     out["folders"] = {kind: len(library_folders.folders(db, kind)) for kind in library_folders.KINDS}
     return out
 
@@ -1509,9 +1531,13 @@ def get_library_scan(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     """The folder scan's state: running or idle, which library it is on, counts
-    per library, when the last scan finished, and the last error. Also
-    `folders`: how many folders each library has."""
-    return _folder_scan_out(db)
+    per library, when the last scan finished, and the last error. Also the
+    folder counts and the next run and interval of the scheduled scan, if any."""
+    out = _folder_scan_out(db)
+    schedule = scheduler.folder_scan_schedule()
+    out["next_scan_at"] = schedule[0].isoformat() if schedule is not None else None
+    out["scan_interval_minutes"] = schedule[1] if schedule is not None else None
+    return out
 
 
 @router.post("/library/scan", status_code=202)
@@ -1522,8 +1548,9 @@ def start_library_scan(
 ) -> dict:
     """Scan the library folders now. With no `library` it scans every library
     the folder scanner owns; `?library=music` (repeatable) scans just those.
-    400 for an unknown library, or one a Radarr / Sonarr / Lidarr key owns or
-    that has no folder yet. 409 while a scan is already running. The scan
+    400 for an unknown library or one that has no folder yet (a Radarr / Sonarr /
+    Lidarr key no longer blocks a scan: it only adds details). 409 while a scan
+    is already running. The scan
     itself runs on the scheduler; poll GET /library/scan to watch it."""
     only = None
     if library:
@@ -1566,6 +1593,23 @@ def get_arr_sync(
     out = scan_status.arr_read(db)
     out["configured"] = {app: arr_settings.configured(app) for app in arr_settings.APPS}
     return out
+
+
+@router.get("/library/arr-sync/left-alone")
+def get_arr_sync_left_alone(
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+    app: Annotated[str, Query()],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict:
+    """The records one *arr app's last full pass left alone, a page at a time: deferred (the library could not be
+    identified; the item names the path that did not map), refused (two rows disagree on an id, or the id is held
+    by a row in another library) and merge aliases that were not used. `total` is every record; `omitted` says how
+    many are not in the list (it keeps the first 1000, the server log has every line)."""
+    if app not in arr_settings.APPS:
+        raise HTTPException(status_code=400, detail="unknown_app")
+    return scan_status.arr_left_alone_read(db, app, limit=limit, offset=offset)
 
 
 # ---------------------------------------------------------------------------
@@ -1903,7 +1947,7 @@ def put_tmdb_key(
     for movie in stale:
         scheduler.schedule_enrich_movie(movie.id)
     scheduler.trigger_movie_genres_backfill(delay_sec=scheduler.ENRICH_DELAY_SEC)
-    scheduler.trigger_full_sync_now()
+    scheduler.request_pass(only=None, mode="full")
     log.info("tmdb key saved from the admin page; re-enriching %d movie(s)", len(stale))
     return _metadata_out(db)
 

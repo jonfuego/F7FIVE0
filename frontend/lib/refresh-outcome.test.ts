@@ -45,6 +45,13 @@ test("a timeout does not sign out: retries, then keeps the session", () => {
   assert.equal(decideRefresh(timeout, 2), "keep-session");
 });
 
+test("409 refresh_in_progress is try again, never a sign-out", () => {
+  assert.equal(decideRefresh(res(409), 0), "retry");
+  assert.equal(decideRefresh(res(409), 1), "retry");
+  assert.equal(decideRefresh(res(409), 2), "keep-session");
+  assert.equal(clearsSessionOnBackendStatus(409), false);
+});
+
 test("408 and 429 are treated as try again", () => {
   assert.equal(decideRefresh(res(408), 0), "retry");
   assert.equal(decideRefresh(res(429), 0), "retry");

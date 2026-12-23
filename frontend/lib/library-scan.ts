@@ -25,11 +25,6 @@ export type ScanState = { running: boolean; finished_at: string | null };
 
 export type ArrFeatures = { radarr: boolean; sonarr: boolean; lidarr: boolean };
 
-/** "Run *arr sync now" only makes sense when an *arr app is set up. */
-export function showArrSync(arr: ArrFeatures | null | undefined): boolean {
-  return !!arr && (arr.radarr || arr.sonarr || arr.lidarr);
-}
-
 /** One per-file scan error. `path` is empty when the whole library failed. */
 export type ScanErrorItem = { path: string; reason: string };
 
@@ -41,6 +36,7 @@ export type LibraryScanCounts = {
   probed?: number;
   missing?: number;
   errors?: number;
+  warnings?: string[];
   /** The per-file errors behind `errors` ({path, reason}, the first 50). */
   error_items?: ScanErrorItem[];
 };
@@ -60,6 +56,7 @@ export type PodcastRefreshStatus = {
 
 /** GET /api/admin/library/scan */
 export type FolderScanStatus = {
+  first_pass_reports?: import("./scans-rows").FirstPassReports;
   state: "idle" | "running" | string;
   started_at: string | null;
   finished_at: string | null;
@@ -70,6 +67,9 @@ export type FolderScanStatus = {
   last_error: string | null;
   /** How many folders each library has (movies, tv, music, music_videos, podcasts). */
   folders?: Record<string, number>;
+  /** The periodic folder scan, not the current or next queued manual request. */
+  next_scan_at?: string | null;
+  scan_interval_minutes?: number | null;
 };
 
 export const LIBRARY_LABEL: Record<string, string> = { movies: "Movies", tv: "TV", music: "Music" };
@@ -77,6 +77,15 @@ export const LIBRARY_LABEL: Record<string, string> = { movies: "Movies", tv: "TV
 /** The status block polls while a scan runs and stops when it is idle. */
 export function shouldPollScan(status: { state: string } | null | undefined): boolean {
   return !!status && status.state === "running";
+}
+
+export function scanCountdown(nextScanAt: string | null | undefined, now: number): string | null {
+  if (!nextScanAt) return null;
+  const remaining = Date.parse(nextScanAt) - now;
+  if (!Number.isFinite(remaining) || remaining <= 0) return null;
+  if (remaining < 60_000) return "Next scan in less than a minute";
+  const minutes = Math.ceil(remaining / 60_000);
+  return `Next scan in ${plural(minutes, "minute", "minutes")}`;
 }
 
 function ago(iso: string, now: number): string {
@@ -165,8 +174,8 @@ export type ArrSyncStatus = {
   started_at: string | null;
   finished_at: string | null;
   current_app: string | null;
-  apps: Record<string, { state: string; synced?: number; errors?: number }>;
+  apps: Record<string, import("./scans-rows").ArrAppStatusLike>;
   last_error: string | null;
-  /** Which apps have a key (that app owns its library). */
-  configured: { radarr: boolean; sonarr: boolean; lidarr: boolean };
+  /** Which apps have a key and add details to the folder scan. */
+  configured: ArrFeatures;
 };

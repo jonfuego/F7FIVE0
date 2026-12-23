@@ -1,12 +1,9 @@
 // Admin > Scans: every scan in one progress list, with Scan all and a button on
-// each row. The rows come from lib/scans-rows.ts; this file fetches the three
+// each row. The rows come from lib/scans-rows.ts; this file fetches the
 // statuses, starts scans and draws the list.
 //
-// What each row runs: Movies, TV and Music use the folder scan when no
-// Radarr / Sonarr / Lidarr is set and that app's sync when it is (never both:
-// the app owns the library). Music videos always have their own scan. Each
-// *arr row shows its sync's own progress (done of total, and the missing,
-// error and refused counts); there is no separate *arr sync row. Podcasts is a folder scan of the
+// Movies, TV and Music always scan folders, with optional *arr details on
+// the same row. Music videos have their own scan. Podcasts is a folder scan of the
 // podcasts library, and Podcast feeds (Refresh feeds) refreshes the feeds of the
 // shows people follow. Editing the folders themselves stays in Library folders.
 //
@@ -16,17 +13,19 @@
 "use client";
 
 import Link from "next/link";
+import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/client-api";
 import {
-  SCAN_POLL_MS, type ArrSyncStatus, type FolderScanStatus, type MusicVideosScanStatus,
+  SCAN_POLL_MS, scanCountdown, type ArrSyncStatus, type FolderScanStatus, type MusicVideosScanStatus,
   type PodcastRefreshStatus,
 } from "@/lib/library-scan";
 import {
-  buildScanRows, scanAllPlan, scanErrors, shownRowFromSearch,
-  type ScanInputs, type ScanRow, type ScanRowId, type ScanRowState,
+  buildScanRows, leftAloneFooter, leftAloneItemText, scanAllPlan, scanErrors, shownRowFromSearch,
+  type LeftAlonePage, type ScanInputs, type ScanRow, type ScanRowId, type ScanRowState,
 } from "@/lib/scans-rows";
 import { ScanBar } from "./ScanBar";
+import { Tip } from "@/components/Tip";
 
 const IDLE_POLL_MS = 10_000;
 
@@ -52,7 +51,9 @@ export function useScanStatuses(enabled: boolean): { statuses: ScanStatuses; ref
       apiGet<PodcastRefreshStatus>("/api/admin/podcasts/refresh"),
     ]);
     setStatuses((prev) => ({
-      folder: f.status === "fulfilled" ? f.value : prev.folder,
+      folder: f.status === "fulfilled" ? f.value : prev.folder && {
+        ...prev.folder, next_scan_at: null, scan_interval_minutes: null,
+      },
       musicVideos: m.status === "fulfilled" ? m.value : prev.musicVideos,
       arr: a.status === "fulfilled" ? a.value : prev.arr,
       podcasts: p.status === "fulfilled" ? p.value : prev.podcasts,
@@ -93,8 +94,7 @@ export function scanInputs(statuses: ScanStatuses): ScanInputs {
 
 const FRIENDLY: Record<string, string> = {
   scan_running: "That is already running.",
-  library_not_scanned: "That library has no folder to scan, or an *arr app owns it.",
-  app_not_configured: "That *arr app is not set up.",
+  library_not_scanned: "That library has no folder to scan.",
   scan_not_started: "The scan could not be started.",
   refresh_running: "The feeds are already being refreshed.",
   refresh_not_started: "The refresh could not be started.",
@@ -108,6 +108,7 @@ function errorOf(err: unknown): string {
 const STATE_TEXT: Record<ScanRowState, string> = {
   running: "running",
   idle: "done",
+  warning: "done, with a warning",
   error: "needs attention",
   never: "not run yet",
 };
@@ -115,12 +116,28 @@ const STATE_TEXT: Record<ScanRowState, string> = {
 const STATE_CLASS: Record<ScanRowState, string> = {
   running: "text-positive",
   idle: "text-ink-3",
+  warning: "text-warning",
   error: "text-hive-text",
   never: "text-ink-3",
 };
 
 const buttonCls =
   "shrink-0 rounded-md border border-line-strong px-3 py-1.5 text-xs font-medium text-ink transition hover:border-ink-2 disabled:cursor-not-allowed disabled:opacity-50";
+
+function ScheduledScanCountdown({ nextScanAt }: { nextScanAt: string }) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    const first = window.setTimeout(update, 0);
+    const tick = window.setInterval(update, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(tick);
+    };
+  }, []);
+  const label = now === null ? null : scanCountdown(nextScanAt, now);
+  return label ? <span className="mt-1 block tabular-nums">{label}</span> : null;
+}
 
 export function ScansSection({
   statuses,
@@ -133,6 +150,7 @@ export function ScansSection({
   const rows = buildScanRows(inputs);
   const errors = scanErrors(inputs);
   const plan = scanAllPlan(rows);
+  const nextScanAt = statuses.folder?.next_scan_at;
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // Rows whose error list is open. A link from Needs attention opens one with
@@ -172,8 +190,6 @@ export function ScansSection({
     try {
       if (row.action.kind === "folder") {
         await apiPost(`/api/admin/library/scan?library=${row.action.library}`, {});
-      } else if (row.action.kind === "arr") {
-        await apiPost(`/api/admin/library/sync?${row.action.apps.map((a) => `app=${a}`).join("&")}`, {});
       } else if (row.action.kind === "podcast_refresh") {
         await apiPost("/api/admin/podcasts/refresh", {});
       } else {
@@ -192,16 +208,11 @@ export function ScansSection({
     setBusy("all");
     setMessage(null);
     const problems: string[] = [];
-    // The folder libraries go in one request and the apps in one request: each
-    // of those runs one at a time on the server.
+    // One request covers all folder libraries and their optional details.
     const steps: Array<[string, () => Promise<unknown>]> = [];
     if (plan.libraries.length > 0) {
       const query = plan.libraries.map((l) => `library=${l}`).join("&");
       steps.push(["Folder scan", () => apiPost(`/api/admin/library/scan?${query}`, {})]);
-    }
-    if (plan.arrApps.length > 0) {
-      const query = plan.arrApps.map((a) => `app=${a}`).join("&");
-      steps.push(["*arr sync", () => apiPost(`/api/admin/library/sync?${query}`, {})]);
     }
     if (plan.musicVideos) {
       steps.push(["Music videos", () => apiPost("/api/admin/library/music-videos", {})]);
@@ -221,10 +232,11 @@ export function ScansSection({
   return (
     <div data-testid="scans-card">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-xl text-xs text-ink-3">
-          Every scan in one list. Movies, TV and Music use Radarr, Sonarr or Lidarr when one is
-          set up, and scan their folders when not. Add or remove folders under Library folders.
-        </p>
+        {nextScanAt ? (
+          <p className="max-w-xl text-xs text-ink-3">
+            <ScheduledScanCountdown nextScanAt={nextScanAt} />
+          </p>
+        ) : null}
         <button
           type="button"
           onClick={() => void startAll()}
@@ -276,6 +288,8 @@ function ScanListRow({
   onToggleErrors: () => void;
 }) {
   const running = row.state === "running";
+  const [warningsOpen, setWarningsOpen] = useState(false);
+  const [leftAloneOpen, setLeftAloneOpen] = useState(false);
   const errorCount = row.errorItems.length + row.errorsUnlisted;
   const hasErrors = !running && errorCount > 0;
   const listId = `scan-errors-${row.id}`;
@@ -291,9 +305,12 @@ function ScanListRow({
             <span className="text-sm text-ink">
               {row.label}
               <span className="ml-2 text-xs text-ink-3">{row.source}</span>
-              <span className={`ml-2 text-xs ${STATE_CLASS[row.state]}`}>{STATE_TEXT[row.state]}</span>
+              <span className={`ml-2 text-xs ${STATE_CLASS[row.state]}`}>
+                {row.state === "warning" ? <TriangleAlert aria-hidden="true" size={12} className="mr-1 inline" /> : null}
+                {STATE_TEXT[row.state]}
+              </span>
             </span>
-            <span className="text-xs text-ink-2">
+            <span className="text-xs tabular-nums text-ink-2">
               {row.result}
               {row.when ? <span className="ml-2 text-ink-3">{row.when}</span> : null}
             </span>
@@ -313,6 +330,11 @@ function ScanListRow({
             )
           ) : null}
           {showReason ? <p className="mt-1 text-xs text-ink-3">{row.disabledReason}</p> : null}
+          {row.firstPassHint ? (
+            <p className="mt-1 text-xs text-ink-2" data-testid={`scan-first-pass-${row.id}`}>
+              {row.firstPassHint}
+            </p>
+          ) : null}
           {row.hint ? (
             <p className="mt-1 text-xs text-ink-2" data-testid={`scan-hint-${row.id}`}>
               {row.hint.text}{" "}
@@ -320,6 +342,43 @@ function ScanListRow({
                 {row.hint.linkLabel}
               </Link>
             </p>
+          ) : null}
+          {!running && row.otherWarnings.length > 0 ? (
+            <div className="mt-1" data-testid={`scan-warnings-${row.id}`}>
+              <button
+                type="button"
+                onClick={() => setWarningsOpen((v) => !v)}
+                aria-expanded={warningsOpen}
+                aria-controls={`scan-warning-list-${row.id}`}
+                className="inline-flex min-h-tap items-center text-xs font-semibold text-hive-text hover:underline"
+                data-testid={`scan-warnings-toggle-${row.id}`}
+              >
+                {warningsOpen ? "Hide warnings" : `Show warnings (${row.otherWarnings.length})`}
+              </button>
+              {warningsOpen ? (
+                <ul id={`scan-warning-list-${row.id}`} className="mt-1 space-y-1.5 border-t border-line pt-2">
+                  {row.otherWarnings.map((w, i) => (
+                    <li key={`${i}:${w.text}`} className="break-words text-xs text-ink-2">{w.text}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+          {!running && row.leftAlone ? (
+            <div className="mt-1" data-testid={`scan-left-alone-${row.id}`}>
+              <p className="text-xs text-ink-2">{row.leftAlone.summary}</p>
+              <button
+                type="button"
+                onClick={() => setLeftAloneOpen((v) => !v)}
+                aria-expanded={leftAloneOpen}
+                aria-controls={`scan-left-alone-list-${row.id}`}
+                className="inline-flex min-h-tap items-center text-xs font-semibold text-hive-text hover:underline"
+                data-testid={`scan-left-alone-toggle-${row.id}`}
+              >
+                {leftAloneOpen ? "Hide the records" : `Show the records (${row.leftAlone.total})`}
+              </button>
+              {leftAloneOpen ? <LeftAloneList id={`scan-left-alone-list-${row.id}`} app={row.leftAlone.app} /> : null}
+            </div>
           ) : null}
           {hasErrors ? (
             <button
@@ -368,8 +427,91 @@ function ScanListRow({
   );
 }
 
+const LEFT_ALONE_PAGE = 20;
+
+/** The records an *arr app left alone in its last full pass, a page at a time (GET .../arr-sync/left-alone). */
+function LeftAloneList({ id, app }: { id: string; app: string }) {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<LeftAlonePage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiGet<LeftAlonePage>(
+      `/api/admin/library/arr-sync/left-alone?app=${encodeURIComponent(app)}&limit=${LEFT_ALONE_PAGE}&offset=${offset}`,
+      { signal: controller.signal },
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      setPage(result);
+      setError(null);
+    }).catch((err) => {
+      if (!controller.signal.aborted) setError(errorOf(err));
+    });
+    return () => controller.abort();
+  }, [app, offset, attempt]);
+
+  function go(next: number) {
+    setPage(null);
+    setError(null);
+    setOffset(next);
+    setAttempt((n) => n + 1);
+  }
+
+  if (error) {
+    return (
+      <div id={id} className="mt-1 border-t border-line pt-2">
+        <p role="alert" className="text-xs text-hive-text">{error}</p>
+        <button type="button" className={`${buttonCls} mt-1`} onClick={() => go(offset)}>Try again</button>
+      </div>
+    );
+  }
+  if (!page) return <p id={id} role="status" className="mt-1 border-t border-line pt-2 text-xs text-ink-3">Loading the records…</p>;
+
+  const listed = Math.max(0, page.total - page.omitted);
+  return (
+    <div id={id} className="mt-1 border-t border-line pt-2" data-testid={id}>
+      <p role="status" className="mb-1.5 text-xs tabular-nums text-ink-3">{leftAloneFooter(page)}</p>
+      {page.items.length > 0 ? (
+        <ul className="space-y-2" aria-label="Records left alone">
+          {page.items.map((item, i) => {
+            const text = leftAloneItemText(item);
+            return (
+              <li key={`${offset + i}:${item.arr_id}`} className="text-xs" data-testid="left-alone-item">
+                <p className="break-words font-medium text-ink">{text.title}</p>
+                <p className="text-ink-3">{text.meta}</p>
+                {text.paths.map((p) => <p key={p} className="break-all text-ink-2">{p}</p>)}
+                <p className="break-words text-ink-3">{text.why}</p>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {page.items.some((i) => i.kind === "deferred") ? (
+        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <Tip text="A deferred record waits until a library folder holds its path or its root folder has a library." focusable>
+            <Link href="/admin/library-folders" className="font-semibold text-hive-text hover:underline">
+              Open Library folders
+            </Link>
+          </Tip>
+          <Link href="/admin/arr" className="font-semibold text-hive-text hover:underline">
+            Open Radarr, Sonarr, Lidarr
+          </Link>
+        </p>
+      ) : null}
+      {(offset > 0 || offset + page.items.length < listed) ? (
+        <div className="mt-2 flex gap-2">
+          <button type="button" className={buttonCls} disabled={offset === 0}
+            onClick={() => go(Math.max(0, offset - LEFT_ALONE_PAGE))}>Previous page</button>
+          <button type="button" className={buttonCls} disabled={offset + page.items.length >= listed}
+            onClick={() => go(offset + LEFT_ALONE_PAGE)}>Next page</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function buttonText(row: ScanRow): string {
-  if (row.action.kind === "arr") return "Sync now";
   if (row.action.kind === "podcast_refresh") return "Refresh feeds";
   return "Scan now";
 }

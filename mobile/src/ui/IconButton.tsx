@@ -23,6 +23,8 @@ interface IconButtonProps {
    * rest; the accent shows only while pressed or focused. The play/pause key
    * on Now Playing and the mini player. */
   outlined?: boolean;
+  /** TV: this button takes the remote's focus when its screen opens. */
+  hasTVPreferredFocus?: boolean;
 }
 
 /** Icon-only button. Always >= 44x44 dp and always has an accessibilityLabel
@@ -38,11 +40,13 @@ export function IconButton({
   square,
   diameter,
   outlined,
+  hasTVPreferredFocus,
 }: IconButtonProps): React.ReactElement {
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      hasTVPreferredFocus={hasTVPreferredFocus}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       hitSlop={8}

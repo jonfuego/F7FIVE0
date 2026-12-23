@@ -1,5 +1,5 @@
-"""Production refuses to start on a placeholder, short, empty or shared signing
-secret; development and tests only warn."""
+"""Only explicit development accepts weak signing secrets with a warning; all other
+environments refuse to start."""
 from __future__ import annotations
 
 import warnings
@@ -45,7 +45,7 @@ def test_production_refuses_each_weak_secret(jwt, hmac, expect):
     with pytest.raises(ValidationError) as ei:
         _make("production", jwt, hmac)
     text = str(ei.value)
-    assert "Refusing to start in production" in text
+    assert "Refusing to start outside development" in text
     assert expect in text
     assert "secrets.token_urlsafe(64)" in text  # how to fix it
 
@@ -72,13 +72,19 @@ def test_production_is_matched_without_case_or_padding():
         _make(" Production ", "short", GOOD_B)
 
 
-@pytest.mark.parametrize("environment", ["development", "test", "staging", ""])
-def test_other_environments_only_warn(environment):
+@pytest.mark.parametrize("environment", ["development", " Development ", "DEVELOPMENT"])
+def test_explicit_development_warns(environment):
     with pytest.warns(UserWarning, match="Weak signing secrets") as rec:
         s = _make(environment, "CHANGE_ME", "CHANGE_ME")
     assert s.jwt_secret == "CHANGE_ME"
     msg = str(rec[0].message)
     assert "JWT_SECRET still holds" in msg and "same value" in msg
+
+
+@pytest.mark.parametrize("environment", ["test", "staging", "prod", ""])
+def test_other_environments_refuse_weak_secrets(environment):
+    with pytest.raises(ValidationError, match="Refusing to start outside development"):
+        _make(environment, "CHANGE_ME", "CHANGE_ME")
 
 
 def test_development_with_strong_secrets_is_silent():

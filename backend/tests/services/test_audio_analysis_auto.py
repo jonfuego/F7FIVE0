@@ -172,16 +172,16 @@ def test_scheduler_step_one_track_at_a_time(db_session, library, stub_ffmpeg, mo
 # ---------------------------------------------------------------------------
 def test_progress_counts(db_session, library, stub_ffmpeg):
     prog = aa.analysis_progress(db_session)
-    assert prog == {"analyzed": 0, "total": 3}
+    assert prog == {"analyzed": 0, "total": 3, "failed": 0}
 
     aa.analyze_track(db_session, library["tracks"][0].id)
     db_session.commit()
     prog = aa.analysis_progress(db_session)
-    assert prog == {"analyzed": 1, "total": 3}
+    assert prog == {"analyzed": 1, "total": 3, "failed": 0}
 
     aa.analyze_track(db_session, library["tracks"][1].id)
     db_session.commit()
-    assert aa.analysis_progress(db_session) == {"analyzed": 2, "total": 3}
+    assert aa.analysis_progress(db_session) == {"analyzed": 2, "total": 3, "failed": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ def test_admin_progress_endpoint(client, db_session, library):
     db_session.commit()
     resp = client.get("/api/admin/audio/progress")
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"analyzed": 1, "total": 3, "pending": 2}
+    assert resp.json() == {"analyzed": 1, "total": 3, "pending": 2, "failed": 0}
 
 
 def test_admin_analyze_now_endpoint(client, library, monkeypatch):
@@ -215,3 +215,61 @@ def test_admin_analyze_now_endpoint(client, library, monkeypatch):
     assert body["total"] == 3
     assert body["pending"] == 3
     assert called["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# failed tracks: shown separately, retried by an admin
+# ---------------------------------------------------------------------------
+def _fail(db_session, track, *, count=None, file_id=None):
+    from app.models.media_file import MediaFile
+
+    mf = db_session.query(MediaFile).filter_by(ref_id=track.id).one()
+    db_session.add(TrackAudioAnalysis(
+        track_id=track.id, media_file_id=mf.id,
+        failure_count=aa.MAX_ANALYSIS_FAILURES if count is None else count,
+        failed_at=datetime.now(timezone.utc),
+    ))
+    db_session.commit()
+
+
+def test_progress_endpoint_shows_failed_apart_from_pending(client, db_session, library):
+    t0, t1, _t2 = library["tracks"]
+    db_session.add(TrackAudioAnalysis(track_id=t0.id, analyzed_at=datetime.now(timezone.utc)))
+    db_session.commit()
+    _fail(db_session, t1)
+    body = client.get("/api/admin/audio/progress").json()
+    assert body == {"analyzed": 1, "total": 3, "failed": 1, "pending": 1}
+
+
+def test_retry_failed_endpoint_resets_them_and_wakes_the_job(client, db_session, library, monkeypatch):
+    from app import scheduler
+
+    called = {"n": 0}
+    monkeypatch.setattr(scheduler, "trigger_audio_analysis_now",
+                        lambda: called.__setitem__("n", called["n"] + 1))
+    t0, t1, _t2 = library["tracks"]
+    _fail(db_session, t0)
+    _fail(db_session, t1, count=1)  # not failed yet (one try so far); retry resets it too
+    resp = client.post("/api/admin/audio/retry-failed", json={})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"retried": 1, "pending": 3}
+    assert called["n"] == 1
+    assert aa.analysis_progress(db_session)["failed"] == 0
+    assert set(aa.tracks_needing_analysis(db_session)) == {t.id for t in library["tracks"]}
+
+
+def test_retry_failed_is_admin_only():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    app.dependency_overrides.clear()
+    r = TestClient(app).post("/api/admin/audio/retry-failed", json={})
+    assert r.status_code in (401, 403)
+
+
+def test_failed_tracks_leave_the_working_set(db_session, library):
+    t0, t1, t2 = library["tracks"]
+    _fail(db_session, t0)
+    assert t0.id not in aa.tracks_needing_analysis(db_session)
+    assert {t1.id, t2.id} <= set(aa.tracks_needing_analysis(db_session))

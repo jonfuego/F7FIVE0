@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ARR_STALE_MS, MISSING_FILES_HREF, buildScanRows, clockTime, scanAllPlan, scanErrors, scanRowHref,
-  scansSummary, shownRowFromSearch,
+  leftAloneFooter, leftAloneItemText, scansSummary, shownRowFromSearch,
   type ArrApps, type ArrSyncLike, type FolderScanLike, type MusicVideosLike, type PodcastRefreshLike,
   type ScanInputs, type ScanRow,
 } from "./scans-rows.ts";
@@ -66,6 +66,18 @@ test("the Music videos row always appears, even with no folder or no status yet"
 });
 
 // -- the source behind each library -------------------------------------------
+test("first pass counts appear only on their row without replacing the brake hint", () => {
+  const rows = buildScanRows(inputs({ folder: {
+    ...idleFolder,
+    libraries: { movies: { state: "done", warnings: ["Check the folder is mounted."] } },
+    first_pass_reports: { movies: { matched: 2, kept: 1, missing: 3, new: 4, duplicates: 1, unavailable: 5 } },
+  } }));
+  const movies = row(rows, "movies");
+  assert.equal(movies.firstPassHint, "First scan: 2 matched by path, 1 kept on disk, 3 not found, 4 new, 1 fold candidate, 5 on unavailable folders.");
+  assert.equal(movies.hint?.text, "Check the folder is mounted.");
+  assert.equal(row(rows, "tv").firstPassHint, undefined);
+});
+
 test("Music is driven by the folder scan when Lidarr is not set", () => {
   const music = row(buildScanRows(inputs()), "music");
   assert.equal(music.source, "folder scan");
@@ -74,10 +86,10 @@ test("Music is driven by the folder scan when Lidarr is not set", () => {
   assert.equal(music.disabledReason, null);
 });
 
-test("Music is driven by the Lidarr sync when Lidarr is set, never the folder scan", () => {
+test("Music scans its folders and adds Lidarr details when the key is set", () => {
   const music = row(buildScanRows(inputs({ apps: { ...NONE, lidarr: true } })), "music");
-  assert.equal(music.source, "Lidarr sync");
-  assert.deepEqual(music.action, { kind: "arr", apps: ["lidarr"] });
+  assert.equal(music.source, "folder scan + Lidarr details");
+  assert.deepEqual(music.action, { kind: "folder", library: "music" });
   assert.equal(music.canStart, true);
 });
 
@@ -94,21 +106,21 @@ test("Movies and TV follow Radarr and Sonarr being set", () => {
   assert.equal(row(folderRows, "tv").source, "folder scan");
 
   const arrRows = buildScanRows(inputs({ apps: { radarr: true, sonarr: true, lidarr: false } }));
-  assert.equal(row(arrRows, "movies").source, "Radarr sync");
-  assert.deepEqual(row(arrRows, "movies").action, { kind: "arr", apps: ["radarr"] });
-  assert.equal(row(arrRows, "tv").source, "Sonarr sync");
+  assert.equal(row(arrRows, "movies").source, "folder scan + Radarr details");
+  assert.deepEqual(row(arrRows, "movies").action, { kind: "folder", library: "movies" });
+  assert.equal(row(arrRows, "tv").source, "folder scan + Sonarr details");
   assert.equal(row(arrRows, "music").source, "folder scan", "no Lidarr: music still uses the folder scan");
 
   const mixed = buildScanRows(inputs({ apps: { radarr: true, sonarr: false, lidarr: false } }));
-  assert.equal(row(mixed, "movies").source, "Radarr sync");
+  assert.equal(row(mixed, "movies").source, "folder scan + Radarr details");
   assert.equal(row(mixed, "tv").source, "folder scan");
 });
 
-test("a library with an *arr app does not need a folder to be startable", () => {
+test("a library with an *arr app still needs a folder", () => {
   const rows = buildScanRows(inputs({
     apps: { ...NONE, lidarr: true }, folders: { movies: 1, tv: 1, music: 0, music_videos: 1 },
   }));
-  assert.equal(row(rows, "music").canStart, true);
+  assert.equal(row(rows, "music").canStart, false);
 });
 
 test("the music videos row uses the music videos scan", () => {
@@ -143,7 +155,7 @@ test("while the folder scan runs, every folder row is off and the running one sa
   assert.equal(tv.state, "running");
   assert.equal(tv.disabledReason, "Scanning now.");
   assert.deepEqual(tv.progress, { done: 40, total: 100, percent: 40 });
-  assert.equal(tv.result, "40 of 100 files");
+  assert.equal(tv.result, "Scanning folders: 40 of 100 files");
   // Music is waiting its turn inside the same scan.
   const music = row(rows, "music");
   assert.equal(music.state, "running");
@@ -169,7 +181,7 @@ test("everything is off, with a reason, until the statuses are known", () => {
   assert.ok(rows.every((r) => !r.canStart && r.disabledReason === "Still checking."));
 });
 
-test("an *arr app row is off while an *arr sync runs, and the app running says Syncing now", () => {
+test("the details stage uses the same row and leaves unrelated libraries available", () => {
   const arr: ArrSyncLike = {
     state: "running", finished_at: null, current_app: "radarr",
     apps: { radarr: { state: "running", synced: 0, errors: 0 }, lidarr: { state: "queued", synced: 0, errors: 0 } },
@@ -177,11 +189,11 @@ test("an *arr app row is off while an *arr sync runs, and the app running says S
   };
   const rows = buildScanRows(inputs({ apps: { radarr: true, sonarr: true, lidarr: true }, arr }));
   assert.equal(row(rows, "movies").state, "running");
-  assert.equal(row(rows, "movies").disabledReason, "Syncing now.");
+  assert.equal(row(rows, "movies").disabledReason, "Scanning now.");
   assert.equal(row(rows, "music").result, "Waiting its turn");
   assert.equal(row(rows, "tv").state, "never");
-  assert.equal(row(rows, "tv").disabledReason, "An *arr sync is already running.");
-  assert.equal(row(rows, "movies").result, "Syncing", "no counts yet: the plain word");
+  assert.equal(row(rows, "tv").canStart, true);
+  assert.equal(row(rows, "movies").result, "Getting Radarr details");
 });
 
 // -- state and result text -------------------------------------------------------
@@ -227,7 +239,7 @@ test("music videos: running shows x of y, done shows counts, errors turn it red"
   assert.equal(finished.when, "Finished 1 hour ago");
 });
 
-test("each *arr app row keeps its own result once the sync is done", () => {
+test("completed details append counts to the matching folder result", () => {
   const arr: ArrSyncLike = {
     state: "idle", finished_at: "2026-10-11T11:59:00Z", current_app: null,
     apps: {
@@ -236,11 +248,13 @@ test("each *arr app row keeps its own result once the sync is done", () => {
     },
     last_error: null,
   };
-  const rows = buildScanRows(inputs({ apps: { radarr: true, sonarr: false, lidarr: true }, arr }));
+  const folder = { ...idleFolder, libraries: {
+    movies: { state: "done", seen: 20, added: 1 }, music: { state: "done", seen: 840, added: 3 },
+  } };
+  const rows = buildScanRows(inputs({ apps: { radarr: true, sonarr: false, lidarr: true }, arr, folder }));
   assert.equal(row(rows, "movies").state, "idle");
-  assert.equal(row(rows, "movies").result, "12 movies synced");
-  assert.equal(row(rows, "music").result, "30 artists synced");
-  assert.deepEqual(row(rows, "music").action, { kind: "arr", apps: ["lidarr"] });
+  assert.equal(row(rows, "movies").result, "20 files seen, 1 added, Radarr details: 12 movies");
+  assert.equal(row(rows, "music").result, "840 files seen, 3 added, Lidarr details: 30 artists");
   assert.equal(row(rows, "movies").canStart, true);
 });
 
@@ -252,7 +266,6 @@ test("Scan all covers exactly the rows that can start", () => {
   const plan = scanAllPlan(rows);
   assert.deepEqual(plan.rowIds, ["movies", "music"], "TV and Music videos have no folder");
   assert.deepEqual(plan.libraries, ["movies", "music"]);
-  assert.deepEqual(plan.arrApps, []);
   assert.equal(plan.musicVideos, false);
   assert.deepEqual(
     plan.rowIds,
@@ -268,34 +281,33 @@ test("Scan all skips rows that are already running", () => {
   };
   const musicVideos: MusicVideosLike = { ...idleMv, state: "running", total: 5, count: 1 };
   const rows = buildScanRows(inputs({ folder, musicVideos }));
-  assert.deepEqual(scanAllPlan(rows), { rowIds: [], libraries: [], arrApps: [], musicVideos: false });
+  assert.deepEqual(scanAllPlan(rows), { rowIds: [], libraries: [], musicVideos: false });
 });
 
-test("Scan all with Lidarr set starts the Lidarr sync for Music, not the folder scan", () => {
+test("Scan all with Lidarr set includes Music in the one folder request", () => {
   const rows = buildScanRows(inputs({ apps: { ...NONE, lidarr: true } }));
   const plan = scanAllPlan(rows);
   assert.deepEqual(plan.rowIds, ["movies", "tv", "music", "music_videos", "podcasts"]);
-  assert.deepEqual(plan.libraries, ["movies", "tv", "podcasts"], "music is not in the folder scan");
-  assert.deepEqual(plan.arrApps, ["lidarr"], "one sync request, no duplicate app");
+  assert.deepEqual(plan.libraries, ["movies", "tv", "music", "podcasts"]);
+  assert.ok(!("arrApps" in plan));
   assert.equal(plan.musicVideos, true);
 });
 
-test("Scan all with every app set starts one sync and the music videos scan only", () => {
+test("Scan all with every app set still includes all folder libraries", () => {
   const rows = buildScanRows(inputs({ apps: { radarr: true, sonarr: true, lidarr: true } }));
   const plan = scanAllPlan(rows);
-  assert.deepEqual(plan.libraries, ["podcasts"], "only the podcasts folder scan is left");
-  assert.deepEqual(plan.arrApps, ["radarr", "sonarr", "lidarr"]);
+  assert.deepEqual(plan.libraries, ["movies", "tv", "music", "podcasts"]);
   assert.equal(plan.musicVideos, true);
 });
 
-test("Scan all skips a running *arr sync but still starts the folder rows", () => {
+test("Scan all skips a running details row but starts the other folder rows", () => {
   const arr: ArrSyncLike = {
     state: "running", finished_at: null, current_app: "lidarr",
     apps: { lidarr: { state: "running", synced: 0, errors: 0 } }, last_error: null,
   };
   const plan = scanAllPlan(buildScanRows(inputs({ apps: { ...NONE, lidarr: true }, arr })));
   assert.deepEqual(plan.rowIds, ["movies", "tv", "music_videos", "podcasts"]);
-  assert.deepEqual(plan.arrApps, []);
+  assert.deepEqual(plan.libraries, ["movies", "tv", "podcasts"]);
 });
 
 // -- folded line and errors --------------------------------------------------------
@@ -422,24 +434,24 @@ function runningRadarr(entry: object, over: Partial<ArrSyncLike> = {}): ArrSyncL
   };
 }
 
-test("a running *arr row shows real progress and the counts that are not zero (B1.3)", () => {
+test("a running details stage shows progress without reporting file availability", () => {
   const arr = runningRadarr({
     done: 1240, total: 2707, ready: 1200, missing: 3, refused: 2, updated_at: "2026-10-11T11:59:58Z",
   });
   const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies");
   assert.equal(movies.state, "running");
   assert.deepEqual(movies.progress, { done: 1240, total: 2707, percent: 46 });
-  assert.equal(movies.result, "1,240 of 2,707 movies, 3 missing, 1 error, 2 refused");
+  assert.equal(movies.result, "Getting Radarr details: 1,240 of 2,707 movies");
 });
 
 test("a running *arr row with no counts to report shows only done of total", () => {
   const arr = runningRadarr({ done: 50, total: 60, errors: 0, missing: 0, refused: 0, updated_at: "2026-10-11T11:59:58Z" });
   const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies");
-  assert.equal(movies.result, "50 of 60 movies");
+  assert.equal(movies.result, "Getting Radarr details: 50 of 60 movies");
   assert.equal(movies.progress?.percent, 83);
 });
 
-test("a finished *arr row keeps the missing, error and refused counts next to the total (B1.3)", () => {
+test("finished details keep errors and refusals, not app-reported missing files", () => {
   const arr: ArrSyncLike = {
     state: "idle", finished_at: "2026-10-11T11:30:00Z", current_app: null,
     apps: { radarr: { state: "done", synced: 2707, errors: 3, done: 2707, total: 2707, ready: 40, missing: 2662, refused: 2 } },
@@ -447,11 +459,11 @@ test("a finished *arr row keeps the missing, error and refused counts next to th
   };
   const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies");
   assert.equal(movies.state, "error", "errors make the row need attention, as before");
-  assert.equal(movies.result, "2,707 movies synced, 2,662 missing, 3 errors, 2 refused");
+  assert.equal(movies.result, "Radarr details: 2,707 movies, 3 details errors, 2 refused");
   assert.equal(movies.progress, null);
 });
 
-test("an *arr app that failed partway says how far it got", () => {
+test("a real details failure is red and exposes the backend error", () => {
   const arr: ArrSyncLike = {
     state: "idle", finished_at: "2026-10-11T11:30:00Z", current_app: null,
     apps: { radarr: { state: "failed", synced: 25, errors: 1, done: 25, total: 60, missing: 0, refused: 0 } },
@@ -459,7 +471,8 @@ test("an *arr app that failed partway says how far it got", () => {
   };
   const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies");
   assert.equal(movies.state, "error");
-  assert.equal(movies.result, "Sync failed after 25 of 60 movies, 1 error");
+  assert.equal(movies.result, "Radarr details failed");
+  assert.deepEqual(scanErrors(inputs({ apps: ALL_APPS, arr })), ["radarr sync failed: boom"]);
 });
 
 test("a sync with no change for 5 minutes says so instead of Syncing (B1.5)", () => {
@@ -468,11 +481,10 @@ test("a sync with no change for 5 minutes says so instead of Syncing (B1.5)", ()
     row(buildScanRows(inputs({ apps: ALL_APPS, arr: runningRadarr({ done: 10, total: 60, updated_at: stamp(msAgo) }) })), "movies");
 
   const fresh = at(ARR_STALE_MS - 1000);
-  assert.match(fresh.result, /^10 of 60 movies/);
+  assert.equal(fresh.result, "Getting Radarr details: 10 of 60 movies");
 
   const stuck = at(ARR_STALE_MS);
-  assert.equal(stuck.result, `No progress since ${clockTime(stamp(ARR_STALE_MS))}`);
-  assert.ok(stuck.result.startsWith("No progress since "));
+  assert.equal(stuck.result, `Getting Radarr details: No progress since ${clockTime(stamp(ARR_STALE_MS))}`);
   assert.equal(stuck.state, "running", "it is still running, just not moving");
 
   // An older backend sends no updated_at: never called stuck.
@@ -480,46 +492,24 @@ test("a sync with no change for 5 minutes says so instead of Syncing (B1.5)", ()
     buildScanRows(inputs({ apps: ALL_APPS, arr: runningRadarr({ done: 0, total: 0 }) })),
     "movies",
   );
-  assert.equal(old.result, "Syncing, 1 error");
+  assert.equal(old.result, "Getting Radarr details");
 });
 
-test("Scan all still starts every configured app without the *arr sync row (B1.4)", () => {
-  const plan = scanAllPlan(buildScanRows(inputs({ apps: ALL_APPS })));
-  assert.deepEqual(plan.arrApps, ["radarr", "sonarr", "lidarr"]);
-  assert.ok(plan.rowIds.every((id) => (id as string) !== "arr"));
-});
-
-// -- a drive the service cannot see (B2.6) ------------------------------------------
-test("a drive that holds at least half of the missing files is named, with a link (B2.6)", () => {
+test("old details status cannot override the folder scan's missing count or hint", () => {
   const entry = {
     state: "done", synced: 2707, errors: 0, done: 2707, total: 2707, ready: 45, missing: 2662, refused: 0,
     missing_drive: "N:", missing_drive_count: 2662,
   };
   const arr: ArrSyncLike = { state: "idle", finished_at: "2026-10-11T11:30:00Z", current_app: null, apps: { radarr: entry }, last_error: null };
-  const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies");
-  assert.match(movies.result, /2,662 missing on N:/);
+  const folder = { ...idleFolder, libraries: { movies: { state: "done", seen: 50, missing: 1 } } };
+  const movies = row(buildScanRows(inputs({ apps: ALL_APPS, arr, folder })), "movies");
+  assert.equal(movies.result, "50 files seen, 0 added, 1 missing, Radarr details: 2,707 movies");
   assert.deepEqual(movies.hint, {
-    text: "2,662 files on N:, a drive letter the F7FIVE0 service can't see.",
-    linkLabel: "Add a path mapping",
-    href: "/admin/library-folders",
+    text: "1 file is missing on disk.",
+    linkLabel: "See missing files",
+    href: MISSING_FILES_HREF,
   });
 });
-
-test("exactly half counts, under half does not, and an app with no drive has no hint", () => {
-  const make = (missing: number, onDrive: number | undefined): ArrSyncLike => ({
-    state: "idle", finished_at: "2026-10-11T11:30:00Z", current_app: null, last_error: null,
-    apps: { radarr: { state: "done", synced: 10, errors: 0, missing, ...(onDrive ? { missing_drive: "N:", missing_drive_count: onDrive } : {}) } },
-  });
-  const hintOf = (arr: ArrSyncLike) => row(buildScanRows(inputs({ apps: ALL_APPS, arr })), "movies").hint;
-  assert.ok(hintOf(make(10, 5)), "5 of 10 is at least half");
-  assert.equal(hintOf(make(10, 4)), null, "4 of 10 is not");
-  assert.equal(hintOf(make(10, undefined)), null);
-  const plain = row(buildScanRows(inputs({ apps: ALL_APPS, arr: make(10, 4) })), "movies");
-  assert.equal(plain.result, "10 movies synced, 10 missing");
-  // Folder rows with nothing missing carry no hint.
-  assert.ok(buildScanRows(inputs()).every((r) => r.hint === null));
-});
-
 
 // -- 1.0.18 review: "needs attention" says what the errors are ---------------
 test("a folder row carries its per-file errors and how many were not listed", () => {
@@ -557,10 +547,161 @@ test("a row with missing files links to Library health's missing view", () => {
   assert.equal(row(buildScanRows(inputs({ folder })), "movies").hint, null);
 });
 
+test("a per-root empty-scan brake warns in the Scans row", () => {
+  const warning = "Found 0 of 20 known files under D:\\Movies; not marking the rest missing. Check the folder is mounted.";
+  const folder: FolderScanLike = {
+    ...idleFolder, finished_at: "2026-10-11T11:51:00Z",
+    libraries: { movies: { state: "done", seen: 0, added: 0, missing: 0, errors: 0, warnings: [warning] } },
+  };
+  const movies = row(buildScanRows(inputs({ folder })), "movies");
+  assert.equal(movies.state, "warning");
+  assert.equal(movies.hint?.text, warning);
+  assert.equal(movies.hint?.href, "/admin/library-health#protected-roots");
+});
+
+test("a previous pass's app warning is not attributed to a fresh folder result", () => {
+  const folder = { ...idleFolder, started_at: "2026-10-11T11:58:00Z", scope: ["music"], libraries: {
+    music: { state: "done", seen: 840, added: 3 }, tv: { state: "done", seen: 20 },
+  } };
+  const arr: ArrSyncLike = { state: "idle", finished_at: "2026-10-11T11:56:00Z", last_error: null, apps: {
+    lidarr: { state: "unreachable", updated_at: "2026-10-11T11:55:00Z" },
+    sonarr: { state: "rejected", updated_at: "2026-10-11T11:55:00Z" },
+  } };
+  const rows = buildScanRows(inputs({ apps: ALL_APPS, folder, arr }));
+  assert.equal(row(rows, "music").state, "idle");
+  assert.equal(row(rows, "music").result, "840 files seen, 3 added");
+  assert.equal(row(rows, "tv").state, "warning", "the new pass did not scan TV");
+});
+
+test("unreachable and rejected details warn without hiding the folder counts or raising attention", () => {
+  const folder = { ...idleFolder, libraries: { music: { state: "done", seen: 840, added: 3 } } };
+  for (const [state, warning] of [
+    ["unreachable", "Folder scan done; Lidarr unreachable, details skipped."],
+    ["rejected", "Folder scan done; Lidarr rejected the API key, details skipped."],
+    ["unreachable", "Folder scan done; Lidarr stopped answering after 120 of 840 artists, the rest of its details were skipped."],
+  ]) {
+    const src = inputs({ folder, apps: ALL_APPS, arr: { ...idleArr, apps: { lidarr: { state, warning } } } });
+    const rows = buildScanRows(src);
+    assert.equal(row(rows, "music").state, "warning");
+    assert.equal(row(rows, "music").result, `${warning} 840 files seen, 3 added`);
+    assert.deepEqual(scansSummary(rows), { text: "Up to date (1 warning)", attention: false });
+    assert.deepEqual(scanErrors(src), []);
+  }
+});
+
 test("?show= picks a row to open, anything else picks none", () => {
   assert.equal(scanRowHref("music"), "/admin/scans?show=music");
   assert.equal(shownRowFromSearch("?show=music"), "music");
   assert.equal(shownRowFromSearch("show=movies"), "movies");
   assert.equal(shownRowFromSearch("?show=nope"), null);
   assert.equal(shownRowFromSearch(""), null);
+});
+
+// -- warnings by kind (the folder scan) ---------------------------------------
+const BRAKE_LINE = "Found 0 of 20 known files under D:\\Movies; not marking the rest missing. Check the folder is mounted.";
+const SHARED_LINE = "series 'Some Show' (1) has files in 2 libraries (Library A, Library B); it stays one row";
+
+test("only a brake warning points at the protected folders; a shared parent is listed on its own", () => {
+  const folder: FolderScanLike = { ...idleFolder, libraries: { movies: {
+    state: "done", seen: 0, warnings: [BRAKE_LINE, SHARED_LINE],
+    warning_items: [{ kind: "brake", text: BRAKE_LINE }, { kind: "shared", text: SHARED_LINE }],
+  } } };
+  const movies = row(buildScanRows(inputs({ folder })), "movies");
+  assert.equal(movies.state, "warning");
+  assert.equal(movies.hint?.text, BRAKE_LINE, "the shared-parent line is not in the brake paragraph");
+  assert.equal(movies.hint?.href, "/admin/library-health#protected-roots");
+  assert.deepEqual(movies.otherWarnings, [{ kind: "shared", text: SHARED_LINE }]);
+});
+
+test("a scan with only shared-parent or alias warnings warns, links to no protected folder, and keeps the missing hint", () => {
+  const folder: FolderScanLike = { ...idleFolder, libraries: { tv: {
+    state: "done", seen: 5, missing: 2, warnings: [SHARED_LINE],
+    warning_items: [{ kind: "shared", text: SHARED_LINE }],
+  } } };
+  const tv = row(buildScanRows(inputs({ folder })), "tv");
+  assert.equal(tv.state, "warning");
+  assert.equal(tv.hint?.href, MISSING_FILES_HREF);
+  assert.equal(tv.otherWarnings.length, 1);
+});
+
+test("a status from before warning kinds existed reads every line as a protected-folder warning, as it did", () => {
+  const folder: FolderScanLike = { ...idleFolder, libraries: { movies: { state: "done", seen: 0, warnings: [BRAKE_LINE] } } };
+  const movies = row(buildScanRows(inputs({ folder })), "movies");
+  assert.equal(movies.hint?.text, BRAKE_LINE);
+  assert.deepEqual(movies.otherWarnings, []);
+});
+
+// -- *arr records left alone ---------------------------------------------------
+function withLeftAlone(left: { deferred: number; refused: number; alias: number; total: number }, over: Partial<ArrSyncLike> = {}) {
+  const folder: FolderScanLike = { ...idleFolder, libraries: { movies: { state: "done", seen: 4, added: 1 } } };
+  const arr: ArrSyncLike = { ...idleArr, finished_at: "2026-10-11T11:55:00Z", apps: {
+    radarr: { state: "done", synced: 4, updated_at: "2026-10-11T11:55:00Z", left_alone: left },
+  }, ...over };
+  return inputs({ apps: { ...NONE, radarr: true }, folder, arr });
+}
+
+test("records an *arr app left alone make the row warn and name each kind", () => {
+  const movies = row(buildScanRows(withLeftAlone({ deferred: 2, refused: 1, alias: 0, total: 3 })), "movies");
+  assert.equal(movies.state, "warning");
+  assert.deepEqual(movies.leftAlone, {
+    app: "radarr", total: 3, counts: { deferred: 2, refused: 1, alias: 0, total: 3 },
+    summary: "Radarr left 3 records alone: 2 deferred (library not identified), 1 refused.",
+  });
+});
+
+test("one record, and an alias, read naturally; none shows nothing and does not warn", () => {
+  const one = row(buildScanRows(withLeftAlone({ deferred: 0, refused: 0, alias: 1, total: 1 })), "movies");
+  assert.equal(one.leftAlone?.summary, "Radarr left 1 record alone: 1 merge alias not used.");
+  const none = row(buildScanRows(withLeftAlone({ deferred: 0, refused: 0, alias: 0, total: 0 })), "movies");
+  assert.equal(none.leftAlone, null);
+  assert.equal(none.state, "idle");
+});
+
+test("left-alone records are not shown on a row that is running, on a library with no app, or from an older pass", () => {
+  const running = withLeftAlone({ deferred: 1, refused: 0, alias: 0, total: 1 }, { state: "running" });
+  assert.equal(row(buildScanRows({ ...running, folder: { ...idleFolder, state: "running", libraries: { movies: { state: "running" } } } }), "movies").leftAlone, null);
+  assert.equal(row(buildScanRows(withLeftAlone({ deferred: 1, refused: 0, alias: 0, total: 1 })), "tv").leftAlone, null);
+  const noApp = { ...withLeftAlone({ deferred: 1, refused: 0, alias: 0, total: 1 }), apps: NONE };
+  assert.equal(row(buildScanRows(noApp), "movies").leftAlone, null);
+  const older = withLeftAlone({ deferred: 1, refused: 0, alias: 0, total: 1 });
+  older.folder = { ...idleFolder, started_at: "2026-10-11T11:58:00Z", libraries: { movies: { state: "done", seen: 4 } } };
+  assert.equal(row(buildScanRows(older), "movies").leftAlone, null, "the new folder pass came after that details result");
+});
+
+test("an unreachable app keeps showing its last left-alone count next to the warning", () => {
+  const folder: FolderScanLike = { ...idleFolder, libraries: { movies: { state: "done", seen: 4 } } };
+  const arr: ArrSyncLike = { ...idleArr, finished_at: "2026-10-11T11:55:00Z", apps: { radarr: {
+    state: "unreachable", warning: "Folder scan done; Radarr unreachable, details skipped.",
+    left_alone: { deferred: 1, refused: 0, alias: 0, total: 1 },
+  } } };
+  const movies = row(buildScanRows(inputs({ apps: { ...NONE, radarr: true }, folder, arr })), "movies");
+  assert.equal(movies.state, "warning");
+  assert.equal(movies.leftAlone?.total, 1);
+});
+
+test("a left-alone item shows its kind, name, *arr id and every path that did not map", () => {
+  const lines = leftAloneItemText({
+    app: "radarr", kind: "deferred", item: "movie", arr_id: 5, name: "Heat",
+    paths: ["N:\\\\NewMovies\\\\Heat (1995)", "N:\\\\NewMovies"], why: "deferred: its library cannot be identified",
+  });
+  assert.deepEqual(lines, {
+    title: "Heat",
+    meta: "Deferred · movie · Radarr id 5",
+    paths: ["N:\\\\NewMovies\\\\Heat (1995)", "N:\\\\NewMovies"],
+    why: "No library folder holds the path above, so nothing was matched or changed.",
+  });
+  assert.equal(leftAloneItemText({ app: "radarr", kind: "deferred", item: "movie", arr_id: 6, name: "Ronin", paths: [], why: "x" }).why,
+    "The app reported no path, so no library could be chosen and nothing was matched or changed.");
+  assert.equal(leftAloneItemText({ app: "radarr", kind: "refused", item: "movie", arr_id: 7, name: "Heat", paths: [], why: "candidates disagree on tmdb_id" }).why,
+    "candidates disagree on tmdb_id", "a refusal keeps the backend's own reason");
+  const bare = leftAloneItemText({ app: "lidarr", kind: "alias", item: "artist", arr_id: null, name: null, paths: [], why: "x" });
+  assert.equal(bare.title, "(no name)");
+  assert.equal(bare.meta, "Merge alias not used · artist · Lidarr");
+  assert.deepEqual(bare.paths, []);
+});
+
+test("the list's footer says how many are not in the list", () => {
+  assert.equal(leftAloneFooter({ total: 1200, omitted: 200, offset: 0, limit: 50, items: new Array(50) }), "Showing 1–50 of 1,000 listed. 200 more are not in the list; the server log has every one.");
+  assert.equal(leftAloneFooter({ total: 3, omitted: 0, offset: 0, limit: 50, items: new Array(3) }), "Showing 1–3 of 3.");
+  assert.equal(leftAloneFooter({ total: 0, omitted: 0, offset: 0, limit: 50, items: [] }), "Nothing was left alone in the last pass.");
 });

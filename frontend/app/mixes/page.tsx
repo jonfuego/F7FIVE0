@@ -15,49 +15,42 @@ const MIXES = [
     kind: "random",
     tag: "Wildcard",
     title: "Random",
-    description: "A hundred random tracks, anything goes.",
     buildUrl: () => "/api/library/auto-playlist/random?limit=100",
   },
   {
     kind: "recently-added",
     tag: "Fresh",
     title: "Recently Added",
-    description: "What's new in the library, freshest first.",
     buildUrl: () => "/api/library/auto-playlist/recently-added?limit=100",
   },
   {
     kind: "continue-listening",
     tag: "Pick Up",
     title: "Continue Listening",
-    description: "Audio you started but didn't finish.",
     buildUrl: () => "/api/library/auto-playlist/continue-listening?limit=50",
   },
   {
     kind: "most-played",
     tag: "Top Spins",
     title: "Most Played",
-    description: "What you've listened to the most.",
     buildUrl: () => "/api/library/auto-playlist/most-played?limit=100&window=all",
   },
   {
     kind: "never-played",
     tag: "Untouched",
     title: "Never Played",
-    description: "Tracks you haven't touched yet.",
     buildUrl: () => "/api/library/auto-playlist/never-played?limit=100",
   },
   {
     kind: "recently-played",
     tag: "Last Spun",
     title: "Recently Played",
-    description: "Most recent tracks from your play log.",
     buildUrl: () => "/api/library/auto-playlist/recently-played?limit=100",
   },
   {
     kind: "artist-random",
     tag: "Catalog",
     title: "Artist Random",
-    description: "Shuffle one artist's catalog from start to finish.",
     buildUrl: (input?: Record<string, string>) => {
       const id = (input?.artist_id ?? "").trim();
       if (!id) return null;
@@ -73,7 +66,6 @@ const MIXES = [
     kind: "by-year",
     tag: "Annual",
     title: "By Year",
-    description: "Albums released in a single year.",
     buildUrl: (input?: Record<string, string>) => {
       const year = (input?.year ?? "").trim();
       if (!/^\d{4}$/.test(year)) return null;
@@ -89,7 +81,6 @@ const MIXES = [
     kind: "by-decade",
     tag: "Decade",
     title: "By Decade",
-    description: "Everything from a given decade. 1980, 1990, 2000.",
     buildUrl: (input?: Record<string, string>) => {
       const decade = (input?.decade ?? "").trim();
       if (!/^\d{4}$/.test(decade)) return null;
@@ -105,7 +96,6 @@ const MIXES = [
     kind: "by-genre",
     tag: "Genre",
     title: "By Genre",
-    description: "Albums tagged with this genre. Free-text slug for v1.",
     buildUrl: (input?: Record<string, string>) => {
       const slug = (input?.genre_slug ?? "").trim();
       if (!slug) return null;
@@ -121,7 +111,6 @@ const MIXES = [
     kind: "artist-radio",
     tag: "Radio",
     title: "Artist Radio",
-    description: "Seed an artist; mix in similar artists by genre.",
     buildUrl: (input?: Record<string, string>) => {
       const id = (input?.artist_id ?? "").trim();
       if (!id) return null;
@@ -151,7 +140,6 @@ export default function MixesPage() {
             kind={m.kind}
             tag={m.tag}
             title={m.title}
-            description={m.description}
             buildUrl={m.buildUrl}
             picker={m.picker}
             index={i + 1}

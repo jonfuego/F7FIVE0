@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from "expo-router";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -21,7 +21,7 @@ import { Artwork } from "@/ui/Artwork";
 import { ChipBar } from "@/ui/ChipBar";
 import { BackButton } from "@/ui/BackButton";
 import { PodcastEpisodeRow as EpisodeRowView } from "@/ui/PodcastEpisodeRow";
-import { filterEpisodes, type EpisodeFilter } from "@/ui/podcastState";
+import { episodeIndex, filterEpisodes, withFocusEpisode, type EpisodeFilter } from "@/ui/podcastState";
 import { QueryState } from "@/ui/QueryState";
 
 const FRIENDLY: Record<string, string> = {
@@ -41,8 +41,8 @@ function messageFor(e: unknown): string {
  * episode plays, downloads to the phone (works offline afterwards), can be
  * saved to the server, and can be marked played. */
 export default function PodcastShowScreen(): React.ReactElement {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const query = usePodcast(id);
+  const { id, episode } = useLocalSearchParams<{ id: string; episode?: string }>();
+  const query = usePodcast(id, episode);
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       <View style={styles.top}>
@@ -54,7 +54,7 @@ export default function PodcastShowScreen(): React.ReactElement {
         data={query.data}
         onRetry={() => void query.refetch()}
       >
-        {(data) => <Show show={data.podcast} episodes={data.episodes} total={data.total} />}
+        {(data) => <Show show={data.podcast} episodes={data.episodes} total={data.total} focus={data.focus} focusEpisode={episode} />}
       </QueryState>
     </SafeAreaView>
   );
@@ -64,10 +64,16 @@ function Show({
   show,
   episodes,
   total,
+  focus,
+  focusEpisode,
 }: {
   show: PodcastShow;
   episodes: PodcastEpisodeRow[];
   total: number;
+  /** The linked episode as the server sent it: added when it is older than the page. */
+  focus?: PodcastEpisodeRow | null;
+  /** The episode a link asked for (the In progress rail): scrolled to and outlined. */
+  focusEpisode?: string;
 }): React.ReactElement {
   const api = useApi();
   const { playEpisode } = usePlayer();
@@ -76,9 +82,17 @@ function Show({
   const [busy, setBusy] = useState(false);
 
   const shown = useMemo(
-    () => filterEpisodes(episodes, filter, isDownloaded),
-    [episodes, filter, isDownloaded],
+    () => filterEpisodes(withFocusEpisode(episodes, focus), filter, isDownloaded),
+    [episodes, focus, filter, isDownloaded],
   );
+
+  const listRef = useRef<FlatList<PodcastEpisodeRow>>(null);
+  const focusIndex = episodeIndex(shown, focusEpisode);
+  useEffect(() => {
+    if (focusIndex < 0) return;
+    const t = setTimeout(() => listRef.current?.scrollToIndex({ index: focusIndex, viewPosition: 0.1, animated: false }), 250);
+    return () => clearTimeout(t);
+  }, [focusIndex]);
 
   const play = async (ep: PodcastEpisodeRow) => {
     const ok = await playEpisode({
@@ -163,12 +177,16 @@ function Show({
 
   return (
     <FlatList
+      ref={listRef}
       data={shown}
       keyExtractor={(e) => e.id}
       ListHeaderComponent={header}
       contentContainerStyle={styles.list}
+      onScrollToIndexFailed={(info) => {
+        setTimeout(() => listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false }), 100);
+      }}
       renderItem={({ item }) => (
-        <View style={styles.rowWrap}>
+        <View style={[styles.rowWrap, item.id === focusEpisode && styles.focusRow]}>
           <EpisodeRowView
             ep={item}
             show={show}
@@ -209,6 +227,7 @@ const styles = StyleSheet.create({
   top: { paddingHorizontal: spacing.sm },
   list: { paddingBottom: 140 },
   rowWrap: { paddingHorizontal: spacing.lg },
+  focusRow: { borderLeftWidth: 3, borderLeftColor: colors.accent },
   header: { gap: spacing.md, paddingBottom: spacing.sm },
   hero: { flexDirection: "row", gap: spacing.lg, paddingHorizontal: spacing.lg },
   heroMeta: { flex: 1, justifyContent: "center", gap: spacing.xs },

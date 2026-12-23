@@ -8,7 +8,7 @@ import pytest
 
 from app.models.library import Library, LibraryKind
 from app.services import library_settings
-from app.services.library_folders import arr_managed
+from app.services.library_folders import arr_linked
 
 
 def _make_library(db, kind: str, settings_json: str | None = None) -> Library:
@@ -28,28 +28,28 @@ def _make_library(db, kind: str, settings_json: str | None = None) -> Library:
 # ---------------------------------------------------------------------------
 
 def test_get_ownership_returns_arr_for_arr_managed_library_with_no_settings(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.library_settings.arr_managed", lambda _kind: True)
+    monkeypatch.setattr("app.services.library_settings.arr_linked", lambda _kind: True)
     lib = _make_library(db_session, "movies")
     result = library_settings.get_ownership(db_session, lib.id)
     assert result == "arr"
 
 
 def test_get_ownership_returns_f7five0_for_non_arr_library_with_no_settings(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.library_settings.arr_managed", lambda _kind: False)
+    monkeypatch.setattr("app.services.library_settings.arr_linked", lambda _kind: False)
     lib = _make_library(db_session, "music")
     result = library_settings.get_ownership(db_session, lib.id)
     assert result == "f7five0"
 
 
 def test_get_ownership_returns_saved_value(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.library_settings.arr_managed", lambda _kind: True)
+    monkeypatch.setattr("app.services.library_settings.arr_linked", lambda _kind: True)
     lib = _make_library(db_session, "movies", json.dumps({"ownership": "f7five0"}))
     result = library_settings.get_ownership(db_session, lib.id)
     assert result == "f7five0"
 
 
 def test_get_ownership_saved_arr_overrides_non_arr_default(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.library_settings.arr_managed", lambda _kind: False)
+    monkeypatch.setattr("app.services.library_settings.arr_linked", lambda _kind: False)
     lib = _make_library(db_session, "music", json.dumps({"ownership": "arr"}))
     result = library_settings.get_ownership(db_session, lib.id)
     assert result == "arr"

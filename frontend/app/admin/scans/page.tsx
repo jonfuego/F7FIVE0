@@ -10,7 +10,7 @@ export default function ScansPage() {
   const { statuses, refresh } = useScanStatuses(true);
   return (
     <>
-      <AdminPageHeader title="Scans">Start a scan and watch it run.</AdminPageHeader>
+      <AdminPageHeader title="Scans" />
       <ScansSection statuses={statuses} refresh={refresh} />
     </>
   );

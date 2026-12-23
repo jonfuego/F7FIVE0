@@ -1,23 +1,22 @@
-// Admin > Audio analysis (smart-audio backfill): analyzed against total, and the
-// "Analyze music now" button.
+// Admin > Audio analysis (smart-audio backfill): analyzed against total, failed tracks apart, the
+// "Analyze music now" button and "Retry failed".
 
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/client-api";
+import { audioProgressText, type AudioProgress } from "@/lib/audio-progress";
 import { primaryButtonCls } from "./admin-ui";
 
-type AudioAnalysisProgress = { analyzed: number; total: number; pending: number };
-
 export function AudioAnalysisSection() {
-  const [progress, setProgress] = useState<AudioAnalysisProgress | null>(null);
+  const [progress, setProgress] = useState<AudioProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await apiGet<AudioAnalysisProgress>("/api/admin/audio/progress");
+      const data = await apiGet<AudioProgress>("/api/admin/audio/progress");
       setProgress(data);
       setError(null);
     } catch (err) {
@@ -51,6 +50,21 @@ export function AudioAnalysisSection() {
     }
   }
 
+  async function retryFailed() {
+    if (busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await apiPost<{ retried: number; pending: number }>("/api/admin/audio/retry-failed", {});
+      setStatus(`${res.retried} failed track${res.retried === 1 ? "" : "s"} back in the queue.`);
+      load();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Failed to retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const pct =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.analyzed / progress.total) * 100))
@@ -58,11 +72,6 @@ export function AudioAnalysisSection() {
 
   return (
     <div>
-      <p className="text-xs text-ink-3">
-        Loudness leveling, the waveform scrubber, and similar-track radio need
-        each track analyzed once. New music is analyzed automatically after a
-        folder scan, one track at a time. Use this to kick it off right away.
-      </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
           type="button"
@@ -72,17 +81,13 @@ export function AudioAnalysisSection() {
         >
           {busy ? "Queuing..." : "Analyze music now"}
         </button>
+        {progress && (progress.failed ?? 0) > 0 ? (
+          <button type="button" onClick={retryFailed} disabled={busy} className={primaryButtonCls}>
+            Retry failed
+          </button>
+        ) : null}
         {progress ? (
-          <span className="text-xs text-ink-2">
-            {progress.total > 0 ? (
-              <>
-                {progress.analyzed} / {progress.total} tracks analyzed
-                {progress.pending > 0 ? ` (${progress.pending} pending)` : ""}
-              </>
-            ) : (
-              "No music to analyze."
-            )}
-          </span>
+          <span className="text-xs text-ink-2">{audioProgressText(progress)}</span>
         ) : error ? (
           <span className="text-xs text-hive-text">{error}</span>
         ) : null}

@@ -23,11 +23,11 @@ from typing import Optional
 
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.library import Library, LibraryFolder, LibraryKind
+from app.models.library import Library, LibraryFolder, LibraryKind, UserLibraryAccess
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.services import arr_settings
 from app.services.path_map import translate as translate_path
@@ -97,14 +97,20 @@ def _library_for_kind(db: Session, kind: str) -> Optional[Library]:
     ).first()
 
 
-def library_for_path(db: Session, path: Optional[str]) -> Optional[uuid.UUID]:
+def library_for_path(db: Session, path: Optional[str], kind: Optional[str] = None) -> Optional[uuid.UUID]:
     """The id of the library whose folder contains `path` (longest match), or
     None. Compares the stored path (already drive->UNC translated by the scanner)
     against each folder in both its raw and translated form, so a folder typed as
-    a drive letter still matches a media path stored as a UNC path."""
+    a drive letter still matches a media path stored as a UNC path.
+
+    With `kind` ("movies", "tv", "music") only folders of libraries of that kind count: a path that is
+    only under a folder of another kind has no library. An *arr app passes its own kind (library_scope)."""
     if not path:
         return None
-    rows = db.execute(select(LibraryFolder.library_id, LibraryFolder.path)).all()
+    stmt = select(LibraryFolder.library_id, LibraryFolder.path)
+    if kind is not None:
+        stmt = stmt.join(Library, Library.id == LibraryFolder.library_id).where(Library.kind == LibraryKind(kind))
+    rows = db.execute(stmt).all()
     if not rows:
         return None
     target = _key(path)
@@ -240,8 +246,9 @@ def validate(proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     return clean
 
 
-def arr_managed(kind: str) -> bool:
-    """Radarr / Sonarr / Lidarr owns this library; the folder list is unused."""
+def arr_linked(kind: str) -> bool:
+    """An *arr app has a key for this library. It adds details (ids, monitored
+    state, art) on top of the folder scan; it does not own existence."""
     return {
         "movies": arr_settings.configured("radarr"),
         "tv": arr_settings.configured("sonarr"),
@@ -253,15 +260,55 @@ def save(db: Session, proposed: dict[str, list[str]]) -> dict[str, list[str]]:
     """Replace every library's folders. The table becomes the source of
     truth from here on, even for libraries left empty. Files under a folder
     that was removed are marked missing, which takes their items out of the
-    library; watch history stays, and adding the folder back restores them."""
+    library; watch history stays, and adding the folder back restores them.
+    The folder scan owns existence, so this holds whatever the *arr keys say."""
+    from app.services import root_missing_brake
+
     clean = validate(proposed)
     before = all_folders(db)
+    # Match across ALL libraries of a kind. Folder ids are the identity of
+    # persisted per-root scan baselines, so an unchanged path must keep its row.
+    rows_by_kind = {}
+    for kind in KINDS:
+        rows_by_kind[kind] = db.scalars(
+            select(LibraryFolder).join(Library, Library.id == LibraryFolder.library_id)
+            .where(Library.kind == LibraryKind(kind))
+            .order_by(Library.sort_order, Library.created_at, LibraryFolder.created_at, LibraryFolder.path)
+        ).all()
+
+    # Preflight duplicate roots before changing any rows. A duplicate in two
+    # libraries may be consolidated only when their deny-lists are identical;
+    # otherwise a restamp would change who is allowed to see its media.
+    denied = {}
+    for user_id, lib_id in db.execute(select(UserLibraryAccess.user_id, UserLibraryAccess.library_id)):
+        denied.setdefault(lib_id, set()).add(user_id)
+    restamps = []
+    for kind, rows in rows_by_kind.items():
+        by_key = {}
+        for row in rows:
+            by_key.setdefault(_key(row.path), []).append(row)
+        proposed_keys = {_key(p) for p in clean[kind]}
+        for key, group in by_key.items():
+            if key not in proposed_keys or len(group) < 2:
+                continue
+            kept = group[0]
+            for loser in group[1:]:
+                if loser.library_id == kept.library_id:
+                    continue
+                if denied.get(loser.library_id, set()) != denied.get(kept.library_id, set()):
+                    raise FolderError(f"{kept.path} is listed in two libraries with different user access; remove it from one by hand")
+                for mf in db.scalars(select(MediaFile).where(MediaFile.library_id == loser.library_id)):
+                    if _inside(mf.path, translate_path(loser.path, db) or loser.path) or _inside(mf.path, loser.path):
+                        restamps.append((mf, kept.library_id))
+                    elif not any(_inside(mf.path, translate_path(p, db) or p) or _inside(mf.path, p)
+                                 for p in clean[kind]):
+                        raise FolderError(f"{loser.path}: files would lose their library")
+
     for kind in KINDS:
         removed = [p for p in before[kind] if _key(p) not in {_key(n) for n in clean[kind]}]
-        if removed and not arr_managed(kind):
+        if removed:
             _hide_files_under(db, kind, removed, keep=clean[kind])
-    # One named library per kind owns its folders. Keep the library row (and its
-    # id, so user access and sort order survive an edit) and replace its folders.
+
     base = datetime.now(timezone.utc)
     n = 0
     for i, kind in enumerate(KINDS):
@@ -271,12 +318,28 @@ def save(db: Session, proposed: dict[str, list[str]]) -> dict[str, list[str]]:
                           created_at=base + timedelta(microseconds=i))
             db.add(lib)
             db.flush()
-        db.execute(delete(LibraryFolder).where(LibraryFolder.library_id == lib.id))
+        by_key = {}
+        for row in rows_by_kind[kind]:
+            by_key.setdefault(_key(row.path), []).append(row)
+        used = set()
         for p in clean[kind]:
-            db.add(LibraryFolder(library_id=lib.id, path=p,
-                                 created_at=base + timedelta(microseconds=1000 + n)))
+            group = by_key.get(_key(p), [])
+            if group:
+                kept = group[0]
+                kept.path = p
+                kept.created_at = base + timedelta(microseconds=1000 + n)
+                used.add(kept.id)
+            else:
+                db.add(LibraryFolder(library_id=lib.id, path=p,
+                                     created_at=base + timedelta(microseconds=1000 + n)))
             n += 1
+        for row in rows_by_kind[kind]:
+            if row.id not in used:
+                db.delete(row)
+    for mf, lib_id in restamps:
+        mf.library_id = lib_id
     db.flush()
+    root_missing_brake.initialize_saved(db)
     return clean
 
 

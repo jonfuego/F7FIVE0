@@ -295,18 +295,18 @@ def trigger_preview(
 
     Returns 409 when a scan or organizer run is already active.
     """
+    from app import scheduler as sch
     from app.services import scan_status as ss
 
     _get_lib_or_404(db, library_id)
 
-    if ss.is_running(db):
+    if ss.is_running(db) or sch.pass_in_progress():
         raise HTTPException(status_code=409, detail="scan_running")
     if ss.arr_is_running(db):
         raise HTTPException(status_code=409, detail="arr_sync_running")
     if organizer.is_organizer_running():
         raise HTTPException(status_code=409, detail="organizer_running")
 
-    from app import scheduler as sch
     sch.trigger_organizer_preview(library_id, _admin.id)
     return {"status": "queued"}
 
@@ -330,15 +330,15 @@ def apply_journal(
     if j.state != "preview":
         raise HTTPException(status_code=409, detail=f"journal_not_preview")
 
+    from app import scheduler as sch
     from app.services import scan_status as ss
-    if ss.is_running(db):
+    if ss.is_running(db) or sch.pass_in_progress():
         raise HTTPException(status_code=409, detail="scan_running")
     if ss.arr_is_running(db):
         raise HTTPException(status_code=409, detail="arr_sync_running")
     if organizer.is_organizer_running():
         raise HTTPException(status_code=409, detail="organizer_already_running")
 
-    from app import scheduler as sch
     sch.trigger_organizer_apply(journal_id, _admin.id)
     return {"status": "queued"}
 
@@ -362,15 +362,15 @@ def undo_journal(
     if j.state != "done":
         raise HTTPException(status_code=409, detail=f"journal_state_{j.state}")
 
+    from app import scheduler as sch
     from app.services import scan_status as ss
-    if ss.is_running(db):
+    if ss.is_running(db) or sch.pass_in_progress():
         raise HTTPException(status_code=409, detail="scan_running")
     if ss.arr_is_running(db):
         raise HTTPException(status_code=409, detail="arr_sync_running")
     if organizer.is_organizer_running():
         raise HTTPException(status_code=409, detail="organizer_already_running")
 
-    from app import scheduler as sch
     sch.trigger_organizer_undo(journal_id, _admin.id)
     return {"status": "queued"}
 

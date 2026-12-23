@@ -6,7 +6,11 @@ test_library_scan.py, which owns the folder-scan test setup.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app import scheduler
 from app.config import settings
@@ -39,6 +43,30 @@ def _set_key(monkeypatch, app: str) -> None:
 # ---------------------------------------------------------------------------
 # Folder scan: one library at a time
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("state", ["scheduled", "absent", "other-job", "wrong-trigger", "paused-job", "paused-scheduler"])
+def test_folder_scan_status_reports_only_the_scheduled_heartbeat(authed, monkeypatch, state):
+    client, admin_h, _member_h = authed
+    next_run = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    service = BackgroundScheduler(timezone="UTC")
+    service.start(paused=state == "paused-scheduler")
+    monkeypatch.setattr(scheduler, "_scheduler", service)
+    try:
+        service.add_job(lambda: None, id="unrelated", next_run_time=next_run)
+        if state != "absent":
+            func = (lambda: None) if state == "other-job" else scheduler._heartbeat
+            trigger = "date" if state == "wrong-trigger" else IntervalTrigger(minutes=19)
+            service.add_job(
+                func, trigger, id=scheduler.JOB_FOLDER_SCAN,
+                next_run_time=None if state == "paused-job" else next_run,
+            )
+        r = client.get("/api/admin/library/scan", headers=admin_h)
+        assert r.status_code == 200
+        assert r.json()["next_scan_at"] == (next_run.isoformat() if state == "scheduled" else None)
+        assert r.json()["scan_interval_minutes"] == (19 if state == "scheduled" else None)
+    finally:
+        service.shutdown()
+
+
 def test_post_scan_for_music_starts_just_music_when_there_is_no_lidarr(authed, libs, monkeypatch):
     """Music is startable from Admin > Scans without Lidarr: the folder scan
     takes ?library=music and passes only that library on."""
@@ -75,9 +103,9 @@ def test_post_scan_takes_several_libraries_in_a_fixed_order(authed, libs, monkey
     assert triggered == [["movies", "music"]]
 
 
-def test_post_scan_for_a_library_a_key_owns_is_refused(authed, libs, monkeypatch):
-    """With a Lidarr key the Lidarr sync owns music: the folder scan must never
-    write it, so asking for it is a 400 and nothing starts."""
+def test_post_scan_for_a_library_with_a_key_is_accepted(authed, libs, monkeypatch):
+    """A Lidarr key only adds details: the folder scan still owns music, so
+    asking for it starts a scan (this used to be a 400)."""
     client, admin_h, _member_h = authed
     _no_arr(monkeypatch)
     _set_key(monkeypatch, "lidarr")
@@ -85,11 +113,8 @@ def test_post_scan_for_a_library_a_key_owns_is_refused(authed, libs, monkeypatch
     monkeypatch.setattr(scheduler, "trigger_folder_scan_now", lambda only=None: triggered.append(only))
 
     r = client.post("/api/admin/library/scan?library=music", headers=admin_h)
-    assert r.status_code == 400 and r.json()["detail"] == "library_not_scanned"
-    assert triggered == []
-    assert client.get("/api/admin/library/scan", headers=admin_h).json()["state"] == "idle"
-    # Movies has no key, so it is still fine.
-    assert client.post("/api/admin/library/scan?library=movies", headers=admin_h).status_code == 202
+    assert r.status_code == 202
+    assert triggered == [["music"]]
 
 
 def test_post_scan_for_a_library_with_no_folder_or_an_unknown_one_is_a_400(authed, libs, monkeypatch):
@@ -164,12 +189,11 @@ def test_the_arr_sync_post_for_one_app_runs_only_that_app(authed, monkeypatch):
     _no_arr(monkeypatch)
     _set_key(monkeypatch, "lidarr")
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_arr_sync_now", lambda apps: queued.append(apps))
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: queued.append("full"))
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full": queued.append((only, mode)))
 
     r = client.post("/api/sync/run?app=lidarr", headers=admin_h)
     assert r.status_code == 202, r.text
-    assert queued == [["lidarr"]], "no full sync, no folder scan"
+    assert queued == [(["music"], "details")], "no folder scan"
     assert r.json()["state"] == "running" and r.json()["apps"]["lidarr"]["state"] == "queued"
 
     assert client.post("/api/sync/run?app=lidarr", headers=admin_h).status_code == 409
@@ -184,7 +208,7 @@ def test_the_arr_sync_post_refuses_an_app_with_no_key_or_an_unknown_one(authed, 
     client, admin_h, _member_h = authed
     _no_arr(monkeypatch)
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_arr_sync_now", lambda apps: queued.append(apps))
+    monkeypatch.setattr(scheduler, "request_pass", lambda *args, **kwargs: queued.append((args, kwargs)))
     r = client.post("/api/sync/run?app=radarr", headers=admin_h)
     assert r.status_code == 400 and r.json()["detail"] == "app_not_configured"
     r = client.post("/api/sync/run?app=plex", headers=admin_h)
@@ -192,13 +216,13 @@ def test_the_arr_sync_post_refuses_an_app_with_no_key_or_an_unknown_one(authed, 
     assert queued == []
 
 
-def test_the_arr_sync_post_with_no_app_is_the_old_full_sync(authed, monkeypatch):
+def test_the_arr_sync_post_with_no_app_queues_one_full_pass(authed, monkeypatch):
     client, admin_h, _member_h = authed
     queued = []
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: queued.append("full"))
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full": queued.append((only, mode)))
     r = client.post("/api/sync/run", headers=admin_h)
     assert r.status_code == 202 and r.json() == {"status": "enqueued"}
-    assert queued == ["full"]
+    assert queued == [(None, "full")]
 
 
 def test_the_arr_sync_job_writes_running_per_app_then_idle(file_db, monkeypatch):

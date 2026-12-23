@@ -16,7 +16,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   name: "F7FIVE0",
   slug: "f7five0-app",
   scheme: "f7five0",
-  version: "1.0.25",
+  version: "1.0.26",
   orientation: "default",
   // Expo SDK 54 is the last SDK with the old architecture. The app stays on it
   // until react-native-track-player and the other native libraries are moved
@@ -42,7 +42,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   android: {
     package: "com.f7five0.app",
     // Bump with every sideloaded release so Android accepts it as an update.
-    versionCode: 26,
+    versionCode: 27,
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
       backgroundColor: "#FFFFFF",
@@ -75,7 +75,11 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "expo-font",
     "expo-asset",
     // TV config plugin. isTV is driven by the EXPO_TV env var at prebuild time.
-    ["@react-native-tvos/config-tv", { isTV: IS_TV }],
+    ["@react-native-tvos/config-tv", {
+      isTV: IS_TV,
+      // Leanback launcher banner (640x360, scripts/gen-assets.js). Only copied into a TV build.
+      androidTVBanner: "./assets/tv-banner.png",
+    }],
     [
       "expo-splash-screen",
       {
@@ -88,18 +92,21 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "./plugins/withAndroidReleaseSigning.js",
     // Official builds ship one ABI (F7FIVE0_ABIS, set by release-apk.ps1).
     "./plugins/withAbiFilter.js",
-    // Android Auto media support (crit 44): automotive_app_desc + car metadata.
-    "./plugins/withAndroidAuto.js",
+    // Android Auto media support is for phones; a TV should not advertise
+    // automotive metadata or export the autolinked browser service.
+    ...(IS_TV ? ["./plugins/withoutAndroidAutoOnTv.js"] : ["./plugins/withAndroidAuto.js"]),
     // Plain-http servers on the LAN (Android blocks cleartext by default).
     "./plugins/withCleartext.js",
     // Chromecast (phone only). Wires the react-native-google-cast options
     // provider + the Default Media Receiver (CC1AD845) into the Android
-    // manifest. TV builds exclude it: react-native-google-cast is a phone/tablet
-    // sender only, and the leanback TV build has no cast UI. Guarded on EXPO_TV
-    // so the TV manifest never declares the options provider.
-    ...(IS_TV
-      ? []
-      : [["./plugins/withGoogleCast.js", { receiverAppId: "CC1AD845" }] as [string, { receiverAppId: string }]]),
+    // manifest. The TV manifest never declares the options provider (no cast UI
+    // on the leanback build), but the library is still compiled into it, so the
+    // TV build gets the Cast SDK version pin alone (`pinOnly`): without it
+    // play-services-cast-framework "+" moved to 23.0.0 and broke the build.
+    [
+      "./plugins/withGoogleCast.js",
+      IS_TV ? { pinOnly: true } : { receiverAppId: "CC1AD845" },
+    ],
   ],
   experiments: {
     typedRoutes: false,

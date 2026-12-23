@@ -87,6 +87,26 @@ def begin(db: Session, *, force: bool = False, only: Optional[list] = None) -> b
     return True
 
 
+WARNING_KINDS = ("brake", "shared", "alias", "other")
+
+
+def add_warnings(stats, lines, kind: str) -> None:
+    """Put report lines on a scan's `warnings` and remember what kind each one is."""
+    if kind not in WARNING_KINDS:
+        raise ValueError(kind)
+    kinds = getattr(stats, "warning_kinds", None)
+    if kinds is None:
+        kinds = stats.warning_kinds = {}
+    for line in lines:
+        stats.warnings.append(line)
+        kinds[line] = kind
+
+
+def warning_items(stats) -> list:
+    kinds = getattr(stats, "warning_kinds", None) or {}
+    return [{"kind": kinds.get(w, "other"), "text": w} for w in (getattr(stats, "warnings", None) or [])]
+
+
 def _counts(label: str, state: str, stats) -> dict:
     added = {"movies": "movies", "tv": "episodes", "music": "tracks", "podcasts": "podcast_episodes"}[label]
     return {
@@ -97,6 +117,11 @@ def _counts(label: str, state: str, stats) -> dict:
         "probed": stats.files_probed,
         "missing": stats.files_missing,
         "errors": stats.errors,
+        "warnings": list(getattr(stats, "warnings", None) or []),
+        # The same lines with what each one is about (brake: a root with too few known files; shared: a series,
+        # artist or album with files in two libraries; alias: a merge alias not used), so Admin can send each to
+        # the right place. A line nobody labelled is "other".
+        "warning_items": warning_items(stats),
         # The per-file errors behind the count ({path, reason}, capped), for the
         # Scans row's error list.
         "error_items": list(getattr(stats, "error_items", None) or [])[:50],
@@ -293,7 +318,14 @@ def arr_begin(db: Session, apps: list, *, force: bool = False) -> bool:
         return False
     kept = {k: v for k, v in current["apps"].items() if k not in apps}
     for name in apps:
-        kept[name] = {"state": "queued", "synced": 0, "errors": 0}
+        entry = {"state": "queued", "synced": 0, "errors": 0}
+        previous = current["apps"].get(name) if isinstance(current["apps"].get(name), dict) else {}
+        last_ok = previous.get("last_ok_at")
+        if last_ok:
+            entry["last_ok_at"] = last_ok
+        if previous.get("left_alone"):
+            entry["left_alone"] = previous["left_alone"]
+        kept[name] = entry
     app_settings.put(db, ARR_KEY, {
         "state": "running", "started_at": _now(),
         "finished_at": current["finished_at"],
@@ -307,12 +339,26 @@ ARR_COUNT_KEYS = ("done", "total", "ready", "missing", "refused")
 
 
 def arr_set_app(db: Session, name: str, state: str, synced: int = 0, errors: int = 0,
-                error: Optional[str] = None, counts: Optional[dict] = None) -> None:
+                error: Optional[str] = None, counts: Optional[dict] = None,
+                warning: Optional[str] = None) -> None:
     """Record one app's state and counts. `error` also becomes `last_error`.
     `counts` (done, total, ready, missing, refused) adds the progress fields;
-    `updated_at` is stamped whenever they are given."""
+    `updated_at` is stamped whenever they are given.
+
+    `unreachable` and `rejected` are warnings, not errors (spec v2 5.4): the entry gets `warning`
+    (the sentence) and no `error`, and `last_error` is not touched, so the red lines under the
+    list do not show it. `last_ok_at` is the last time the app finished clean: stamped on `done`,
+    carried over from the previous entry on every other state."""
     current = arr_read(db)
+    previous = current["apps"].get(name)
     entry = {"state": state, "synced": synced, "errors": errors}
+    last_ok = _now() if state == "done" else (previous.get("last_ok_at") if isinstance(previous, dict) else None)
+    if last_ok:
+        entry["last_ok_at"] = last_ok
+    if isinstance(previous, dict) and previous.get("left_alone"):
+        entry["left_alone"] = previous["left_alone"]
+    if warning:
+        entry["warning"] = warning
     if counts is not None:
         for key in ARR_COUNT_KEYS:
             entry[key] = int(counts.get(key, 0))
@@ -339,6 +385,63 @@ def arr_finish(db: Session, error: Optional[str] = None) -> None:
     if error:
         current["last_error"] = error
     app_settings.put(db, ARR_KEY, current)
+
+
+# ---------------------------------------------------------------------------
+# *arr records left alone (deferred, refused, merge alias not used)
+# ---------------------------------------------------------------------------
+LEFT_ALONE_KEY = "arr_left_alone"
+LEFT_ALONE_KINDS = ("deferred", "refused", "alias")
+# The list kept per app. The counts are always the whole truth; `omitted` says how many items are not in the list
+# (each one is still in the server log, one line per record, `f7five0.sync`, "left alone").
+LEFT_ALONE_CAP = 1000
+
+
+def _left_alone_counts(items: list) -> dict:
+    counts = {kind: 0 for kind in LEFT_ALONE_KINDS}
+    for item in items:
+        kind = item.get("kind")
+        if kind in counts:
+            counts[kind] += 1
+    return counts
+
+
+def arr_set_left_alone(db: Session, app: str, items: list) -> None:
+    """Replace the stored list of records the details stage left alone for `app` (an empty list clears it).
+
+    The caller passes it only for an app whose pass ended `done`: an app that was unreachable or rejected keeps
+    its last list, because the pass says nothing about it. The counts go into the app's entry of the *arr status
+    (`left_alone: {deferred, refused, alias, total}`), which Admin polls; the items sit under their own key and are
+    read a page at a time (`arr_left_alone_read`)."""
+    counts = _left_alone_counts(items)
+    total = sum(counts.values())
+    stored = app_settings.get(db, LEFT_ALONE_KEY)
+    apps = dict(stored.get("apps") or {}) if isinstance(stored, dict) else {}
+    apps[app] = {
+        "at": _now(), "counts": counts, "total": total, "omitted": max(0, total - LEFT_ALONE_CAP),
+        "items": [i for i in items if i.get("kind") in counts][:LEFT_ALONE_CAP],
+    }
+    app_settings.put(db, LEFT_ALONE_KEY, {"apps": apps})
+    current = arr_read(db)
+    entry = current["apps"].get(app)
+    if isinstance(entry, dict):
+        entry["left_alone"] = {**counts, "total": total}
+        app_settings.put(db, ARR_KEY, current)
+
+
+def arr_left_alone_read(db: Session, app: str, *, limit: int = 50, offset: int = 0) -> dict:
+    """One page of an app's list: {app, at, counts, total, omitted, limit, offset, items}. `total` counts every
+    record left alone in the last pass; `omitted` is how many of them are not in the list (it is capped)."""
+    stored = app_settings.get(db, LEFT_ALONE_KEY)
+    entry = ((stored or {}).get("apps") or {}).get(app) if isinstance(stored, dict) else None
+    entry = entry if isinstance(entry, dict) else {}
+    items = entry.get("items") or []
+    return {
+        "app": app, "at": entry.get("at"),
+        "counts": entry.get("counts") or {kind: 0 for kind in LEFT_ALONE_KINDS},
+        "total": int(entry.get("total") or 0), "omitted": int(entry.get("omitted") or 0),
+        "limit": limit, "offset": offset, "items": items[offset:offset + limit],
+    }
 
 
 def arr_reset_stale(db: Session) -> bool:

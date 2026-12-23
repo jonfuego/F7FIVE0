@@ -67,8 +67,10 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    # Core
-    environment: str = "development"
+    # Core. Production unless ENVIRONMENT says otherwise: an install whose .env
+    # lacks the line must never open /api/docs or accept weak signing secrets.
+    # Development is an explicit opt-in (ENVIRONMENT=development).
+    environment: str = "production"
     log_level: str = "INFO"
 
     # Database
@@ -213,10 +215,9 @@ class Settings(BaseSettings):
     library_root_music_videos: str = ""
     library_root_podcasts: str = ""
 
-    # How often the folder scanner walks libraries that have no *arr
-    # (see app/services/scan_library.py). The walk is incremental: only new
-    # or changed files are probed.
-    folder_scan_interval_minutes: int = 30
+    # How often the folder scanner walks the libraries. The walk is incremental:
+    # only new or changed files are probed. Configured *arr apps add details.
+    folder_scan_interval_minutes: int = 15
 
     # Podcasts. How often the feeds of the shows people follow are checked for
     # new episodes (minutes; the scheduler never goes below 5).
@@ -325,14 +326,20 @@ class Settings(BaseSettings):
     cloudflare_tunnel_name: str = "f7five0"
     cloudflare_tunnel_uuid: str = ""
 
+    @property
+    def is_development(self) -> bool:
+        """True only for an explicit ENVIRONMENT=development (case and spaces
+        ignored). Gates the API docs, the OpenAPI schema and dev CORS."""
+        return self.environment.strip().lower() == "development"
+
     @model_validator(mode="after")
     def _check_signing_secrets(self) -> "Settings":
         problems = secret_problems(self.jwt_secret, self.stream_hmac_secret)
         if not problems:
             return self
-        if self.environment.strip().lower() == "production":
+        if not self.is_development:
             raise ValueError(
-                "Refusing to start in production with weak signing secrets: "
+                "Refusing to start outside development with weak signing secrets: "
                 + "; ".join(problems)
                 + f". Set JWT_SECRET and STREAM_HMAC_SECRET in .env to two different "
                 f"random values of at least {MIN_SECRET_LENGTH} characters. Make each "
@@ -340,7 +347,7 @@ class Settings(BaseSettings):
             )
         warnings.warn(
             "Weak signing secrets (" + "; ".join(problems) + "). Fine for development; "
-            "production refuses to start with them.",
+            "Only explicit ENVIRONMENT=development accepts weak signing secrets.",
             stacklevel=2,
         )
         return self

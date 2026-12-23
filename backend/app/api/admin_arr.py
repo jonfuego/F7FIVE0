@@ -9,17 +9,20 @@ full because the admin has to paste it into each app.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import scheduler
 from app.api.deps import get_db, require_admin
+from app.models.library import Library, LibraryKind
 from app.models.user import User
-from app.services import android_app, arr_settings
+from app.services import android_app, arr_library_map, arr_settings
 from app.services.arr import LidarrClient, RadarrClient, SonarrClient
 from app.services.arr._base import ArrAuthError, ArrClientError, ArrUnreachableError, _ArrClient
 from app.config import settings
@@ -187,11 +190,11 @@ def _resolve(db: Session, app: str, body: Optional[ArrTestIn]) -> tuple[str, str
     return url, typed_key or arr_settings.api_key(app, db)
 
 
-def _owns_changed(before: bool, after: bool, *, force: bool = False) -> None:
-    """A key being set or removed moves a library between the *arr sync and the
-    folder scan. Start both so the library follows right away."""
+def _queue_on_key_change(app: ArrApp, before: str, *, force: bool = False) -> None:
+    """Refresh just this library when its effective details key changes."""
+    after = arr_settings.api_key(app)
     if force or before != after:
-        scheduler.trigger_full_sync_now()
+        scheduler.request_pass(only=[arr_library_map.APP_KIND[app]], mode="full")
 
 
 # -- webhook token (declared before /{app} routes so "webhook" is never an app) ---
@@ -283,12 +286,11 @@ def put_arr_settings(
     _admin: Annotated[User, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
-    """Save what is given. Saving a key hands this library from the folder scan
-    to the app; a sync starts at once. Nothing is checked against the app here:
-    the Test button does that."""
+    """Save what is given. Saving a key queues a scan and details for this
+    library. The Test button checks the connection separately."""
     if app not in arr_settings.REQUEST_APPS and (body.quality_profile_id is not None or body.root_folder is not None):
         raise HTTPException(status_code=422, detail="Lidarr has no request settings.")
-    before = arr_settings.configured(app)
+    before = arr_settings.api_key(app)
     arr_settings.save(
         db, app,
         url=_clean_url(body.url) if (body.url or "").strip() else ("" if body.url is not None else None),
@@ -298,7 +300,7 @@ def put_arr_settings(
     )
     db.commit()
     # A new key (or a changed one) starts a sync; so does a key appearing.
-    _owns_changed(before, arr_settings.configured(app), force=bool((body.api_key or "").strip()))
+    _queue_on_key_change(app, before, force=bool((body.api_key or "").strip()))
     log.info("%s settings saved from the admin page", app)
     return _all_out(db)
 
@@ -309,12 +311,12 @@ def delete_arr_key(
     _admin: Annotated[User, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
-    """Remove the saved API key. The library goes back to the folder scan
-    unless `.env` still has a key for this app."""
-    before = arr_settings.configured(app)
+    """Remove the saved API key. Folder scanning continues; details use the
+    `.env` fallback key if present."""
+    before = arr_settings.api_key(app)
     arr_settings.clear_key(db, app)
     db.commit()
-    _owns_changed(before, arr_settings.configured(app))
+    _queue_on_key_change(app, before)
     return _all_out(db)
 
 
@@ -325,10 +327,10 @@ def delete_arr_settings(
     db: Annotated[Session, Depends(get_db)],
 ) -> ArrSettingsOut:
     """Remove everything saved for the app (key, URL, profile, root folder)."""
-    before = arr_settings.configured(app)
+    before = arr_settings.api_key(app)
     arr_settings.clear(db, app)
     db.commit()
-    _owns_changed(before, arr_settings.configured(app))
+    _queue_on_key_change(app, before)
     return _all_out(db)
 
 
@@ -375,3 +377,108 @@ def arr_options(
         return ArrOptionsOut(profiles=[], root_folders=[], error=f"No {_LABELS[app]} API key is set.")
     with _CLIENTS[app](url, key, timeout=10.0) as client:
         return _options(client, app)
+
+
+# -- which library each root folder belongs to --------------------------------------
+class LibraryChoiceOut(BaseModel):
+    id: str
+    name: str
+
+
+class RootChoiceOut(BaseModel):
+    path: str
+    library_id: Optional[str]  # the admin's choice, else null
+    from_app: bool  # False: saved earlier, the app does not list it now
+
+
+class LibraryMapOut(BaseModel):
+    app: ArrApp
+    label: str
+    kind: str
+    libraries: list[LibraryChoiceOut]
+    roots: list[RootChoiceOut]
+    error: Optional[str] = None
+
+
+class LibraryMapIn(BaseModel):
+    root: str = Field(max_length=500)
+    library_id: Optional[uuid.UUID] = None  # null clears the choice
+
+
+def _libraries_of_kind(db: Session, app: str) -> list[Library]:
+    return list(db.scalars(
+        select(Library).where(Library.kind == LibraryKind(arr_library_map.APP_KIND[app]))
+        .order_by(Library.sort_order, Library.created_at, Library.name)).all())
+
+
+@router.get("/{app}/library-map", response_model=LibraryMapOut)
+def get_library_map(
+    app: ArrApp,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> LibraryMapOut:
+    """The app's root folders next to the libraries of its kind, with the choice saved for each. A record
+    whose paths no library folder holds is deferred unless its root folder has a choice here."""
+    libs = _libraries_of_kind(db, app)
+    known = {str(lib.id) for lib in libs}
+    saved = dict(arr_library_map.get_map(db, app))
+    reported: list[str] = []
+    error: Optional[str] = None
+    key = arr_settings.api_key(app, db)
+    if not key:
+        error = f"No {_LABELS[app]} API key is set."
+    else:
+        try:
+            with _CLIENTS[app](arr_settings.url(app, db), key, timeout=10.0) as client:
+                for f in client.root_folders():
+                    path = str(f.get("path") or "") if isinstance(f, dict) else ""
+                    if path and path not in reported:
+                        reported.append(path)
+        except ArrClientError as exc:
+            error = _friendly_error(app, exc)
+    roots: list[RootChoiceOut] = []
+    used: set[str] = set()
+    for path in reported:
+        k = arr_library_map.root_key(db, path)
+        used.add(k)
+        choice = saved.get(k)
+        roots.append(RootChoiceOut(path=path, library_id=choice if choice in known else None, from_app=True))
+    for k, choice in saved.items():
+        if k not in used:
+            roots.append(RootChoiceOut(path=k, library_id=choice if choice in known else None, from_app=False))
+    return LibraryMapOut(
+        app=app, label=_LABELS[app], kind=arr_library_map.APP_KIND[app],
+        libraries=[LibraryChoiceOut(id=str(lib.id), name=lib.name) for lib in libs],
+        roots=roots, error=error,
+    )
+
+
+@router.put("/{app}/library-map", response_model=RootChoiceOut)
+def put_library_map(
+    app: ArrApp,
+    body: LibraryMapIn,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> RootChoiceOut:
+    """Choose the library for one root folder (or clear the choice), then ask for a details pass of that kind
+    so the records the scan deferred are tried again."""
+    root = body.root.strip()
+    if not root:
+        raise HTTPException(status_code=422, detail="Pick a root folder.")
+    if body.library_id is None:
+        arr_library_map.clear_root(db, app, root)
+    else:
+        lib = db.get(Library, body.library_id)
+        if lib is None:
+            raise HTTPException(status_code=404, detail="That library no longer exists.")
+        kind = arr_library_map.APP_KIND[app]
+        if lib.kind.value != kind:
+            raise HTTPException(status_code=422, detail=f"{_LABELS[app]} can only use a {kind} library.")
+        try:
+            arr_library_map.set_root_library(db, app, root, lib.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    scheduler.request_pass(only=[arr_library_map.APP_KIND[app]], mode="details")
+    log.info("%s root folder %r mapped to library %s from the admin page", app, root, body.library_id)
+    return RootChoiceOut(path=root, library_id=str(body.library_id) if body.library_id else None, from_app=True)

@@ -19,6 +19,10 @@ test("hrefs round-trip through the parser", () => {
 });
 
 test("each tile shows its own count", () => {
-  const c = { missing_files_total: 350, missing_files_eligible: 0, probe_errors: 40, unreachable_folders: 1 };
-  assert.deepEqual(HEALTH_VIEWS.map((v) => healthTileCount(v, c)), [350, 0, 40, 1]);
+  const c = { missing_files_total: 350, missing_files_eligible: 0, probe_errors: 40, unreachable_folders: 1, possible_duplicates: 2 };
+  assert.deepEqual(HEALTH_VIEWS.map((v) => healthTileCount(v, c)), [350, 0, 40, 1, 2]);
+});
+
+test("possible duplicates has a direct Library Health link", () => {
+  assert.equal(healthViewFromSearch("?view=possible-duplicates"), "possible-duplicates");
 });

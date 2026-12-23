@@ -17,3 +17,4 @@
 # As of 2026-10-06, after the SEC-P0-1 upgrade (FastAPI 0.142 / Starlette 1.7
 # / Pillow 12.3), pip-audit reports zero advisories against the lock, so there
 # are no active exceptions.
+CVE-2026-137940 | Pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9): INT32_MIN / -1 overflow in ImageMath divide/modulo; no fixed release exists. F7FIVE0 never calls ImageMath (grep of backend/app and backend/scripts); art decoding uses Image.open/verify only. Approved by Jon 2026-12-23 for the 1.0.26 release. | 2027-01-06

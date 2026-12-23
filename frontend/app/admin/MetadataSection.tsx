@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "@/lib/client-api";
 import type { MetadataSettings, PodcastIndexStatus, TmdbKeyCheck } from "@/lib/types";
+import { Tip } from "@/components/Tip";
 
 // Sign-up works signed out; Settings > API 401s until you have a TMDB account.
 const TMDB_API_PAGE = "https://www.themoviedb.org/signup";
@@ -97,10 +98,6 @@ export function MetadataSection() {
 
   return (
     <div id="metadata" ref={ref} className="scroll-mt-24">
-      <p className="text-xs text-ink-3">
-        TMDB supplies posters, backdrops, and descriptions for the movies and shows in your
-        folders. The key is free.
-      </p>
 
       {!data ? (
         <div className="mt-4 h-16 animate-pulse rounded-lg bg-surface-2" />
@@ -132,20 +129,13 @@ export function MetadataSection() {
 
           {showForm ? (
             <>
-              <ol className="list-decimal space-y-1 pl-5 text-xs text-ink-2">
-                <li>
-                  Make a free account at{" "}
+              <p className="text-xs text-ink-2">
+                <Tip text="Make a free account, open Settings > API, request a Developer key, and paste the shorter API Key (not the Read Access Token).">
                   <a href={TMDB_API_PAGE} target="_blank" rel="noreferrer" className="underline hover:text-ink">
-                    themoviedb.org
+                    Get a free key at themoviedb.org
                   </a>
-                  , then open Settings &rsaquo; API.
-                </li>
-                <li>Request an API key (choose Developer; any short description works).</li>
-                <li>
-                  Copy the <strong>API Key</strong> (the shorter one, not the &quot;API Read Access Token&quot;) and
-                  paste it here.
-                </li>
-              </ol>
+                </Tip>
+              </p>
               <form onSubmit={save} className="flex flex-wrap gap-2">
                 <input
                   value={key}
@@ -283,10 +273,6 @@ function PodcastIndexBlock({
 
   return (
     <div className="space-y-3 border-t border-line pt-4" data-testid="podcastindex-block">
-      <p className="text-xs text-ink-3">
-        Podcast Index is the directory behind podcast search. It is free and optional: with no key,
-        search uses Apple&apos;s iTunes directory.
-      </p>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="text-ink-2">Podcast Index key:</span>
         {status.configured ? (
@@ -318,11 +304,11 @@ function PodcastIndexBlock({
       {showForm ? (
         <>
           <p className="text-xs text-ink-2">
-            Make a free account at{" "}
-            <a href={PODCASTINDEX_SIGNUP} target="_blank" rel="noreferrer" className="underline hover:text-ink">
-              api.podcastindex.org
-            </a>
-            . It emails you an API key and a secret; paste both here.
+            <Tip text="It emails you an API key and a secret; paste both here.">
+              <a href={PODCASTINDEX_SIGNUP} target="_blank" rel="noreferrer" className="underline hover:text-ink">
+                Get a free key at api.podcastindex.org
+              </a>
+            </Tip>
           </p>
           <form onSubmit={save} className="flex flex-wrap gap-2">
             <input

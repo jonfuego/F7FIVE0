@@ -10,9 +10,7 @@ import { SessionsSection } from "../SessionsSection";
 export default function ActivityPage() {
   return (
     <>
-      <AdminPageHeader title="Activity log">
-        Who is signed in, who signed in, and what was played.
-      </AdminPageHeader>
+      <AdminPageHeader title="Activity log" />
       <div className="space-y-7">
         <section aria-labelledby="activity-sessions">
           <h2 id="activity-sessions" className="title-2 text-ink">Active sessions</h2>

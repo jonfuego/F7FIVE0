@@ -341,7 +341,9 @@ function Confirm-TunnelDns([string]$certPath, [string]$hostName, [string]$tunnel
 function Setup-Cloudflare([string]$hostName) {
     $cfd = Get-Cloudflared
     $cfDir = Join-Path $InstallDir "cloudflared"
-    if (-not (Test-Path $cfDir)) { New-Item -ItemType Directory -Path $cfDir | Out-Null }
+    # Created (or repaired) private before the first cloudflared call, so a tunnel credential written
+    # there is never readable by Users, not even for a moment.
+    Protect-CloudflaredDir $cfDir -Readers @(Get-ServiceAccountSid)
     $cert = Join-Path $cfDir "cert.pem"
     $cred = Join-Path $cfDir "tunnel.json"
     $cfg  = Join-Path $cfDir "config.yml"
@@ -363,7 +365,7 @@ function Setup-Cloudflare([string]$hostName) {
             }
             Move-Item -Force $userCert $cert
             if (Test-Path "$userCert.bak-f7five0") { Move-Item -Force "$userCert.bak-f7five0" $userCert }
-            Set-PrivateAcl $cert
+            Set-PrivateAcl $cert @(Get-ServiceAccountSid)
         }
 
         Step "Choosing the Cloudflare tunnel"
@@ -449,7 +451,7 @@ function Setup-Cloudflare([string]$hostName) {
             }
         }
         if (-not $tunnel -or -not $credUse) { Warn "Cloudflare tunnel credentials are missing."; return $null }
-        if ($credUse.StartsWith($cfDir, [StringComparison]::OrdinalIgnoreCase)) { Set-PrivateAcl $credUse }
+        if ($credUse.StartsWith($cfDir, [StringComparison]::OrdinalIgnoreCase)) { Set-PrivateAcl $credUse @(Get-ServiceAccountSid) }
 
         Step "Pointing $hostName at the tunnel"
         $routeOut = @(& $cfd tunnel --origincert $cert route dns --overwrite-dns $name $hostName 2>&1 | ForEach-Object { "$_" })
@@ -474,7 +476,11 @@ function Setup-Cloudflare([string]$hostName) {
         Start-Service -Name "F7FIVE0-Tunnel"
         if (-not (Wait-ServiceRunning "F7FIVE0-Tunnel" 30)) { Warn "The F7FIVE0-Tunnel service did not start. See $LogsDir\F7FIVE0-Tunnel.err.log"; return $null }
         return "https://$hostName"
-    } finally { $ErrorActionPreference = $prev }
+    } finally {
+        $ErrorActionPreference = $prev
+        # Every way out (the early returns after the cert move included) leaves the folder private.
+        try { Protect-CloudflaredDir $cfDir -Readers @(Get-ServiceAccountSid) } catch { Warn "Could not lock the Cloudflare tunnel folder: $($_.Exception.Message)" }
+    }
 }
 
 function Setup-TunnelToken([string]$hostName, [string]$token) {
@@ -506,7 +512,7 @@ function Setup-PortForward([string]$hostName, [string]$duckToken) {
     }
     $caddyDir = Join-Path $InstallDir "caddy"
     $caddyData = Join-Path $DataDir "caddy"
-    foreach ($d in @($caddyDir, $caddyData)) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d | Out-Null } }
+    if (-not (Test-Path $caddyDir)) { New-Item -ItemType Directory -Path $caddyDir | Out-Null }
 
     foreach ($port in 80, 443) {
         $busy = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
@@ -549,9 +555,16 @@ function Setup-PortForward([string]$hostName, [string]$duckToken) {
     $proxySecret = Get-EnvValue "TRUSTED_PROXY_SECRET"
     $markProxy = if ($proxySecret) { "`r`n        header_up X-F7five0-Proxy $proxySecret" } else { "" }
     $body = "$hostName {`r`n    reverse_proxy 127.0.0.1:$WebPort {$markProxy`r`n    }`r`n}`r`n"
+    # The Caddyfile carries the proxy secret: an empty private file first, then the text goes in.
+    [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy") -Create)
+    # Caddy's data folder (TLS keys, autosave.json with the saved config): made private, never public first.
+    [void](Protect-CaddyDataDir $caddyData @(Get-ServiceReaderSids "F7FIVE0-Proxy") -Create)
     [IO.File]::WriteAllText($caddyfile, "# Written by F7FIVE0 setup. Caddy gets and renews the HTTPS certificate.`r`n$global$body", (New-Object Text.UTF8Encoding($false)))
     $proxyEnv = @("XDG_DATA_HOME=$caddyData", "XDG_CONFIG_HOME=$caddyData")
     Install-Svc "F7FIVE0-Proxy" $caddy "run --config `"$caddyfile`" --adapter caddyfile" $caddyDir $proxyEnv "F7FIVE0 HTTPS proxy (Caddy)"
+    # Read it back once the service exists (its account is known now): private, nothing else can read it.
+    [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy"))
+    [void](Protect-CaddyDataDir $caddyData @(Get-ServiceReaderSids "F7FIVE0-Proxy"))
     if (-not (Get-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -Direction Inbound -Protocol TCP -LocalPort 80, 443 -Action Allow -Profile Any | Out-Null
     }

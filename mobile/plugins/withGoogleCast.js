@@ -57,6 +57,15 @@ function pinCastFramework(contents) {
 }
 
 module.exports = function withGoogleCast(config, props = {}) {
+  // The TV build has no cast UI, but react-native-google-cast is still autolinked
+  // into it and still asks for play-services-cast-framework "+". `pinOnly` applies
+  // the version pin and nothing else (no options provider in the TV manifest).
+  if (props.pinOnly) {
+    return withProjectBuildGradle(config, (cfg) => {
+      cfg.modResults.contents = pinCastFramework(cfg.modResults.contents);
+      return cfg;
+    });
+  }
   const receiverAppId = props.receiverAppId || DEFAULT_RECEIVER;
   const withManifest = withAndroidManifest(config, (cfg) => {
     const app = AndroidConfig.Manifest.getMainApplicationOrThrow(cfg.modResults);

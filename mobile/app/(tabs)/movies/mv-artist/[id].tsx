@@ -1,3 +1,5 @@
+import TvMusicVideoArtist from "@/screens/tv/MusicVideoArtist";
+import { tvOr } from "@/screens/tv/tvOr";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React from "react";
 
@@ -9,7 +11,7 @@ import { Screen } from "@/ui/Screen";
 import { Tile } from "@/ui/Tile";
 
 /** Music video artist: their releases. */
-export default function MusicVideoArtistScreen(): React.ReactElement {
+function MusicVideoArtistScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const artist = useMusicVideoArtist(id ?? "");
@@ -47,3 +49,6 @@ export default function MusicVideoArtistScreen(): React.ReactElement {
     </Screen>
   );
 }
+
+/** The phone keeps the screen above; the TV build swaps in its own (src/screens/tv/MusicVideoArtist.tv.tsx). */
+export default tvOr(MusicVideoArtistScreen, TvMusicVideoArtist);

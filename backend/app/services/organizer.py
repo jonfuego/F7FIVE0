@@ -51,6 +51,17 @@ _FOLDER_ART_NAMES = frozenset({
 })
 
 
+def try_take_lock() -> bool:
+    """Take the organizer lock without waiting. A library pass holds it for the
+    whole pass (see scheduler.run_pass) so an apply or undo cannot start in the
+    middle of a scan; the caller must `release_lock()` when it got True."""
+    return _organizer_lock.acquire(blocking=False)
+
+
+def release_lock() -> None:
+    _organizer_lock.release()
+
+
 def is_organizer_running() -> bool:
     """True when the organizer apply/undo lock is currently held."""
     acquired = _organizer_lock.acquire(blocking=False)
@@ -359,14 +370,43 @@ def _tags_differ(old_tags: dict, new_tags: dict, profile: dict) -> bool:
     return True
 
 
+LOCK_BUSY_NOTE = (
+    "Not started: a library scan or another organizer run held the lock at that moment. "
+    "Nothing was changed. Start it again when the scan has finished."
+)
+
+
+def note_abort(journal_id: uuid.UUID, reason: str = LOCK_BUSY_NOTE) -> None:
+    """Make a refused apply or undo visible: write `reason` on the journal's
+    `error` (the journal list and detail endpoints return it) and leave its
+    state and items exactly as they were. Never raises."""
+    db = None
+    try:
+        from app.db import SessionLocal
+        db = SessionLocal()
+        journal = db.get(OrganizerJournal, journal_id)
+        if journal is not None:
+            journal.error = reason
+            db.commit()
+    except Exception:
+        log.exception("could not record the organizer abort on journal %s", journal_id)
+        if db is not None:
+            db.rollback()
+    finally:
+        if db is not None:
+            db.close()
+
+
 def apply_run(journal_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Apply a preview journal: rename files and write tags.
 
     Runs in the background (called from scheduler). Holds _organizer_lock
-    for the duration.
+    for the duration. A library pass holds the same lock for its whole pass; if
+    this run loses that race it changes nothing and says so on the journal.
     """
     if not _organizer_lock.acquire(blocking=False):
         log.warning("organizer apply: lock already held; aborting")
+        note_abort(journal_id)
         return
 
     try:
@@ -713,6 +753,7 @@ def undo_run(journal_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Reverse a completed apply run."""
     if not _organizer_lock.acquire(blocking=False):
         log.warning("organizer undo: lock already held; aborting")
+        note_abort(journal_id)
         return
     try:
         _undo_locked(journal_id, user_id)

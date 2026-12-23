@@ -5,23 +5,19 @@ Each incoming POST must present the shared secret in one of two ways:
   2. HTTP Basic Auth password (Lidarr's Connect form exposes Username/Password
      but no custom headers, so we accept the secret there as a fallback).
 
-On a relevant event we trigger a single-record refresh against the *arr API
-so the local DB picks up the change within seconds of import.
-
-Ignored events (Grab, Test, Health, Rename without file movement) return 204.
+Relevant events queue a folder scan followed by an item details refresh.
 """
 from __future__ import annotations
 
 import base64
 import hmac
 import logging
-from typing import Annotated, Any
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
-from app.services import arr_settings, sync
+from app import scheduler
+from app.services import arr_settings
 
 
 log = logging.getLogger("f7five0.webhooks")
@@ -93,104 +89,30 @@ def _extract_id(payload: dict[str, Any], *keys: str) -> int | None:
         return None
 
 
-@router.post("/radarr", dependencies=[Depends(verify_shared_secret)])
-async def radarr_webhook(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-) -> dict:
+async def _receive(request: Request, app: str, library: str, item: str, events: set[str]) -> dict:
     payload = await request.json()
     event = payload.get("eventType", "Unknown")
-    log.info("radarr webhook event=%s", event)
-
-    if event not in _RADARR_REFRESH_EVENTS:
+    log.info("%s webhook event=%s", app, event)
+    if event not in events:
         return {"received": True, "event": event, "refreshed": False}
-
-    radarr_id = _extract_id(payload, "movie", "id")
-    if radarr_id is None:
-        log.warning("radarr webhook %s missing movie.id", event)
+    arr_id = _extract_id(payload, item, "id")
+    if arr_id is None:
+        log.warning("%s webhook %s missing %s.id", app, event, item)
         return {"received": True, "event": event, "refreshed": False}
+    scheduler.request_pass(only=[library], mode="full", refresh=((app, arr_id),))
+    return {"received": True, "refreshed": False, "queued": True}
 
-    stats = sync.SyncStats()
-    try:
-        movie = sync.refresh_movie(db, radarr_id, stats)
-        db.commit()
-    except Exception:
-        db.rollback()
-        log.exception("refresh_movie failed for radarr_id=%s", radarr_id)
-        raise HTTPException(status_code=500, detail="refresh_failed")
-    sync.schedule_pending_enrichment(stats)
 
-    return {
-        "received": True,
-        "event": event,
-        "refreshed": True,
-        "movie_id": str(movie.id) if movie else None,
-    }
+@router.post("/radarr", dependencies=[Depends(verify_shared_secret)])
+async def radarr_webhook(request: Request) -> dict:
+    return await _receive(request, "radarr", "movies", "movie", _RADARR_REFRESH_EVENTS)
 
 
 @router.post("/sonarr", dependencies=[Depends(verify_shared_secret)])
-async def sonarr_webhook(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-) -> dict:
-    payload = await request.json()
-    event = payload.get("eventType", "Unknown")
-    log.info("sonarr webhook event=%s", event)
-
-    if event not in _SONARR_REFRESH_EVENTS:
-        return {"received": True, "event": event, "refreshed": False}
-
-    sonarr_id = _extract_id(payload, "series", "id")
-    if sonarr_id is None:
-        log.warning("sonarr webhook %s missing series.id", event)
-        return {"received": True, "event": event, "refreshed": False}
-
-    try:
-        series = sync.refresh_series(db, sonarr_id)
-        db.commit()
-    except Exception:
-        db.rollback()
-        log.exception("refresh_series failed for sonarr_id=%s", sonarr_id)
-        raise HTTPException(status_code=500, detail="refresh_failed")
-
-    return {
-        "received": True,
-        "event": event,
-        "refreshed": True,
-        "series_id": str(series.id) if series else None,
-    }
+async def sonarr_webhook(request: Request) -> dict:
+    return await _receive(request, "sonarr", "tv", "series", _SONARR_REFRESH_EVENTS)
 
 
 @router.post("/lidarr", dependencies=[Depends(verify_shared_secret)])
-async def lidarr_webhook(
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-) -> dict:
-    payload = await request.json()
-    event = payload.get("eventType", "Unknown")
-    log.info("lidarr webhook event=%s", event)
-
-    if event not in _LIDARR_REFRESH_EVENTS:
-        return {"received": True, "event": event, "refreshed": False}
-
-    lidarr_id = _extract_id(payload, "artist", "id")
-    if lidarr_id is None:
-        log.warning("lidarr webhook %s missing artist.id", event)
-        return {"received": True, "event": event, "refreshed": False}
-
-    stats = sync.SyncStats()
-    try:
-        artist = sync.refresh_artist(db, lidarr_id, stats)
-        db.commit()
-    except Exception:
-        db.rollback()
-        log.exception("refresh_artist failed for lidarr_id=%s", lidarr_id)
-        raise HTTPException(status_code=500, detail="refresh_failed")
-    sync.schedule_pending_enrichment(stats)
-
-    return {
-        "received": True,
-        "event": event,
-        "refreshed": True,
-        "artist_id": str(artist.id) if artist else None,
-    }
+async def lidarr_webhook(request: Request) -> dict:
+    return await _receive(request, "lidarr", "music", "artist", _LIDARR_REFRESH_EVENTS)

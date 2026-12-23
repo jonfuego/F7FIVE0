@@ -17,7 +17,7 @@ from app.db import get_db
 from app.main import app
 from app.models.user import Session as UserSession, User, UserRole
 from app.services.security import (
-    NATIVE_REFRESH_DAYS, PWA_REFRESH_DAYS, hash_password,
+    NATIVE_REFRESH_DAYS, PWA_REFRESH_DAYS, hash_password, hash_refresh_token,
 )
 
 
@@ -126,10 +126,22 @@ def test_grace_window_accepts_previous_token_once(api):
     assert grace.status_code == 200, grace.text
     assert grace.json()["refresh_token"]
 
-    # A *second* grace use of the same previous token is rejected as reuse.
+    # A *second* grace use right behind it is a race: 409, nothing revoked.
     second = client.post("/api/auth/refresh", json={"refresh_token": original})
-    assert second.status_code == 401
-    assert second.json()["detail"] == "refresh_token_revoked"
+    assert second.status_code == 409
+    assert second.json()["detail"] == "refresh_in_progress"
+
+    # The same second use after the race window is rejected as reuse.
+    spent = (
+        db.query(UserSession)
+        .filter(UserSession.refresh_token_hash == hash_refresh_token(original))
+        .one()
+    )
+    spent.rotated_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    db.commit()
+    late = client.post("/api/auth/refresh", json={"refresh_token": original})
+    assert late.status_code == 401
+    assert late.json()["detail"] == "refresh_token_revoked"
 
 
 def test_grace_window_rejects_after_expiry(api):

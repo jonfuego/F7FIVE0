@@ -36,8 +36,11 @@ export function retryDelayMs(retriesUsed: number): number {
 function isTransient(outcome: RefreshOutcome): boolean {
   if (outcome.kind !== "response") return true; // network error or timeout
   const s = outcome.status;
-  // 5xx (restart, proxy 502/503/504, Cloudflare 52x), request timeout, rate limit.
-  return s >= 500 || s === 408 || s === 429;
+  // 5xx (restart, proxy 502/503/504, Cloudflare 52x), request timeout, rate
+  // limit, and 409 refresh_in_progress: the API saw the same refresh token
+  // twice at once and answered the later one without revoking anything; the
+  // winner's new token is already stored, so asking again succeeds.
+  return s >= 500 || s === 408 || s === 409 || s === 429;
 }
 
 /** retriesUsed is how many retries have already been made (0 on the first try). */

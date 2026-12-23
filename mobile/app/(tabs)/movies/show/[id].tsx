@@ -1,3 +1,5 @@
+import TvShowDetail from "@/screens/tv/ShowDetail";
+import { tvOr } from "@/screens/tv/tvOr";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronRight, Circle, CircleCheck, Play } from "lucide-react-native";
 import React, { useEffect, useMemo, useState } from "react";
@@ -25,7 +27,7 @@ import { groupSeasons, seasonRoute, seasonTitle } from "@/ui/seasons";
  * On Deck episode (resume the in-progress one, else the next unwatched).
  * Tapping an episode plays its first media file; the watch route resumes saved
  * progress. Each episode's 3-dot menu has File info for that episode's file. */
-export default function ShowDetailScreen(): React.ReactElement {
+function ShowDetailScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const api = useApi();
@@ -284,3 +286,6 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   disabled: { opacity: 0.4 },
 });
+
+/** The phone keeps the screen above; the TV build swaps in its own (src/screens/tv/ShowDetail.tv.tsx). */
+export default tvOr(ShowDetailScreen, TvShowDetail);

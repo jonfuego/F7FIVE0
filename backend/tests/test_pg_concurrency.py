@@ -2,16 +2,20 @@
 throttle, on PostgreSQL.
 
 SQLite cannot run two requests at once, so these are opt-in. Point
-F7FIVE0_PG_TEST_URL at a scratch database whose schema is at head, for example:
+F7FIVE0_PG_TEST_URL at a scratch database whose schema is at head. The URL is held to
+the same gate as the suite's DATABASE_URL (tests/conftest.py, require_pg_scratch_url):
+F7FIVE0_TEST_DB_WRITE=I_ACCEPT_DESTRUCTIVE_TEST_DB, host 127.0.0.1, port 55433 (the
+throwaway cluster), a database named f7five0_test_*, and no query string. Anything else
+fails before a connection is made. For example:
 
-    createdb -h 127.0.0.1 -p 55432 -U postgres f7five0_sectest
+    createdb -h 127.0.0.1 -p 55433 -U postgres f7five0_test_sectest
     cd <repo>; $env:DATABASE_URL = <that url>; alembic upgrade head
-    $env:F7FIVE0_PG_TEST_URL = "postgresql+psycopg://postgres@127.0.0.1:55432/f7five0_sectest"
+    $env:F7FIVE0_TEST_DB_WRITE = "I_ACCEPT_DESTRUCTIVE_TEST_DB"
+    $env:F7FIVE0_PG_TEST_URL = "postgresql+psycopg://postgres@127.0.0.1:55433/f7five0_test_sectest"
     cd backend; python -m pytest tests/test_pg_concurrency.py -q
 
 NEVER point it at a live database (the tests create and delete their own users,
-but they also hammer the sessions table). A database named exactly `f7five0` is
-refused.
+but they also hammer the sessions table).
 
 The "exactly one" tests hold every thread at a barrier after it has read the row
 and before it claims it, so all N requests are genuinely in the gap at once. The
@@ -28,7 +32,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine, func, select
-from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 PG_URL = os.environ.get("F7FIVE0_PG_TEST_URL", "").strip()
@@ -44,10 +47,12 @@ PASSWORD = "concurrency-test-password"
 
 @pytest.fixture(scope="module")
 def pg_engine():
-    url = make_url(PG_URL)
-    assert url.drivername.startswith("postgresql"), "F7FIVE0_PG_TEST_URL must be a PostgreSQL URL"
-    if (url.database or "").lower() == "f7five0":
-        pytest.fail("refusing to run the concurrency tests against the f7five0 database")
+    from tests.conftest import require_pg_scratch_url
+
+    try:
+        require_pg_scratch_url(PG_URL)
+    except RuntimeError as exc:
+        pytest.fail(f"refusing to run the concurrency tests: {exc}", pytrace=False)
     engine = create_engine(PG_URL, pool_size=THREADS + 4, max_overflow=0, future=True)
     with engine.connect() as conn:
         assert conn.exec_driver_sql("select to_regclass('public.sessions')").scalar() is not None, (
@@ -179,12 +184,13 @@ def test_concurrent_refresh_exactly_one_rotation(pg_app, pg_engine, pg_user, mon
     responses = _fire(pg_app, THREADS, lambda c: c.post("/api/auth/refresh", json={"refresh_token": token}))
     codes = sorted(r.status_code for r in responses)
     assert codes.count(200) == 1, codes
-    assert codes.count(401) == THREADS - 1, codes
+    assert codes.count(409) == THREADS - 1, codes
     total, active, events = _counts(pg_engine, pg_user)
     assert total == 2, "exactly one successor may exist"
     assert events.get("refresh_rotated") == 1
-    assert events.get("refresh_reuse_detected") == THREADS - 1
-    assert active == 0, "the losers took the reuse path, which revokes every active session"
+    assert events.get("refresh_race") == THREADS - 1
+    assert events.get("refresh_reuse_detected") is None
+    assert active == 1, "the losers are a race: nothing is revoked, the winner's token lives"
 
 
 def test_concurrent_grace_use_exactly_one_success(pg_app, pg_engine, pg_user, monkeypatch):
@@ -197,7 +203,7 @@ def test_concurrent_grace_use_exactly_one_success(pg_app, pg_engine, pg_user, mo
     responses = _fire(pg_app, THREADS, lambda c: c.post("/api/auth/refresh", json={"refresh_token": token}))
     codes = sorted(r.status_code for r in responses)
     assert codes.count(200) == 1, codes
-    assert codes.count(401) == THREADS - 1, codes
+    assert codes.count(409) == THREADS - 1, codes
     total, _active, events = _counts(pg_engine, pg_user)
     assert total == 3, "login + one rotation + exactly one grace successor"
     assert events.get("refresh_grace_used") == 1

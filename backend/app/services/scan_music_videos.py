@@ -41,7 +41,7 @@ from app.config import settings
 from app.models.art import ENTITY_MUSIC_VIDEO, ROLE_THUMB, ArtOverride
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.music import Artist, MusicVideo, MusicVideoRelease
-from app.services import ffprobe, library_folders, scan_library
+from app.services import ffprobe, library_folders, library_scope, scan_library
 from app.services.art_sources import names
 from app.services.credits import resolve_artist
 from app.services.path_map import translate as translate_path
@@ -92,6 +92,9 @@ class ScanStats:
     files_probed: int = 0
     files_missing: int = 0
     errors: int = 0
+    # One line per merge alias that was not used because its target artist has music videos in another library
+    # (every one is logged by log_summary).
+    warnings: list = field(default_factory=list)
 
     def log_summary(self) -> None:
         log.info(
@@ -101,6 +104,8 @@ class ScanStats:
             self.videos_upserted, self.files_seen, self.files_total,
             self.files_probed, self.files_missing, self.errors,
         )
+        for warning in self.warnings:
+            log.warning("music_videos scan: %s", warning)
 
 
 # on_progress(stats, error): called with the file count up front, then at every
@@ -345,6 +350,7 @@ def _scan_root(
     db: Session, root: str, artist_entries: list[str], seen_paths: set[str],
     stats: ScanStats, item_done: Callable[[], None],
 ) -> None:
+    library_id = library_folders.library_for_path(db, root, kind="music_videos")
     for artist_dir in artist_entries:
         artist_path = os.path.join(root, artist_dir)
         if not os.path.isdir(artist_path):
@@ -353,7 +359,7 @@ def _scan_root(
         if not artist_name:
             continue
 
-        artist = _upsert_artist(db, artist_name, stats)
+        artist = _upsert_artist(db, artist_name, stats, library_id=library_id, folder=artist_path)
 
         for disc in discover_artist(artist_path):
             release = _upsert_release(db, artist, disc, stats)
@@ -369,12 +375,37 @@ def _scan_root(
 # ---------------------------------------------------------------------------
 # Upsert helpers
 # ---------------------------------------------------------------------------
-def _upsert_artist(db: Session, name: str, stats: ScanStats) -> Artist:
+def _video_libs(db: Session, artist_id) -> set:
+    """The music-video libraries an artist has videos in: the library stamped on each video file, else the one
+    whose folder holds its path (the scan stamps files later, see library_folders.backfill_media_file_library_id)."""
+    rows = db.execute(
+        select(MediaFile.library_id, MediaFile.path)
+        .join(MusicVideo, MusicVideo.id == MediaFile.ref_id)
+        .where(MediaFile.kind == MediaKind.music_video, MusicVideo.artist_id == artist_id)
+    ).all()
+    libs = set()
+    for lib_id, path in rows:
+        if lib_id is None:
+            lib_id = library_folders.library_for_path(db, path, kind="music_videos")
+        if lib_id is not None:
+            libs.add(lib_id)
+    return libs
+
+
+def _upsert_artist(
+    db: Session, name: str, stats: ScanStats, library_id=None, folder: Optional[str] = None,
+) -> Artist:
     """The Artist for a music videos artist folder. In order:
 
     1. A saved merge alias (Admin merged this name into another artist), the
        same routing the music scan uses, so a merged-away folder name is not
-       recreated on the next scan.
+       recreated on the next scan. With the folder's library known the alias
+       target counts only when it has no music video in another library
+       (like the music scan and *arr sync, library_scope): one that has is
+       refused and reported (`stats.warnings`), and the folder files under a
+       row of its own library, named after the target, as the music scan
+       names it. Rows are then picked by name only among those with no video
+       in another library.
     2. An artist with the same name, ignoring case.
     3. Exactly one artist whose name is the same after folding (a leading
        "The", accents, punctuation, "&" vs "and"; art_sources/names.py), so
@@ -387,12 +418,26 @@ def _upsert_artist(db: Session, name: str, stats: ScanStats) -> Artist:
     loading the artist names there is rare.
     """
     _res_name, _res_mbid, target = resolve_artist(db, name=name)
+    scoped = False
     if target is not None:
-        return target
+        target_libs = _video_libs(db, target.id) if library_id is not None else set()
+        if library_scope.only_in(target_libs, library_id):
+            return target
+        lib_names = library_scope.library_names(db, {library_id})
+        stats.warnings.append(
+            f"merge alias {name!r} -> artist {target.name!r} ({target.id}) is not used: the target has music videos "
+            f"in {library_scope.library_names(db, target_libs)}, not in {lib_names}; the folder "
+            f"{folder or name!r} of {lib_names} is filed under a row of that library")
+        name, scoped = target.name, True
 
-    artist = db.scalar(
-        select(Artist).where(func.lower(Artist.name) == name.lower())
-    )
+    def usable(artist_id) -> bool:
+        return not scoped or library_scope.only_in(_video_libs(db, artist_id), library_id)
+
+    if scoped:
+        same_name = db.scalars(select(Artist).where(func.lower(Artist.name) == name.lower())).all()
+        artist = next((a for a in same_name if usable(a.id)), None)
+    else:
+        artist = db.scalar(select(Artist).where(func.lower(Artist.name) == name.lower()))
     if artist is not None:
         return artist
 
@@ -401,7 +446,7 @@ def _upsert_artist(db: Session, name: str, stats: ScanStats) -> Artist:
         near = [
             artist_id
             for artist_id, other in db.execute(select(Artist.id, Artist.name))
-            if names.match_key(other or "") == key
+            if names.match_key(other or "") == key and usable(artist_id)
         ]
         if len(near) == 1:
             found = db.get(Artist, near[0])

@@ -104,14 +104,14 @@ app = FastAPI(
     # What Setup recorded in <install>/version.json (0.0.0-dev without Setup).
     version=server_version.installed(),
     lifespan=lifespan,
-    docs_url="/api/docs" if settings.environment != "production" else None,
+    docs_url="/api/docs" if settings.is_development else None,
     redoc_url=None,
-    openapi_url="/api/openapi.json" if settings.environment != "production" else None,
+    openapi_url="/api/openapi.json" if settings.is_development else None,
 )
 
 # CORS: only needed during dev when running web on :3001 hitting api on :8001
 # directly. In production everything flows through the tunnel on one origin.
-if settings.environment == "development":
+if settings.is_development:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://127.0.0.1:{settings.web_port}", f"http://localhost:{settings.web_port}"],

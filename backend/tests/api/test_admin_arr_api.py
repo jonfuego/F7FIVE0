@@ -61,8 +61,8 @@ def arr(monkeypatch):
     monkeypatch.setattr(settings, "arr_webhook_secret", "")
     monkeypatch.setattr(settings, "radarr_quality_profile_id", 0)
     monkeypatch.setattr(settings, "radarr_root_folder", "")
-    synced = {"n": 0}
-    monkeypatch.setattr(scheduler, "trigger_full_sync_now", lambda: synced.__setitem__("n", synced["n"] + 1))
+    synced = []
+    monkeypatch.setattr(scheduler, "request_pass", lambda only=None, mode="full", refresh=(): synced.append((only, mode)))
     fake.synced = synced  # type: ignore[attr-defined]
     return fake
 
@@ -96,7 +96,7 @@ def test_save_shows_masked_tail_never_the_key(client, arr):
     assert radarr["masked"].endswith(SECRET_KEY[-4:]) and SECRET_KEY[:8] not in radarr["masked"]
     assert radarr["url"] == "http://nas:7878" and radarr["url_source"] == "admin"
     assert radarr["quality_profile_id"] == 4 and radarr["root_folder"] == "D:\\Movies"
-    assert arr.synced["n"] == 1  # a key appeared: the library moves to the app now
+    assert arr.synced == [(["movies"], "full")]
     # Every other admin response is clean too.
     for path in ("/api/admin/arr", "/api/admin/arr/radarr/options"):
         assert SECRET_KEY not in client.get(path).text
@@ -134,11 +134,11 @@ def test_features_and_scan_guard_follow_a_saved_key_with_no_restart(client, arr,
     client.put("/api/admin/arr/radarr", json={"api_key": SECRET_KEY})
     feats = client.get("/api/client/features").json()
     assert feats["arr"]["radarr"] is True and feats["requests"]["movie"] is True
-    assert not scan_library.movies_enabled() and library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and library_folders.arr_linked("movies")
 
     client.delete("/api/admin/arr/radarr/key")
     assert client.get("/api/client/features").json()["arr"]["radarr"] is False
-    assert scan_library.movies_enabled() and not library_folders.arr_managed("movies")
+    assert scan_library.movies_enabled() and not library_folders.arr_linked("movies")
 
 
 def test_bad_values_are_refused(client, arr):
@@ -260,6 +260,25 @@ def test_webhook_receiver_uses_the_saved_token(client, arr):
     basic = base64.b64encode(f"f7:{token}".encode()).decode()
     ok = client.post("/api/webhooks/lidarr", json=body, headers={"Authorization": f"Basic {basic}"})
     assert ok.status_code == 200
+
+
+@pytest.mark.parametrize("app,library,item", [
+    ("radarr", "movies", "movie"), ("sonarr", "tv", "series"), ("lidarr", "music", "artist"),
+])
+def test_webhook_only_queues_actionable_events(client, arr, monkeypatch, app, library, item):
+    queued = []
+    monkeypatch.setattr(scheduler, "request_pass", lambda **kw: queued.append(kw))
+    monkeypatch.setattr(settings, "arr_webhook_secret", "synthetic-token")
+    headers = {"X-Arr-Webhook-Token": "synthetic-token"}
+    url = f"/api/webhooks/{app}"
+    body = {"eventType": "Download", item: {"id": 42}}
+    assert client.post(url, json=body).status_code == 401
+    assert client.post(url, json={"eventType": "Test", item: {"id": 42}}, headers=headers).status_code == 200
+    assert client.post(url, json={"eventType": "Download"}, headers=headers).status_code == 200
+    assert queued == []
+    response = client.post(url, json=body, headers=headers)
+    assert response.json() == {"received": True, "refreshed": False, "queued": True}
+    assert queued == [{"only": [library], "mode": "full", "refresh": ((app, 42),)}]
 
 
 # -- admin only ------------------------------------------------------------------

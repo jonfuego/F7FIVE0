@@ -1,3 +1,5 @@
+import TvArtistDetail from "@/screens/tv/ArtistDetail";
+import { tvOr } from "@/screens/tv/tvOr";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Radio, Shuffle } from "lucide-react-native";
 import React, { useState } from "react";
@@ -15,7 +17,7 @@ import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
 import { Tile } from "@/ui/Tile";
 
-export default function ArtistDetailScreen(): React.ReactElement {
+function ArtistDetailScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const artist = useArtist(id ?? "");
   const router = useRouter();
@@ -138,3 +140,6 @@ const styles = StyleSheet.create({
   section: { ...typography.label, marginTop: spacing.lg, marginBottom: spacing.sm },
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: spacing.md },
 });
+
+/** The phone keeps the screen above; the TV build swaps in its own (src/screens/tv/ArtistDetail.tv.tsx). */
+export default tvOr(ArtistDetailScreen, TvArtistDetail);

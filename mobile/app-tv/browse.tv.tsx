@@ -1,143 +1,148 @@
 import { useRouter } from "expo-router";
-import React from "react";
+import React, { memo, useMemo, useRef } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAlbums, useContinueWatching, useMovies, useOnDeck, useRecent, useShows } from "@/api/queries";
-import type { RecentItem } from "@/api/types";
 import { colors, fonts, spacing } from "@/state/theme";
-import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard";
-import { MarqueeHeader } from "@/ui/MarqueeHeader";
+import { buildRails, createInfoStore, initialFocus, itemInfo, type FocusSpot, type InfoStore, type Rail, type RailItem } from "@/tv/homeRows";
+import { TV_GRID_GAP, TV_TYPE } from "@/tv/layout";
+import { TV_POSTER } from "@/tv/tvTheme";
+import { TVFocusZone } from "@/tv/TVFocusZone";
+import { TVInfoPanel } from "@/tv/TVInfoPanel";
+import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard.tv";
+import { PosterCard } from "@/ui/PosterCard.tv";
 import { QueryState } from "@/ui/QueryState";
-import { Tile } from "@/ui/Tile";
+import { Tile } from "@/ui/Tile.tv";
 
-function recentHref(it: RecentItem): string {
-  if (it.kind === "movie") return `/movies/movie/${it.id}`;
-  if (it.kind === "series") return `/movies/show/${it.id}`;
-  if (it.kind === "album") return `/music/album/${it.id}`;
-  return it.media_file_id ? `/watch/${it.media_file_id}` : `/movies/movie/${it.id}`;
-}
-
-/** 10-foot browse for Android TV (spec F): the marquee header over large,
- * D-pad-focusable rails (On Deck, Continue Watching, Recently Added, Movies,
- * Shows, Albums). Every tile has a visible focus style (Tile /
- * ContinueWatchingCard). Movies and shows open their detail screens (movie
- * detail, show with seasons); albums open the TV album detail. No requests or
- * admin surfaces on TV. */
+/** 10-foot Home: a details panel pinned on top (the title, year, runtime and overview of the card the
+ * remote is on) over rows of large posters: Continue Watching, Recently Added, then a row per library.
+ * The remote starts on the first card; Select opens that title's TV detail screen, whose first button
+ * is Play (or Resume). Rows with nothing in them are left out, and an empty library says so with a
+ * Refresh button that takes the focus. */
 export default function TvBrowse(): React.ReactElement {
-  const router = useRouter();
   const deck = useOnDeck();
   const cont = useContinueWatching();
   const recent = useRecent();
   const movies = useMovies();
   const shows = useShows();
   const albums = useAlbums();
+  const storeRef = useRef<InfoStore | null>(null);
+  if (storeRef.current === null) storeRef.current = createInfoStore();
+  const store = storeRef.current;
+
+  const rails = useMemo(
+    () => buildRails({ deck: deck.data, continuing: cont.data, recent: recent.data, movies: movies.data, shows: shows.data, albums: albums.data }),
+    [deck.data, cont.data, recent.data, movies.data, shows.data, albums.data],
+  );
+  const queries = [deck, cont, recent, movies, shows, albums];
+  const settled = queries.some((q) => q.data !== undefined);
+  const refetchAll = () => queries.forEach((q) => void q.refetch());
+  const focus = initialFocus(rails);
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
-      <MarqueeHeader section="Home" />
-      <ScrollView contentContainerStyle={styles.content}>
-        {(deck.data ?? []).length > 0 ? (
-          <>
-            <Text style={styles.rail}>On Deck</Text>
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {(deck.data ?? []).map((it, i) => (
-                <ContinueWatchingCard
-                  key={`deck-${it.id}`}
-                  title={it.title}
-                  subtitle={it.subtitle}
-                  artPath={it.poster_path}
-                  positionSec={it.position_sec}
-                  durationSec={it.duration_sec}
-                  width={320}
-                  hasTVPreferredFocus={i === 0}
-                  onPress={() => router.push(`/watch/${it.media_file_id}`)}
-                />
-              ))}
-            </ScrollView>
-          </>
-        ) : null}
+    <TVFocusZone>
+      <TVInfoPanel store={store} fallbackTitle="Home" />
+      <QueryState
+        isLoading={!settled && queries.some((q) => q.isLoading)}
+        isError={!settled && queries.every((q) => q.isError)}
+        data={settled ? rails : undefined}
+        onRetry={refetchAll}
+        isEmpty={(r) => r.length === 0}
+        emptyTitle="Your library is empty"
+        emptyMessage="Add movies, shows or music on your server and they will show up here."
+      >
+        {(rs) => (
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            {rs.map((rail) => (
+              <HomeRail key={rail.key} rail={rail} focus={focus} store={store} />
+            ))}
+          </ScrollView>
+        )}
+      </QueryState>
+    </TVFocusZone>
+  );
+}
 
-        <Text style={styles.rail}>Continue</Text>
-        <QueryState isLoading={cont.isLoading} isError={cont.isError} data={cont.data} onRetry={cont.refetch} isEmpty={(d) => d.length === 0} emptyTitle="Nothing in progress">
-          {(items) => (
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {items.map((it, i) => (
-                <ContinueWatchingCard
-                  key={`cw-${it.kind}-${it.id}`}
-                  title={it.title}
-                  subtitle={it.subtitle}
-                  artPath={it.poster_path}
-                  positionSec={it.position_sec}
-                  durationSec={it.duration_sec}
-                  width={320}
-                  hasTVPreferredFocus={(deck.data ?? []).length === 0 && i === 0}
-                  onPress={() => router.push(`/watch/${it.media_file_id}`)}
-                />
-              ))}
-            </ScrollView>
-          )}
-        </QueryState>
-
-        <Text style={styles.rail}>Recently Added</Text>
-        <QueryState isLoading={recent.isLoading} isError={recent.isError} data={recent.data} onRetry={recent.refetch} isEmpty={(d) => d.length === 0}>
-          {(items) => (
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {items.map((it) => (
-                <Tile key={`r-${it.kind}-${it.id}`} title={it.title} subtitle={it.subtitle} artPath={it.poster_path} size={180} onPress={() => router.push(recentHref(it))} />
-              ))}
-            </ScrollView>
-          )}
-        </QueryState>
-
-        <Text style={styles.rail}>Movies</Text>
-        <QueryState isLoading={movies.isLoading} isError={movies.isError} data={movies.data} onRetry={movies.refetch} isEmpty={(d) => d.length === 0}>
-          {(items) => (
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {items.slice(0, 30).map((m) => (
-                <Tile key={m.id} title={m.title} subtitle={m.year ? String(m.year) : undefined} artPath={m.poster_path} size={180} onPress={() => router.push(`/movies/movie/${m.id}`)} />
-              ))}
-            </ScrollView>
-          )}
-        </QueryState>
-
-        <Text style={styles.rail}>Shows</Text>
-        <QueryState isLoading={shows.isLoading} isError={shows.isError} data={shows.data} onRetry={shows.refetch} isEmpty={(d) => d.length === 0}>
-          {(items) => (
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {items.slice(0, 30).map((s) => (
-                <Tile key={s.id} title={s.title} subtitle={s.year ? String(s.year) : undefined} artPath={s.poster_path} size={180} onPress={() => router.push(`/movies/show/${s.id}`)} />
-              ))}
-            </ScrollView>
-          )}
-        </QueryState>
-
-        <Text style={styles.rail}>Albums</Text>
-        <QueryState isLoading={albums.isLoading} isError={albums.isError} data={albums.data} onRetry={albums.refetch} isEmpty={(d) => d.length === 0}>
-          {(items) => (
-            <ScrollView horizontal contentContainerStyle={styles.row}>
-              {items.slice(0, 30).map((a) => (
-                <Tile key={a.id} title={a.title} subtitle={a.artist_name} artPath={a.cover_path} size={180} onPress={() => router.push(`/music/album/${a.id}`)} />
-              ))}
-            </ScrollView>
-          )}
-        </QueryState>
-        <View style={{ height: spacing.xxl }} />
+const HomeRail = memo(function HomeRail({ rail, focus, store }: { rail: Rail; focus: FocusSpot | null; store: InfoStore }): React.ReactElement {
+  const router = useRouter();
+  return (
+    <View style={styles.rail}>
+      <Text style={styles.railTitle} accessibilityRole="header">
+        {rail.title}
+      </Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+        {rail.items.map((item, index) => (
+          <HomeCard
+            key={item.key}
+            item={item}
+            wide={rail.wide}
+            preferred={focus?.rail === rail.key && focus.index === index}
+            onFocused={() => store.set(itemInfo(item))}
+            onOpen={() => router.push(item.href)}
+          />
+        ))}
       </ScrollView>
-    </SafeAreaView>
+    </View>
+  );
+});
+
+function HomeCard({
+  item,
+  wide,
+  preferred,
+  onFocused,
+  onOpen,
+}: {
+  item: RailItem;
+  wide: boolean;
+  preferred: boolean;
+  onFocused: () => void;
+  onOpen: () => void;
+}): React.ReactElement {
+  if (wide) {
+    return (
+      <ContinueWatchingCard
+        title={item.title}
+        subtitle={item.subtitle}
+        artPath={item.artPath}
+        positionSec={item.positionSec}
+        durationSec={item.durationSec}
+        width={TV_POSTER.wide}
+        hasTVPreferredFocus={preferred}
+        onFocusGain={onFocused}
+        onPress={onOpen}
+      />
+    );
+  }
+  if (item.square) {
+    return (
+      <Tile
+        title={item.title}
+        subtitle={item.subtitle}
+        artPath={item.artPath}
+        size={TV_POSTER.tile}
+        hasTVPreferredFocus={preferred}
+        onFocusGain={onFocused}
+        onPress={onOpen}
+      />
+    );
+  }
+  return (
+    <PosterCard
+      title={item.title}
+      meta={item.subtitle}
+      artPath={item.artPath}
+      width={TV_POSTER.row}
+      hasTVPreferredFocus={preferred}
+      onFocusGain={onFocused}
+      onPress={onOpen}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: spacing.xxl, paddingBottom: spacing.xxl },
-  rail: {
-    fontFamily: fonts.display,
-    fontSize: 32,
-    letterSpacing: 1,
-    color: colors.text,
-    marginTop: spacing.xl,
-    marginBottom: spacing.md,
-  },
-  row: { gap: spacing.lg, paddingRight: spacing.xl, paddingVertical: spacing.sm },
+  content: { paddingBottom: spacing.xl },
+  rail: { marginBottom: spacing.md },
+  railTitle: { fontFamily: fonts.display, fontSize: TV_TYPE.heading, letterSpacing: 1, color: colors.text, marginBottom: spacing.xs },
+  row: { gap: TV_GRID_GAP, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm },
 });

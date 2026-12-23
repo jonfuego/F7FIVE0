@@ -1,10 +1,11 @@
 r"""Folder scanner for movies, TV, and music.
 
-This is the no-*arr path. When a library has one or more source folders
-(app/services/library_folders.py: Admin > Library folders, or LIBRARY_ROOT_*
-in .env) and the matching *arr API key is blank, F7FIVE0 builds that library
-straight from the files on disk. When the *arr key is set, the *arr sync owns the library
-and this scanner leaves it alone, so the two never fight over the same rows.
+This is the folder scan: the base for Movies, TV and Music. When a library has
+one or more source folders (app/services/library_folders.py: Admin > Library
+folders, or LIBRARY_ROOT_* in .env) F7FIVE0 builds that library straight from
+the files on disk, whether or not a Radarr / Sonarr / Lidarr key is saved. The
+*arr app adds details (ids, monitored state, art) on top, never existence: disk
+decides what exists, the *arr apps decide what it is called.
 
 Folder conventions (the same ones Plex, Jellyfin, and the *arr apps use):
 
@@ -71,7 +72,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
 from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Season, Series
-from app.services import arr_settings, ffprobe, history_keys, library_folders, metadata_locks, tmdb_key
+from app.services import arr_settings, ffprobe, folder_base_report, history_keys, library_folders, library_scope, metadata_locks, root_missing_brake, scan_status, tmdb_key
 from app.services.credits import parse_credit, resolve_artist
 from app.services.path_map import translate as translate_path
 
@@ -157,6 +158,9 @@ class FolderScanStats:
     # ERROR_ITEMS_CAP (the first ones found). Admin > Scans lists them under the
     # row, so "needs attention" says what needs it.
     error_items: list = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    # The kind of each warning line (`scan_status.add_warnings`): brake, shared or alias. A line with no kind is "other".
+    warning_kinds: dict = field(default_factory=dict)
 
     def note_error(self, path: str, reason: str) -> None:
         """Count one file's error and keep its path and reason for Admin."""
@@ -173,21 +177,24 @@ class FolderScanStats:
             self.albums, self.tracks, self.files_seen, self.files_probed,
             self.files_missing, self.art_imported, self.errors,
         )
+        for warning in self.warnings:
+            log.warning("%s folder scan: %s", label, warning)
 
 
 # ---------------------------------------------------------------------------
 # Which libraries does this scanner own?
 # ---------------------------------------------------------------------------
 def movies_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "movies")) and not arr_settings.configured("radarr")
+    # The folder scan is always the base: Radarr adds details on top of it.
+    return bool(library_folders.folders(db, "movies"))
 
 
 def tv_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "tv")) and not arr_settings.configured("sonarr")
+    return bool(library_folders.folders(db, "tv"))
 
 
 def music_enabled(db: Optional[Session] = None) -> bool:
-    return bool(library_folders.folders(db, "music")) and not arr_settings.configured("lidarr")
+    return bool(library_folders.folders(db, "music"))
 
 
 def podcasts_enabled(db: Optional[Session] = None) -> bool:
@@ -291,6 +298,7 @@ def scan_all(
             db.commit()  # Admin shows "scanning" before the first batch is done
         error = None
         try:
+            folder_base_report.capture(db, label)
             fn(db, stats, on_progress)
         except Exception as exc:
             log.exception("%s folder scan failed", label)
@@ -310,6 +318,9 @@ def scan_all(
                 continue
             if k == "error_items":
                 total.error_items = (total.error_items + stats.error_items)[:ERROR_ITEMS_CAP]
+                continue
+            if k == "warning_kinds":
+                total.warning_kinds = {**total.warning_kinds, **stats.warning_kinds}
                 continue
             setattr(total, k, getattr(total, k) + getattr(stats, k))
     return total
@@ -634,15 +645,22 @@ def _probe(mf: MediaFile, stats: FolderScanStats) -> None:
     stats.files_probed += 1
 
 
-def _mark_missing_under(db: Session, kind: MediaKind, root: str, seen: set[str], stats: FolderScanStats) -> None:
+def _mark_missing_under(db: Session, kind: MediaKind, root: str, seen: set[str], stats: FolderScanStats, baselines=None) -> None:
     """Flip rows under `root` that were not seen this pass to `missing`."""
+    if baselines is not None and not root_missing_brake.allow_missing(db, root, seen, stats, baselines):
+        return
     prefix = (translate_path(root, db) or root).rstrip("\\/")
-    rows = db.scalars(select(MediaFile).where(MediaFile.kind == kind)).all()
-    for mf in rows:
+    linked = folder_base_report.arr_linked(kind)
+    rows = db.execute(select(MediaFile, linked).where(MediaFile.kind == kind))
+    for mf, arr_linked in rows:
         p = mf.path or ""
         if not (p == prefix or p.startswith(prefix + os.sep) or p.startswith(prefix + "/") or p.startswith(prefix + "\\")):
             continue
         if p not in seen and mf.scan_state != ScanState.missing:
+            # An *arr-imported file can exist even when the folder parser
+            # didn't see it (absolute episode numbering, extra versions).
+            if arr_linked and folder_base_report.exists_under_root(db, p, root):
+                continue
             mf.scan_state = ScanState.missing
             if mf.missing_since is None:
                 mf.missing_since = datetime.now(timezone.utc)
@@ -933,9 +951,10 @@ def scan_movies(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "movies", stats, on_progress)
     roots = library_folders.folders(db, "movies")
+    baselines = root_missing_brake.prepare(db, "movies")
     prefixes = _root_prefixes(roots)
     for ri, root in _reachable(roots, "movies"):
-        _scan_movies_root(db, root, ri, prefixes, stats, batch)
+        _scan_movies_root(db, root, ri, prefixes, stats, batch, baselines)
     db.flush()
     stats.log_summary("movies")
     batch.commit()
@@ -943,7 +962,7 @@ def scan_movies(
 
 
 def _scan_movies_root(
-    db: Session, root: str, ri: int, prefixes: list[str], stats: FolderScanStats, batch: _Batcher,
+    db: Session, root: str, ri: int, prefixes: list[str], stats: FolderScanStats, batch: _Batcher, baselines=None,
 ) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
@@ -1007,7 +1026,7 @@ def _scan_movies_root(
             _fetch_tmdb_art(db, ENTITY_MOVIE, movie.id, ROLE_POSTER, match.get("poster_path"), stats)
             _fetch_tmdb_art(db, ENTITY_MOVIE, movie.id, ROLE_BACKDROP, match.get("backdrop_path"), stats)
         batch.item_done()
-    _mark_missing_under(db, MediaKind.movie, root, seen, stats)
+    _mark_missing_under(db, MediaKind.movie, root, seen, stats, baselines)
 
 
 # ---------------------------------------------------------------------------
@@ -1045,22 +1064,60 @@ def scan_tv(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "tv", stats, on_progress)
     art_done: set = set()
+    baselines = root_missing_brake.prepare(db, "tv")
+    # A series that already has files in two libraries is reported and left as it is (library_scope).
+    shared = library_scope.shared_parents(db, "series")
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "series", shared), "shared")
     for _ri, root in _reachable(library_folders.folders(db, "tv"), "tv"):
-        _scan_tv_root(db, root, art_done, stats, batch)
+        _scan_tv_root(db, root, art_done, stats, batch, baselines, shared)
     db.flush()
     stats.log_summary("tv")
     batch.commit()
     return stats
 
 
-def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher) -> None:
+def show_folders(root: str) -> Iterator[str]:
+    for show_name in sorted(os.listdir(root)):
+        if not _is_skip_dir(show_name) and os.path.isdir(os.path.join(root, show_name)):
+            yield show_name
+
+
+def _leave_shared_episodes(
+    db: Session, episodes: list, shared: dict, lib_id, seen: set, stats: FolderScanStats, batch: _Batcher,
+) -> list:
+    """Files that a series spanning two libraries already owns stay with it, untouched but for the usual file
+    refresh: they are not moved onto a library-local series. Returns the files that are left to place."""
+    rest = []
+    for fe in episodes:
+        path = _store_path(fe.path)
+        ref = _existing_ref(db, path, MediaKind.episode)
+        ep = db.get(Episode, ref) if ref is not None else None
+        if ep is not None and ep.series_id in shared:
+            seen.add(path)
+            _upsert_file(db, kind=MediaKind.episode, ref_id=ep.id, path=path, stats=stats, library_id=lib_id)
+            batch.item_done()
+        else:
+            rest.append(fe)
+    return rest
+
+
+def _tv_usable(db: Session, series: Optional[Series], lib_id) -> bool:
+    """A series found by TMDB id or title is this library's only when none of its files sit in another library."""
+    return series is not None and library_scope.only_in(library_scope.series_libs(db, series.id), lib_id)
+
+
+def _scan_tv_root(
+    db: Session, root: str, art_done: set, stats: FolderScanStats, batch: _Batcher, baselines=None,
+    shared: Optional[dict] = None,
+) -> None:
     seen: set[str] = set()
     lib_id = library_folders.library_for_path(db, root)
-    for show_name in sorted(os.listdir(root)):
+    shared = library_scope.shared_parents(db, "series") if shared is None else shared
+    for show_name in show_folders(root):
         show_dir = os.path.join(root, show_name)
-        if not os.path.isdir(show_dir) or _is_skip_dir(show_name):
-            continue
         episodes = list(discover_show(show_dir))
+        if shared:
+            episodes = _leave_shared_episodes(db, episodes, shared, lib_id, seen, stats, batch)
         if not episodes:
             continue
         title, year = _show_title_year(show_name)
@@ -1073,9 +1130,12 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
         # pulls the episode off the old per-episode series. A normal show folder
         # resolves through an episode we already indexed first, so an enriched
         # or renamed series keeps its rows instead of spawning a duplicate.
+        # Series of another library, and series spanning two, are never picked by id or title (library_scope):
+        # this folder gets a series of its own library instead.
         series = None
         if tmdb_tag:
-            series = db.scalar(select(Series).where(Series.tmdb_id == tmdb_tag))
+            held = db.scalar(select(Series).where(Series.tmdb_id == tmdb_tag))
+            series = held if _tv_usable(db, held, lib_id) else None
         if series is None and not scene_named:
             for fe in episodes:
                 ref = _existing_ref(db, _store_path(fe.path), MediaKind.episode)
@@ -1084,16 +1144,19 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
                     series = db.get(Series, ep.series_id)
                     break
         if series is None:
-            series = db.scalars(select(Series).where(
+            series = next((s for s in db.scalars(select(Series).where(
                 func.lower(Series.title) == title.lower(), Series.sonarr_id.is_(None),
-            )).first()
+            )).all() if _tv_usable(db, s, lib_id)), None)
         new = series is None
         if new:
             series = Series(title=title, added_at=_mtime(show_dir) or datetime.now(timezone.utc))
             db.add(series)
-        if tmdb_tag and series.tmdb_id is None:
-            series.tmdb_id = tmdb_tag
         db.flush()
+        if tmdb_tag and series.tmdb_id is None and db.scalar(
+            select(Series.id).where(Series.tmdb_id == tmdb_tag, Series.id != series.id)
+        ) is None:
+            series.tmdb_id = tmdb_tag
+            db.flush()
         stats.series += int(new)
 
         match = None
@@ -1161,7 +1224,7 @@ def _scan_tv_root(db: Session, root: str, art_done: set, stats: FolderScanStats,
             _fetch_tmdb_art(db, ENTITY_SERIES, series.id, ROLE_POSTER, match.get("poster_path"), stats)
             _fetch_tmdb_art(db, ENTITY_SERIES, series.id, ROLE_BACKDROP, match.get("backdrop_path"), stats)
         _scan_season_posters(db, series, show_dir, seasons, season_dirs, art_done, stats)
-    _mark_missing_under(db, MediaKind.episode, root, seen, stats)
+    _mark_missing_under(db, MediaKind.episode, root, seen, stats, baselines)
 
 
 def _scan_season_posters(
@@ -1303,12 +1366,50 @@ def scan_music(
     stats = stats if stats is not None else FolderScanStats()
     batch = _Batcher(db, "music", stats, on_progress)
     cache = _MusicCache()
+    baselines = root_missing_brake.prepare(db, "music")
+    # An artist or album that already has files in two libraries is reported and left as it is (library_scope).
+    shared_artists = library_scope.shared_parents(db, "artist")
+    cache.shared_artists = set(shared_artists)
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "artist", shared_artists), "shared")
+    scan_status.add_warnings(stats, library_scope.shared_notes(db, "album"), "shared")
     for _ri, root in _reachable(library_folders.folders(db, "music"), "music"):
-        _scan_music_root(db, root, cache, stats, batch)
+        _scan_music_root(db, root, cache, stats, batch, baselines)
     db.flush()
     stats.log_summary("music")
+    scan_status.add_warnings(stats, _alias_notes(db, cache), "alias")      # after the summary: _alias_notes logs every line itself
     batch.commit()
     return stats
+
+
+ALIAS_NOTES_CAP = 20
+
+
+def _alias_notes(db: Session, cache: "_MusicCache") -> list[str]:
+    """Report lines for merge aliases that were not used because their target artist is in another library (or
+    in two). The scan files such tracks under a row of their own library. One line per refused alias (the credit
+    that was routed, its target and the library), naming the source, the target, the libraries, how many files
+    and one example file. Every line is logged; Admin gets the first ALIAS_NOTES_CAP and a line saying where the
+    rest are."""
+    def label(item: dict) -> str:
+        return library_scope.library_names(db, {item["library_id"]})
+
+    ordered = sorted(cache.alias_refused.values(),
+                     key=lambda i: (str(i["source"]).lower(), str(i["mbid"] or ""), str(i["target"]).lower(), label(i)))
+    lines = [
+        f"merge alias {item['source']!r}{' (mbid ' + item['mbid'] + ')' if item['mbid'] else ''} -> artist "
+        f"{item['target']!r} ({item['target_id']}) is not used: the target has files in "
+        f"{library_scope.library_names(db, item['libs'])}, not in {label(item)}; {item['files']} file(s) of "
+        f"{label(item)} credited to {item['source']!r} are filed under a row of that library (first: {item['first']})"
+        for item in ordered
+    ]
+    for line in lines:
+        log.warning("music folder scan: %s", line)
+    if len(lines) > ALIAS_NOTES_CAP:
+        rest = len(lines) - ALIAS_NOTES_CAP
+        lines = lines[:ALIAS_NOTES_CAP] + [
+            f"{rest} more merge alias(es) not used because their target is in another library; every one is in the "
+            f"server log (f7five0.scan_library, 'merge alias')"]
+    return lines
 
 
 @dataclass
@@ -1317,13 +1418,20 @@ class _MusicCache:
     albums: dict = None  # type: ignore[assignment]
     album_art_done: set = None  # type: ignore[assignment]
     artist_art_done: set = None  # type: ignore[assignment]
+    shared_artists: set = None  # type: ignore[assignment]
+    # (credit text lowercased, credit mbid, alias target artist id, library id) -> one refused alias: the credit that
+    # was routed, its target, the libraries the target's files are in, how many files of this library used it and
+    # the first of them. One entry per source alias, so two aliases to one target are two entries.
+    alias_refused: dict = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self.artists, self.albums = {}, {}
         self.album_art_done, self.artist_art_done = set(), set()
+        self.shared_artists = set()
+        self.alias_refused = {}
 
 
-def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderScanStats, batch: _Batcher) -> None:
+def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderScanStats, batch: _Batcher, baselines=None) -> None:
     seen: set[str] = set()
     artists = cache.artists
     albums = cache.albums
@@ -1352,7 +1460,7 @@ def _scan_music_root(db: Session, root: str, cache: _MusicCache, stats: FolderSc
                 del albums[k]
             _record_file_error(ft.path, exc, stats)
         batch.item_done()
-    _mark_missing_under(db, MediaKind.track, root, seen, stats)
+    _mark_missing_under(db, MediaKind.track, root, seen, stats, baselines)
 
 
 def _import_one_track(
@@ -1371,16 +1479,52 @@ def _import_one_track(
     # target and is not recreated on a rescan. resolve_artist rewrites the name
     # and mbid to the target's own when an alias matched.
     res_name, res_mbid, _aliased = resolve_artist(db, name=ft.artist, mbid=ft.artist_mbid)
-    akey = res_name.lower()
+    # The alias target counts only when it has no file outside this file's library (the lookups below enforce it:
+    # a target of another library, or one spanning two, is never picked, and a row of this library is made under
+    # the target's name). The alias that was not used is reported once per source credit, target and library
+    # (scan_music), with the number of files and the first one.
+    if _aliased is not None and library_id is not None:
+        rkey = ((ft.artist or "").strip().lower(), ft.artist_mbid or "", _aliased.id, library_id)
+        refused = cache.alias_refused.get(rkey)
+        if refused is not None:
+            refused["files"] += 1
+        else:
+            alias_libs = library_scope.artist_libs(db, _aliased.id)
+            if not library_scope.only_in(alias_libs, library_id):
+                cache.alias_refused[rkey] = {
+                    "source": ft.artist, "mbid": ft.artist_mbid, "target": _aliased.name, "target_id": _aliased.id,
+                    "libs": alias_libs, "library_id": library_id, "files": 1, "first": ft.path}
+
+    # A file that an artist spanning two libraries already owns stays with it: no new artist or album is made
+    # for it and its track is not moved (library_scope). Its file is refreshed as usual.
+    path = _store_path(ft.path)
+    if cache.shared_artists:
+        ref = _existing_ref(db, path, MediaKind.track)
+        owned = db.get(Track, ref) if ref is not None else None
+        owner_album = db.get(Album, owned.album_id) if owned is not None else None
+        if owner_album is not None and owner_album.artist_id in cache.shared_artists:
+            seen.add(path)
+            _upsert_file(db, kind=MediaKind.track, ref_id=owned.id, path=path, stats=stats, library_id=library_id)
+            return
+
+    # Artists and albums are matched inside one library: one that has a file in another library (including
+    # one spanning two) is never picked by MBID or name, so a library-local row is made instead. Its MBID is
+    # left empty when the other row holds it (the column is unique).
+    def _usable(row, libs_of) -> bool:
+        return row is not None and library_scope.only_in(libs_of(db, row.id), library_id)
+
+    akey = (library_id, res_name.lower())
     artist = artists.get(akey)
     if artist is None:
         if res_mbid:
-            artist = db.scalar(select(Artist).where(Artist.mbid == res_mbid))
+            held = db.scalar(select(Artist).where(Artist.mbid == res_mbid))
+            artist = held if _usable(held, library_scope.artist_libs) else None
         if artist is None:
-            artist = db.scalars(select(Artist).where(func.lower(Artist.name) == akey)).first()
+            artist = next((a for a in db.scalars(select(Artist).where(
+                func.lower(Artist.name) == res_name.lower())).all() if _usable(a, library_scope.artist_libs)), None)
         if artist is None:
             artist = Artist(name=res_name)
-            if res_mbid:
+            if res_mbid and db.scalar(select(Artist.id).where(Artist.mbid == res_mbid)) is None:
                 artist.mbid = res_mbid
             db.add(artist)
             db.flush()
@@ -1393,12 +1537,13 @@ def _import_one_track(
     album = albums.get(bkey)
     if album is None:
         if ft.album_mbid:
-            album = db.scalar(select(Album).where(Album.mbid == ft.album_mbid))
+            held = db.scalar(select(Album).where(Album.mbid == ft.album_mbid))
+            album = held if _usable(held, library_scope.album_libs) else None
         if album is None:
             album = db.scalars(select(Album).where(Album.artist_id == artist.id, func.lower(Album.title) == ft.album.lower())).first()
         if album is None:
             album = Album(artist_id=artist.id, title=ft.album)
-            if ft.album_mbid:
+            if ft.album_mbid and db.scalar(select(Album.id).where(Album.mbid == ft.album_mbid)) is None:
                 album.mbid = ft.album_mbid
             if ft.year:
                 album.release_date = date(ft.year, 1, 1)
@@ -1417,7 +1562,6 @@ def _import_one_track(
     if ft.credited_as and not album.credited_as:
         album.credited_as = ft.credited_as
 
-    path = _store_path(ft.path)
     seen.add(path)
     track = None
     ref = _existing_ref(db, path, MediaKind.track)

@@ -9,7 +9,7 @@ Shape of the stored JSON:
 }
 
 Defaults:
-  ownership: "arr" when arr_managed(kind), else "f7five0"
+  ownership: "arr" when arr_linked(kind), else "f7five0"
   recycle_folder: ".f7five0-recycle"
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.models.library import Library
-from app.services.library_folders import arr_managed
+from app.services.library_folders import arr_linked
 
 
 def _parse(library: Library) -> dict:
@@ -55,7 +55,7 @@ def get_ownership(db: Session, library_id: uuid.UUID) -> str:
     s = _parse(lib)
     if "ownership" in s:
         return s["ownership"]
-    return "arr" if arr_managed(lib.kind.value) else "f7five0"
+    return "arr" if arr_linked(lib.kind.value) else "f7five0"
 
 
 def set_ownership(db: Session, library_id: uuid.UUID, value: str) -> None:

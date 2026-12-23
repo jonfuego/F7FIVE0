@@ -37,5 +37,23 @@ async function render(src, file, size) {
   await render(APP_ICON, "splash.png", 1024);
   await render(BADGE, "notification-icon.png", 96);
   await render(APP_ICON, "favicon.png", 48);
+  await banner();
   console.log("assets generated");
 })();
+
+// Android TV launcher banner (leanback): 16:9, the wordmark on the white tile
+// the rest of the brand uses. config-tv copies it into every drawable folder
+// as tv_banner.png (app.config.ts, androidTVBanner), TV builds only.
+async function banner() {
+  const W = 640;
+  const H = 360;
+  const mark = await sharp(path.join(logos, "f7five0-wordmark.svg"), { density: 384 })
+    .resize(Math.round(W * 0.75), null, { fit: "inside" })
+    .png()
+    .toBuffer();
+  await sharp({ create: { width: W, height: H, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } })
+    .composite([{ input: mark, gravity: "center" }])
+    .png()
+    .toFile(path.join(out, "tv-banner.png"));
+  console.log("wrote tv-banner.png", `${W}x${H}`);
+}

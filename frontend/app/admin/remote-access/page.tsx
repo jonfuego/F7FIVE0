@@ -8,9 +8,7 @@ import { RemoteAccessSection } from "../RemoteAccessSection";
 export default function RemoteAccessPage() {
   return (
     <>
-      <AdminPageHeader title="Remote access">
-        Reach this server away from home.
-      </AdminPageHeader>
+      <AdminPageHeader title="Remote access" />
       <RemoteAccessSection />
     </>
   );

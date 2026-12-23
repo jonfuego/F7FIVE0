@@ -10,9 +10,7 @@ export default function UsersPage() {
   const me = useAdminMe();
   return (
     <>
-      <AdminPageHeader title="Users">
-        Add people, change roles, disable accounts and reset passwords.
-      </AdminPageHeader>
+      <AdminPageHeader title="Users" />
       <UsersSection me={me} />
     </>
   );

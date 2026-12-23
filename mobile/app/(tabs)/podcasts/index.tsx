@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { searchPodcasts, subscribe, usePodcastHome } from "@/api/podcasts";
+import { searchPodcasts, setEpisodePlayed, subscribe, usePodcastHome } from "@/api/podcasts";
 import type { PodcastEpisodeRow, PodcastSearch, PodcastShow } from "@/api/types";
 import { useDownloads } from "@/download/DownloadProvider";
 import { downloadToEpisode } from "@/download/podcastEntries";
@@ -26,6 +26,7 @@ import { formatBytes } from "@/download/format";
 import { Artwork } from "@/ui/Artwork";
 import { ChipBar } from "@/ui/ChipBar";
 import { IconButton } from "@/ui/IconButton";
+import { InProgressItem } from "@/ui/InProgressItem";
 import { MarqueeHeader } from "@/ui/MarqueeHeader";
 import { PageTitle } from "@/ui/PageTitle";
 import { QueryState } from "@/ui/QueryState";
@@ -78,20 +79,21 @@ export default function PodcastsHome(): React.ReactElement {
 
 function AllPodcasts(): React.ReactElement {
   const router = useRouter();
+  const api = useApi();
   const home = usePodcastHome();
-  const { playEpisode } = usePlayer();
+  const [busyId, setBusyId] = useState<string | null>(null);
   const open = (id: string) => router.push(`/podcasts/show/${id}`);
 
-  const resume = async (ep: PodcastEpisodeRow) => {
-    const ok = await playEpisode({
-      id: ep.id,
-      podcastId: ep.podcast_id,
-      title: ep.title,
-      showTitle: ep.podcast_title ?? "",
-      coverPath: ep.art_url,
-      durationSec: ep.duration_sec,
-    });
-    if (!ok) Alert.alert("Can't play that", "It isn't downloaded and the server can't be reached.");
+  const markListened = async (ep: PodcastEpisodeRow) => {
+    if (busyId) return;
+    setBusyId(ep.id);
+    try {
+      await setEpisodePlayed(api, ep.id, true);
+    } catch {
+      Alert.alert("Couldn't do that", "Something went wrong. Try again.");
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -111,15 +113,12 @@ function AllPodcasts(): React.ReactElement {
               {data.in_progress.length > 0 ? (
                 <Rail title="In progress">
                   {data.in_progress.map((ep) => (
-                    <Tile
+                    <InProgressItem
                       key={ep.id}
-                      title={ep.title}
-                      subtitle={ep.podcast_title}
-                      artPath={ep.art_url}
-                      size={TILE}
-                      compact
-                      showSubtitle
-                      onPress={() => void resume(ep)}
+                      ep={ep}
+                      disabled={busyId === ep.id}
+                      onOpen={() => router.push(`/podcasts/show/${ep.podcast_id}?episode=${ep.id}`)}
+                      onMarkListened={() => void markListened(ep)}
                     />
                   ))}
                 </Rail>

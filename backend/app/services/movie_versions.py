@@ -7,8 +7,8 @@ media_files rows ("versions") on the primary movie; twins in DIFFERENT
 libraries stay separate entries per Jon's decision (2026-10-18).
 
 The folder scan attaches a same-library copy directly
-(`scan_library._match_movie`); `merge_twins` runs after every folder scan
-(`scheduler._scan_folders`) and folds the twins older scans left behind.
+(`scan_library._match_movie`); `merge_twins` repairs old scan-made twins
+only when neither row is linked to Radarr and their IDs do not conflict.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models.media_file import MediaFile, MediaKind
 from app.models.movie import Movie
+from app.services.fold import CrossLibraryFold
 
 log = logging.getLogger("f7five0.movie_versions")
 
@@ -36,12 +37,12 @@ def _normalize_title(title: str) -> str:
 
 
 def _is_twin(a: Movie, b: Movie) -> bool:
-    """True when two movies should be treated as versions of the same film.
-
-    Same tmdb_id (when both have one), or same normalized title and year
-    (the rule scan_library._tmdb_twin uses).
-    """
-    if a.tmdb_id and b.tmdb_id:
+    """Legacy scan-only match; Radarr-linked rows use details reconciliation."""
+    if a.radarr_id is not None or b.radarr_id is not None:
+        return False
+    if a.imdb_id is not None and b.imdb_id is not None and a.imdb_id != b.imdb_id:
+        return False
+    if a.tmdb_id is not None and b.tmdb_id is not None:
         return a.tmdb_id == b.tmdb_id
     if a.year and b.year and a.year == b.year:
         return _normalize_title(a.title) == _normalize_title(b.title)
@@ -49,8 +50,7 @@ def _is_twin(a: Movie, b: Movie) -> bool:
 
 
 def _rank(m: Movie) -> tuple:
-    """Sort key for the entry that survives a merge: an *arr-owned row first
-    (a sync would recreate it), then one with a TMDB id, then the oldest."""
+    """Survivor order: Radarr first (details folds only), then TMDB, then oldest."""
     created = m.created_at.replace(tzinfo=None) if m.created_at else datetime.max
     return (m.radarr_id is None, m.tmdb_id is None, created, str(m.id))
 
@@ -78,7 +78,7 @@ def merge_twins(db: Session) -> int:
     # rows never share a tmdb_id, it is unique), so bucket on that instead of
     # comparing every pair.
     buckets: dict[tuple, list[Movie]] = {}
-    for m in db.scalars(select(Movie).where(Movie.year.is_not(None))).all():
+    for m in db.scalars(select(Movie).where(Movie.year.is_not(None), Movie.radarr_id.is_(None))).all():
         if m.id not in libs:
             continue
         buckets.setdefault((libs[m.id], _normalize_title(m.title or ""), m.year), []).append(m)
@@ -95,7 +95,16 @@ def merge_twins(db: Session) -> int:
             for secondary in group[i + 1:]:
                 if secondary.id in merged or not _is_twin(primary, secondary):
                     continue
-                _fold(db, primary, secondary)
+                # Preserve the only IMDb ID so a bare survivor cannot bridge
+                # conflicting rows in this pass or a later pass. The TMDB ID
+                # is already preserved by the survivor ordering.
+                imdb_id = secondary.imdb_id if primary.imdb_id is None else None
+                try:
+                    _fold(db, primary, secondary)
+                except CrossLibraryFold:
+                    continue   # files in two libraries: separate entries stay separate (nothing was changed)
+                if imdb_id is not None:
+                    primary.imdb_id = imdb_id  # _fold flushed the unique ID's old owner
                 merged.add(secondary.id)
                 deleted += 1
 
@@ -106,11 +115,11 @@ def merge_twins(db: Session) -> int:
 
 def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
     """Move everything of `secondary` onto `primary`, then delete it."""
-    from app.models.art import ArtOverride
     from app.models.collection import CollectionItem
-    from app.models.metadata_lock import MetadataLock
     from app.models.playback import WatchHistory
+    from app.services import fold
 
+    fold.assert_same_library(db, "movie", primary, secondary)   # before anything moves
     log.info(
         "merging twin movies: %s (%s) into %s (%s)",
         secondary.title, secondary.id, primary.title, primary.id,
@@ -146,53 +155,13 @@ def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
         if combined != (primary.overrides or {}):
             primary.overrides = combined
 
-    # Metadata locks: move the ones the primary doesn't already have.
-    primary_locked = set(db.scalars(
-        select(MetadataLock.field_name).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == primary.id,
-        )
-    ).all())
-    for lock in db.scalars(
-        select(MetadataLock).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == secondary.id,
-        )
-    ).all():
-        if lock.field_name not in primary_locked:
-            db.add(MetadataLock(
-                id=uuid.uuid4(),
-                entity_kind="movie",
-                entity_id=primary.id,
-                field_name=lock.field_name,
-                locked_at=lock.locked_at,
-            ))
-    db.execute(
-        delete(MetadataLock).where(
-            MetadataLock.entity_kind == "movie",
-            MetadataLock.entity_id == secondary.id,
-        )
-    )
+    # Metadata locks: a field locked on the secondary only moves WITH its value; locked on
+    # both keeps the primary's value (fold.fold_locked). The lock rows of the secondary go.
+    locked_notes = fold.fold_locked(db, "movie", primary, secondary)
 
-    # Art: drop the secondary's where the primary has its own, move the rest.
-    primary_art_roles = set(db.scalars(
-        select(ArtOverride.role).where(
-            ArtOverride.entity_kind == "movie", ArtOverride.entity_id == primary.id,
-        )
-    ).all())
-    if primary_art_roles:
-        db.execute(
-            delete(ArtOverride).where(
-                ArtOverride.entity_kind == "movie",
-                ArtOverride.entity_id == secondary.id,
-                ArtOverride.role.in_(primary_art_roles),
-            )
-        )
-    db.execute(
-        update(ArtOverride)
-        .where(ArtOverride.entity_kind == "movie", ArtOverride.entity_id == secondary.id)
-        .values(entity_id=primary.id)
-    )
+    # Art: per role the higher provenance rank wins, the primary's on a tie
+    # (fold.fold_art). A dropped row leaves the table, never its image file.
+    art_notes = fold.fold_art(db, "movie", primary.id, secondary.id)
 
     # Collection memberships: move, unless the primary is already in it.
     primary_cols = set(db.scalars(
@@ -217,5 +186,11 @@ def _fold(db: Session, primary: Movie, secondary: Movie) -> None:
         .values(entity_id=primary.id)
     )
 
+    fold.journal(
+        db, "movie", primary.id, secondary.id,
+        loser_title=secondary.title, loser_year=secondary.year,
+        loser_ids={"radarr": secondary.radarr_id, "tmdb": secondary.tmdb_id, "imdb": secondary.imdb_id},
+        locks=locked_notes, art=art_notes,
+    )
     db.delete(secondary)
     db.flush()

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   SCAN_POLL_MS, SCANNING_TEXT, countsText, emptyLibraryText, mvCountsText, mvScanHeadline,
-  ofTotalText, scanHeadline, scanPercent, shouldPollScan, showArrSync,
+  ofTotalText, scanCountdown, scanHeadline, scanPercent, shouldPollScan,
 } from "./library-scan.ts";
 
 test("empty library pages say a scan is running while one is", () => {
@@ -23,14 +23,6 @@ test("empty library pages keep today's text when no scan is running", () => {
   assert.equal(emptyLibraryText("albums", false), "No albums in the library yet.");
 });
 
-test("the *arr sync button shows only when Radarr, Sonarr or Lidarr is set up", () => {
-  assert.equal(showArrSync(undefined), false);
-  assert.equal(showArrSync(null), false);
-  assert.equal(showArrSync({ radarr: false, sonarr: false, lidarr: false }), false);
-  assert.equal(showArrSync({ radarr: true, sonarr: false, lidarr: false }), true);
-  assert.equal(showArrSync({ radarr: false, sonarr: false, lidarr: true }), true);
-});
-
 test("the status block polls every 3 seconds while a scan runs and stops when idle", () => {
   assert.equal(SCAN_POLL_MS, 3000);
   assert.equal(shouldPollScan(null), false);
@@ -39,6 +31,18 @@ test("the status block polls every 3 seconds while a scan runs and stops when id
 });
 
 const NOW = Date.parse("2026-10-08T12:00:00Z");
+test("the scheduled scan countdown uses the timestamp, not the scan interval", () => {
+  const next = "2026-10-08T12:02:14Z";
+  assert.equal(scanCountdown(next, NOW), "Next scan in 3 minutes");
+  assert.equal(scanCountdown(next, NOW + 75_000), "Next scan in less than a minute");
+});
+
+test("a missing, invalid or elapsed timestamp does not show a countdown", () => {
+  for (const next of [null, undefined, "invalid", "2026-10-08T12:00:00Z", "2026-10-08T11:59:00Z"]) {
+    assert.equal(scanCountdown(next, NOW), null);
+  }
+});
+
 const base = { started_at: null, finished_at: null, current_library: null, libraries: {}, last_error: null };
 
 test("the headline says which library is scanning, or when the last scan finished", () => {

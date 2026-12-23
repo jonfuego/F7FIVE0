@@ -4,9 +4,9 @@
 // Each count tile opens its own list. The URL carries it as ?view=, so a Needs
 // attention link (or a Scans row) lands on the list it talks about.
 
-export type HealthView = "missing" | "eligible" | "errors" | "unreachable";
+export type HealthView = "missing" | "eligible" | "errors" | "unreachable" | "possible-duplicates";
 
-export const HEALTH_VIEWS: HealthView[] = ["missing", "eligible", "errors", "unreachable"];
+export const HEALTH_VIEWS: HealthView[] = ["missing", "eligible", "errors", "unreachable", "possible-duplicates"];
 
 /** The list shown when the URL names none: the one with Remove buttons, as
  *  before the tiles opened lists. */
@@ -17,6 +17,7 @@ export const HEALTH_VIEW_LABEL: Record<HealthView, string> = {
   eligible: "Eligible for cleanup",
   errors: "Probe errors",
   unreachable: "Unreachable folders",
+  "possible-duplicates": "Possible duplicates",
 };
 
 /** "/admin/library-health?view=missing". */
@@ -35,6 +36,7 @@ export type HealthCountsLike = {
   missing_files_eligible: number;
   probe_errors: number;
   unreachable_folders: number;
+  possible_duplicates: number;
 };
 
 /** The number on each tile. */
@@ -44,6 +46,7 @@ export function healthTileCount(view: HealthView, c: HealthCountsLike): number {
     case "eligible": return c.missing_files_eligible;
     case "errors": return c.probe_errors;
     case "unreachable": return c.unreachable_folders;
+    case "possible-duplicates": return c.possible_duplicates ?? 0;
   }
 }
 
@@ -53,6 +56,7 @@ export const HEALTH_EMPTY_TEXT: Record<HealthView, string> = {
   eligible: "No missing files eligible for cleanup. A file becomes eligible after 7 days missing, while its library folder is reachable.",
   errors: "No probe errors.",
   unreachable: "Every library folder is reachable.",
+  "possible-duplicates": "No possible duplicates found.",
 };
 
 /** The page size the file lists ask for. */

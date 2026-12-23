@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { Eye, EyeOff } from "lucide-react-native";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -18,11 +19,17 @@ import { loginMessage } from "@/api/loginMessage";
 import { cleartextWarning, isPublicCleartext } from "@/lib/serverUrl";
 import { passkeysAvailable, serverHasPasskeys } from "@/auth/passkey";
 import { useAuth } from "@/state/auth";
-import { getApiBase, normalizeServerUrl, saveServerUrl, serverFilledFromStamp } from "@/state/config";
+import { getApiBase, IS_TV, normalizeServerUrl, saveServerUrl } from "@/state/config";
 import { keyboardAvoidBehavior } from "@/lib/keyboardBehavior";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
+import { loginInitialField } from "@/tv/loginFocus";
+import { TV_FORM_MAX_WIDTH, TV_TYPE } from "@/tv/layout";
+import { TVNoFocus } from "@/tv/TVFocusZone";
+import { TV_CONTROL, TV_OVERSCAN, TV_RING_STYLE } from "@/tv/tvTheme";
+import { useTVFocus } from "@/tv/useTVFocus";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { IconButton } from "@/ui/IconButton";
+import { TV_FOCUS } from "@/ui/tvFocus";
 
 const messageFor = loginMessage;
 
@@ -48,9 +55,8 @@ function confirmCleartext(address: string): Promise<boolean> {
 
 export default function LoginScreen(): React.ReactElement {
   const { signIn, signInWithPasskey } = useAuth();
+  const router = useRouter();
   const [server, setServer] = useState(getApiBase());
-  // Filled in from the server this copy was downloaded from (APK stamp).
-  const [prefilled] = useState(() => serverFilledFromStamp() && getApiBase() !== "");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -60,6 +66,14 @@ export default function LoginScreen(): React.ReactElement {
   const [serverPasskeys, setServerPasskeys] = useState(false);
   const usernameRef = useRef<TextInput>(null);
   const passwordRef = useRef<TextInput>(null);
+  const [field, setField] = useState<"server" | "username" | "password" | null>(null);
+  // TV only. Pressable's own `focused` never turns true on the old architecture, so the two buttons read
+  // the remote's focus from the tracker (src/tv); the phone's copies stay false and draw nothing new.
+  const passkeyTv = useTVFocus();
+  const signInTv = useTVFocus();
+  // Where the remote starts: the username when the server is already filled in. Fixed at mount so
+  // typing in the server field never pulls focus away.
+  const firstField = useRef(loginInitialField(getApiBase())).current;
 
   // Offer passkey sign-in only when this device can do it and the typed server
   // has passkeys on (https). Re-checked shortly after the address stops changing.
@@ -82,6 +96,16 @@ export default function LoginScreen(): React.ReactElement {
   }, [server, deviceCanPasskey]);
   const showPasskey = deviceCanPasskey && serverPasskeys;
 
+  // Leave by our own hand as well as the root gate's: a signed-in session must
+  // never sit on this screen. A failed navigation is not a failed sign-in.
+  const leaveLogin = useCallback(() => {
+    try {
+      router.replace("/");
+    } catch {
+      /* the root gate navigates on the status change */
+    }
+  }, [router]);
+
   const onPasskey = useCallback(async () => {
     if (busy || passkeyBusy) return;
     setError(null);
@@ -90,6 +114,7 @@ export default function LoginScreen(): React.ReactElement {
       if (!(await confirmCleartext(server))) return;
       setServer(await saveServerUrl(server));
       await signInWithPasskey();
+      leaveLogin();
     } catch (e) {
       // Fall back to the password form on a cancelled or failed passkey.
       const msg = e instanceof Error ? e.message : "unknown";
@@ -103,7 +128,7 @@ export default function LoginScreen(): React.ReactElement {
     } finally {
       setPasskeyBusy(false);
     }
-  }, [busy, passkeyBusy, server, signInWithPasskey]);
+  }, [busy, passkeyBusy, leaveLogin, server, signInWithPasskey]);
 
   const submit = useCallback(async () => {
     if (busy) return;
@@ -125,12 +150,13 @@ export default function LoginScreen(): React.ReactElement {
       }
       setServer(await saveServerUrl(server));
       await signIn(username.trim().toLowerCase(), password);
+      leaveLogin();
     } catch (e) {
       setError(messageFor(e));
     } finally {
       setBusy(false);
     }
-  }, [busy, server, username, password, signIn]);
+  }, [busy, server, username, password, signIn, leaveLogin]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -142,12 +168,21 @@ export default function LoginScreen(): React.ReactElement {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.logo}>
-            <HiveWordmark height={40} />
+            {IS_TV ? (
+              // The wordmark's tap handler would be a focus stop with no highlight.
+              <TVNoFocus>
+                <HiveWordmark height={TV_CONTROL.logoLarge} />
+              </TVNoFocus>
+            ) : (
+              <HiveWordmark height={40} />
+            )}
           </View>
-          <Text style={styles.subtitle}>Sign in to your library</Text>
 
           <TextInput
-            style={styles.input}
+            style={[styles.input, field === "server" && styles.fieldFocused]}
+            onFocus={() => setField("server")}
+            onBlur={() => setField((f) => (f === "server" ? null : f))}
+            hasTVPreferredFocus={IS_TV && firstField === "server"}
             placeholder="Server, e.g. 192.168.1.20:3001"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -159,20 +194,21 @@ export default function LoginScreen(): React.ReactElement {
             onSubmitEditing={() => usernameRef.current?.focus()}
             accessibilityLabel="Server"
           />
-          {prefilled && normalizeServerUrl(server) === getApiBase() ? (
-            <Text style={styles.hint}>Filled in from the server you downloaded the app from.</Text>
-          ) : null}
 
           {showPasskey ? (
             <>
               <Pressable
+                ref={passkeyTv.ref}
+                onFocus={passkeyTv.onFocus}
+                onBlur={passkeyTv.onBlur}
                 onPress={onPasskey}
                 disabled={passkeyBusy || busy}
                 accessibilityRole="button"
                 accessibilityLabel="Sign in with passkey"
-                style={({ pressed }) => [
+                style={({ pressed, focused }) => [
                   styles.passkeyButton,
                   pressed && styles.passkeyButtonPressed,
+                  (focused || passkeyTv.focused) && styles.focusRing,
                   (passkeyBusy || busy) && styles.buttonBusy,
                 ]}
               >
@@ -193,7 +229,10 @@ export default function LoginScreen(): React.ReactElement {
 
           <TextInput
             ref={usernameRef}
-            style={styles.input}
+            style={[styles.input, field === "username" && styles.fieldFocused]}
+            onFocus={() => setField("username")}
+            onBlur={() => setField((f) => (f === "username" ? null : f))}
+            hasTVPreferredFocus={IS_TV && firstField === "username"}
             placeholder="Username"
             placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
@@ -205,10 +244,12 @@ export default function LoginScreen(): React.ReactElement {
             accessibilityLabel="Username"
           />
 
-          <View style={styles.passwordRow}>
+          <View style={[styles.passwordRow, field === "password" && styles.fieldFocused]}>
             <TextInput
               ref={passwordRef}
               style={styles.passwordInput}
+              onFocus={() => setField("password")}
+              onBlur={() => setField((f) => (f === "password" ? null : f))}
               placeholder="Password"
               placeholderTextColor={colors.textFaint}
               secureTextEntry={!showPassword}
@@ -233,11 +274,19 @@ export default function LoginScreen(): React.ReactElement {
           ) : null}
 
           <Pressable
+            ref={signInTv.ref}
+            onFocus={signInTv.onFocus}
+            onBlur={signInTv.onBlur}
             onPress={submit}
             disabled={busy || passkeyBusy}
             accessibilityRole="button"
             accessibilityLabel="Sign in"
-            style={({ pressed }) => [styles.button, pressed && styles.buttonPressed, busy && styles.buttonBusy]}
+            style={({ pressed, focused }) => [
+              styles.button,
+              pressed && styles.buttonPressed,
+              (focused || signInTv.focused) && styles.focusRing,
+              busy && styles.buttonBusy,
+            ]}
           >
             {busy ? (
               <ActivityIndicator color={colors.onHive} />
@@ -254,19 +303,24 @@ export default function LoginScreen(): React.ReactElement {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
-  center: { flexGrow: 1, justifyContent: "center", padding: spacing.xl, gap: spacing.md },
+  center: {
+    flexGrow: 1,
+    justifyContent: "center",
+    padding: spacing.xl,
+    gap: spacing.md,
+    // TV: a centred form column inside the overscan margins, not a phone layout stretched to 1440 dp.
+    ...(IS_TV ? { alignSelf: "center" as const, width: "100%" as const, maxWidth: TV_FORM_MAX_WIDTH, paddingHorizontal: TV_OVERSCAN.h, paddingVertical: TV_OVERSCAN.v, gap: spacing.md } : {}),
+  },
   logo: { alignItems: "center", marginBottom: spacing.sm },
-  subtitle: { ...typography.body, color: colors.textMuted, textAlign: "center", marginBottom: spacing.lg },
-  hint: { ...typography.caption, color: colors.textFaint, marginTop: -spacing.xs, paddingHorizontal: spacing.xs },
   input: {
-    minHeight: MIN_TOUCH + 6,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 6,
     backgroundColor: colors.surface,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     paddingHorizontal: spacing.lg,
     color: colors.text,
-    fontSize: 16,
+    fontSize: IS_TV ? TV_TYPE.button : 16,
   },
   passwordRow: {
     flexDirection: "row",
@@ -279,14 +333,23 @@ const styles = StyleSheet.create({
   },
   passwordInput: {
     flex: 1,
-    minHeight: MIN_TOUCH + 6,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 6,
     paddingHorizontal: spacing.lg,
     color: colors.text,
-    fontSize: 16,
+    fontSize: IS_TV ? TV_TYPE.button : 16,
   },
-  error: { ...typography.body, color: colors.danger, textAlign: "center" },
+  error: { ...typography.body, color: colors.danger, textAlign: "center", ...(IS_TV ? { fontSize: TV_TYPE.body } : {}) },
+  // Visible ring while the D-pad (or a keyboard) has the button; touch never sets `focused`.
+  focusRing: {
+    borderWidth: IS_TV ? TV_RING_STYLE.width : TV_FOCUS.ringWidth,
+    borderColor: TV_FOCUS.ringColor,
+    transform: [{ scale: IS_TV ? TV_RING_STYLE.scale : TV_FOCUS.scale }],
+  },
+  // The field the cursor is in: a TextInput has no `focused` style state, and on a TV the remote's
+  // focus would otherwise be invisible on the three fields.
+  fieldFocused: { borderWidth: 2, borderColor: TV_FOCUS.ringColor },
   button: {
-    minHeight: MIN_TOUCH + 4,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 4,
     backgroundColor: colors.accent,
     borderRadius: radius.pill,
     alignItems: "center",
@@ -296,9 +359,9 @@ const styles = StyleSheet.create({
   buttonPressed: { backgroundColor: colors.accentPressed },
   buttonBusy: { opacity: 0.8 },
   // White on hive red (design system on-hive); the old dark label was unreadable.
-  buttonText: { color: colors.onHive, fontWeight: "700", fontSize: 16 },
+  buttonText: { color: colors.onHive, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.button : 16 },
   passkeyButton: {
-    minHeight: MIN_TOUCH + 4,
+    minHeight: IS_TV ? TV_CONTROL.field : MIN_TOUCH + 4,
     borderRadius: radius.pill,
     borderWidth: 1,
     borderColor: colors.accent,
@@ -306,8 +369,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   passkeyButtonPressed: { backgroundColor: colors.surface },
-  passkeyButtonText: { color: colors.accent, fontWeight: "700", fontSize: 16 },
+  passkeyButtonText: { color: colors.accent, fontWeight: "700", fontSize: IS_TV ? TV_TYPE.button : 16 },
   dividerRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   dividerLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
-  dividerText: { ...typography.caption, color: colors.textFaint },
+  dividerText: { ...typography.caption, color: colors.textFaint, ...(IS_TV ? { fontSize: TV_TYPE.caption } : {}) },
 });

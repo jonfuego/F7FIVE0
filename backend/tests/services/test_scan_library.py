@@ -152,12 +152,40 @@ def libs(tmp_path, monkeypatch):
     return roots
 
 
-def test_enabled_flags_follow_arr_keys(libs, monkeypatch):
+def test_enabled_flags_follow_folders_not_arr_keys(libs, monkeypatch):
     assert scan_library.movies_enabled()
-    monkeypatch.setattr(settings, "radarr_api_key", "abc")
-    assert not scan_library.movies_enabled()
+    for key in ("radarr_api_key", "sonarr_api_key", "lidarr_api_key"):
+        monkeypatch.setattr(settings, key, "abc")
+    assert scan_library.movies_enabled()
+    assert scan_library.tv_enabled()
+    assert scan_library.music_enabled()
     monkeypatch.setattr(settings, "library_root_tv", "")
     assert not scan_library.tv_enabled()
+
+
+def test_folder_remove_hides_files_with_key_saved(db_session, libs, fake_probe, system_user, monkeypatch):
+    """The folder scan owns existence whatever the key says: removing a
+    folder marks its files missing, adding it back restores them."""
+    from app.services import library_folders
+    monkeypatch.setattr(settings, "radarr_api_key", "abc")
+    other = libs["movies"].parent / "movies-two"
+    _touch(libs["movies"] / "Heat (1995).mkv")
+    _touch(other / "Alien (1979).mkv")
+    library_folders.save(db_session, {"movies": [str(libs["movies"]), str(other)]})
+    scan_library.scan_movies(db_session)
+    db_session.commit()
+    states = lambda: {  # noqa: E731
+        p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]: s
+        for p, s in db_session.execute(select(MediaFile.path, MediaFile.scan_state)).all()
+    }
+    assert set(states().values()) == {ScanState.ready}
+    library_folders.save(db_session, {"movies": [str(libs["movies"])]})
+    got = states()
+    assert got["Alien (1979).mkv"] == ScanState.missing
+    assert got["Heat (1995).mkv"] == ScanState.ready
+    library_folders.save(db_session, {"movies": [str(libs["movies"]), str(other)]})
+    scan_library.scan_movies(db_session)
+    assert set(states().values()) == {ScanState.ready}
 
 
 def test_scan_movies(db_session, libs, fake_probe, system_user):

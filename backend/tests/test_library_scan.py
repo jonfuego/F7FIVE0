@@ -9,6 +9,7 @@ WAL, a second session sees only what the scan has committed.
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +36,18 @@ def file_db(engine, tmp_path, monkeypatch):
     folder-scan job opens, so the whole job runs against it."""
     import app.models  # noqa: F401
     from app.db import Base
+
+    if engine.dialect.name == "postgresql":
+        # The PostgreSQL run: a second pool on the suite's database (separate connections, real isolation).
+        from tests.conftest import private_pg_engine, wipe_all_tables
+
+        eng = private_pg_engine(engine)
+        factory = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False, future=True)
+        monkeypatch.setattr(scheduler, "SessionLocal", factory, raising=False)
+        yield factory
+        eng.dispose()
+        wipe_all_tables(engine)
+        return
 
     eng = create_engine(f"sqlite:///{tmp_path / 'scan.db'}", future=True, connect_args={"timeout": 5})
 
@@ -105,6 +118,115 @@ def _count(factory, model) -> int:
 def _all(factory, model) -> list:
     with factory() as other:
         return other.scalars(select(model)).all()
+
+
+@pytest.fixture()
+def scan_queue():
+    scheduler.reset_queue_for_tests()
+    yield threading.Event()
+    scheduler.reset_queue_for_tests()
+
+
+@pytest.mark.parametrize("trigger", [
+    "webhook", "heartbeat", "both", "named-details", "offline", "tmdb-offline",
+])
+def test_radarr_trigger_scans_before_fetching_details(
+    trigger, client, file_db, libs, scan_queue, monkeypatch,
+):
+    from app.services import scan_status, sync, tmdb_key
+    from app.services.arr._base import ArrUnreachableError
+
+    monkeypatch.setattr(settings, "radarr_api_key", "synthetic-key")
+    monkeypatch.setattr(settings, "arr_webhook_secret", "")
+    probe = _fake_probe(monkeypatch)
+    calls = []
+    gate = threading.Event()
+    finished = scan_queue
+    def seam(name):
+        if name == "before_take":
+            assert gate.wait(10)
+        elif name == "after_pass_before_recheck":
+            finished.set()
+    monkeypatch.setattr(scheduler, "_seam_hook", seam)
+    path = libs["movies"] / "Queue Movie (2001)" / "Queue Movie (2001).mkv"
+    payload = {"id": 42, "title": "Queue Movie", "year": 2001,
+               "movieFile": {"path": str(path)}, "overview": "Synthetic details"}
+
+    class Radarr:
+        def __init__(self, *args):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def probe(self, timeout):
+            assert timeout == 5
+            calls.append("probe")
+            assert _count(file_db, MediaFile) == 1  # visible across sessions
+            if trigger.endswith("offline"):
+                raise ArrUnreachableError("fixture offline")
+
+        def list_movies(self):
+            calls.append("list")
+            return [payload]
+
+        def get_movie(self, movie_id):
+            calls.append(movie_id)
+            return payload
+
+    monkeypatch.setattr(sync, "RadarrClient", Radarr)
+    body = {"eventType": "Download", "movie": {"id": 42}}
+    try:
+        if trigger == "heartbeat":
+            response = client.post("/api/webhooks/radarr", json=body)
+            assert response.status_code == 503
+            assert calls == [] and not finished.is_set()
+        _touch(path)
+        if trigger == "tmdb-offline":
+            monkeypatch.setattr(tmdb_key, "check", lambda key: tmdb_key.KeyCheck(True, "fixture key"))
+            # Only the save path is under test. Don't ask TMDB to match the fixture movie.
+            monkeypatch.setattr(tmdb_key, "get", lambda *args: "")
+            requests = []
+            request_pass = scheduler.request_pass
+
+            def record_pass(only=None, mode="full"):
+                requests.append((only, mode))
+                request_pass(only, mode)
+
+            monkeypatch.setattr(scheduler, "request_pass", record_pass)
+            response = client.put("/api/admin/metadata/tmdb", json={"api_key": "synthetic-tmdb-key"})
+            assert response.status_code == 200, response.text
+            assert requests == [(None, "full")]
+            assert calls == []  # an offline details service can't affect the response
+        elif trigger != "heartbeat":
+            monkeypatch.setattr(settings, "arr_webhook_secret", "synthetic-token")
+            for _ in range(2):
+                response = client.post("/api/webhooks/radarr", json=body,
+                                       headers={"X-Arr-Webhook-Token": "synthetic-token"})
+                assert response.status_code == 200, response.text
+                assert response.json() == {"received": True, "refreshed": False, "queued": True}
+            assert calls == []  # the request must not contact Radarr inline
+        if trigger in ("heartbeat", "both"):
+            scheduler._heartbeat()
+        elif trigger == "named-details":
+            scheduler.request_pass(["movies"], "details")
+    finally:
+        gate.set()
+    assert finished.wait(10), "the queued pass did not finish"
+    assert len(probe) == 1
+    movie, = _all(file_db, Movie)
+    if trigger.endswith("offline"):
+        assert calls == ["probe"] and movie.radarr_id is None
+        with file_db() as db:
+            entry = scan_status.arr_read(db)["apps"]["radarr"]
+        assert entry["state"] == "unreachable"
+        assert entry["warning"] == "Folder scan done; Radarr unreachable, details skipped."
+    else:
+        assert calls == ["probe", 42 if trigger == "webhook" else "list"]
+        assert movie.radarr_id == 42 and movie.overview == "Synthetic details"
 
 
 # ---------------------------------------------------------------------------

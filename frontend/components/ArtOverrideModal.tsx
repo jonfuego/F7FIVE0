@@ -274,9 +274,6 @@ export function ArtOverrideModal({
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
           {tab === "upload" ? (
             <div className="space-y-3">
-              <p className="text-xs text-neutral-400">
-                JPG, PNG, or WebP. Up to 10 MB.
-              </p>
               <input
                 ref={fileRef}
                 type="file"
@@ -306,9 +303,6 @@ export function ArtOverrideModal({
             </div>
           ) : tab === "url" ? (
             <div className="space-y-3">
-              <p className="text-xs text-neutral-400">
-                Public https URL. Backend fetches and validates before saving.
-              </p>
               <input
                 type="url"
                 value={url}
@@ -385,10 +379,6 @@ function SearchPanel({
 }) {
   return (
     <div className="space-y-3">
-      <p className="text-xs text-neutral-400">
-        Candidates from the sources set up for this entity. Click one to
-        download and pin it.
-      </p>
       {!loading && candidates !== null ? <SourceCallouts notes={notes} /> : null}
       {loading || candidates === null ? (
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">

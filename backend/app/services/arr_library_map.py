@@ -25,6 +25,8 @@ from app.models.library import Library, LibraryKind
 from app.services import app_settings
 
 KEY = "arr_library_map"
+# Per app. An admin page writes this map, so it is bounded.
+MAX_ROOTS = 200
 
 # Radarr owns movies, Sonarr owns TV, Lidarr owns music.
 APP_KIND = {
@@ -61,13 +63,25 @@ def default_library_id(db: Session, app: str) -> Optional[uuid.UUID]:
     return lib.id if lib is not None else None
 
 
+def root_key(db: Session, root_path: str) -> str:
+    """The key a root is saved under: the path as the library lookup sees it, which is after the path
+    mappings (the scan and the *arr details stage look records up by their translated paths)."""
+    from app.services.path_map import translate
+
+    return _norm(translate(root_path, db) or root_path)
+
+
 def set_root_library(db: Session, app: str, root_path: str, library_id: uuid.UUID) -> None:
-    """Map one *arr root folder to a library. The caller commits."""
+    """Map one *arr root folder to a library. The caller commits. Raises ValueError for an unknown app or a
+    new root past `MAX_ROOTS`."""
     if app not in APP_KIND:
         raise ValueError(f"unknown app: {app}")
     stored = _read(db)
     app_map = dict(stored.get(app) or {})
-    app_map[_norm(root_path)] = str(library_id)
+    key = root_key(db, root_path)
+    if key not in app_map and len(app_map) >= MAX_ROOTS:
+        raise ValueError(f"at most {MAX_ROOTS} root folders can be mapped")
+    app_map[key] = str(library_id)
     stored[app] = app_map
     app_settings.put(db, KEY, stored)
 
@@ -76,7 +90,7 @@ def clear_root(db: Session, app: str, root_path: str) -> None:
     """Drop the mapping for one root so it falls back to the default. Caller commits."""
     stored = _read(db)
     app_map = dict(stored.get(app) or {})
-    app_map.pop(_norm(root_path), None)
+    app_map.pop(root_key(db, root_path), None)
     stored[app] = app_map
     app_settings.put(db, KEY, stored)
 

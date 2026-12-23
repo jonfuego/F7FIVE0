@@ -9,6 +9,7 @@ import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 import { apiGet, apiPut, apiPost, apiDelete, ApiError } from "@/lib/client-api";
 import { LIBRARIES_PATH, organizerLibraries, parseLibraries } from "@/lib/libraries";
 import { inputCls, primaryButtonCls, smallButtonCls } from "../admin-ui";
+import { Tip } from "@/components/Tip";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -272,9 +273,7 @@ export default function OrganizerPage() {
 
   return (
     <>
-      <AdminPageHeader title="Organizer">
-        Rename files by naming template and write audio tags per library.
-      </AdminPageHeader>
+      <AdminPageHeader title="Organizer" />
 
       {loadError && (
         <p className="body-2 mb-4 text-hive-text">{loadError}</p>
@@ -308,12 +307,9 @@ export default function OrganizerPage() {
         <>
           {/* Ownership */}
           <section className="mb-6">
-            <h2 className="title-3 mb-2 text-ink">Ownership</h2>
-            <p className="body-2 mb-3 text-ink-2">
-              Set to &ldquo;f7five0&rdquo; to let the organizer rename files. When an
-              *arr app also manages this library, the organizer notifies the app after
-              each run and warns about rename conflicts.
-            </p>
+            <Tip text="Set to f7five0 to let the organizer rename files in this library." focusable className="mb-2">
+              <h2 className="title-3 text-ink">Ownership</h2>
+            </Tip>
             <div className="flex gap-4">
               {["f7five0", "arr"].map((v) => (
                 <label key={v} className="flex cursor-pointer items-center gap-2">
@@ -339,17 +335,9 @@ export default function OrganizerPage() {
 
           {/* Naming template */}
           <section className="mb-6">
-            <h2 className="title-3 mb-2 text-ink">Naming template</h2>
-            <p className="body-2 mb-3 text-ink-2">
-              Template tokens: <code className="caption">&#123;Title&#125;</code>,{" "}
-              <code className="caption">&#123;Year&#125;</code>,{" "}
-              <code className="caption">&#123;Artist&#125;</code>,{" "}
-              <code className="caption">&#123;Album&#125;</code>,{" "}
-              <code className="caption">&#123;Track:00&#125;</code>,{" "}
-              <code className="caption">&#123;Series&#125;</code>,{" "}
-              <code className="caption">&#123;Season:00&#125;</code>,{" "}
-              <code className="caption">&#123;Episode:00&#125;</code>.
-            </p>
+            <Tip text="Tokens: {Title}, {Year}, {Artist}, {Album}, {Track:00}, {Series}, {Season:00}, {Episode:00}." focusable className="mb-2">
+              <h2 className="title-3 text-ink">Naming template</h2>
+            </Tip>
             {settings.presets && (
               <div className="mb-3 flex flex-wrap gap-2">
                 <span className="caption text-ink-2 self-center">Preset:</span>
@@ -385,9 +373,6 @@ export default function OrganizerPage() {
           {/* Recycle folder */}
           <section className="mb-6">
             <h2 className="title-3 mb-2 text-ink">Recycle folder</h2>
-            <p className="body-2 mb-3 text-ink-2">
-              Files moved to the recycle folder instead of being permanently deleted.
-            </p>
             <input
               type="text"
               className={inputCls}
@@ -415,9 +400,6 @@ export default function OrganizerPage() {
           {preview.length > 0 && (
             <section className="mb-8">
               <h2 className="title-3 mb-2 text-ink">Template preview</h2>
-              <p className="body-2 mb-3 text-ink-2">
-                Shows how the current template would rename up to 10 files.
-              </p>
               <ul className="space-y-2">
                 {preview.map((item) => (
                   <li key={item.media_file_id} className="rounded-lg bg-surface-2 p-3">
@@ -439,10 +421,6 @@ export default function OrganizerPage() {
           {/* Preview / apply / undo */}
           <section className="mb-8">
             <h2 className="title-3 mb-2 text-ink">Run organizer</h2>
-            <p className="body-2 mb-4 text-ink-2">
-              Preview computes changes without touching any file. Apply renames
-              and retags. Undo reverses the last apply.
-            </p>
             <div className="mb-4 flex gap-3">
               <button
                 type="button"

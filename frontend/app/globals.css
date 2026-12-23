@@ -2337,3 +2337,23 @@ body[data-dock="1"] .shell > main {
    the kicker has no children at all (non-admin), hide the whole row. */
 .detail .info .kicker:empty { display: none; }
 .detail .info .kicker:not(:has(> span))::before { display: none; }
+
+/* Movies: the Genre button and its panel of genre chips. */
+.genre-filter { position: relative; }
+.genre-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(640px, calc(100vw - 48px));
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--surface-1, var(--surface-2));
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}

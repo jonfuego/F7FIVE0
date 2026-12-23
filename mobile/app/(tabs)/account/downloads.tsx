@@ -14,6 +14,7 @@ import { useSetting, SETTINGS } from "@/state/settings";
 import { colors, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/IconButton";
+import { InfoTip } from "@/ui/InfoTip";
 import { Screen } from "@/ui/Screen";
 
 const LIMIT_OPTIONS = [0, 1024, 5120, 10240, 20480]; // MB (0 = unlimited)
@@ -130,6 +131,7 @@ export default function DownloadsScreen(): React.ReactElement {
         <Text style={styles.section}>Saved while playing</Text>
         <View style={styles.switchRow}>
           <Text style={[styles.storageLine, styles.switchLabel]}>Save podcasts and music as they play</Text>
+          <InfoTip text="Saved items are removed once played or 7 days after they were last played; Download keeps one." />
           <Switch
             value={autoCacheOn}
             onValueChange={setAutoCacheOn}
@@ -137,10 +139,6 @@ export default function DownloadsScreen(): React.ReactElement {
             trackColor={{ true: colors.accent, false: colors.surfaceAlt }}
           />
         </View>
-        <Text style={styles.empty}>
-          Keeps playing when the phone loses service. An episode is removed once it is played, anything else 7 days
-          after it was last played. Tap Download to keep one for good.
-        </Text>
         <Text style={[styles.storageLine, styles.savedLine]}>
           {saved.length === 0 ? "Nothing saved right now" : `${saved.length} saved · ${formatBytes(audioCache.bytes)}`}
         </Text>

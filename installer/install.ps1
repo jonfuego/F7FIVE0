@@ -325,6 +325,30 @@ if ($IsUpgrade) {
 }
 Set-InstallAcl $InstallDir $svcSid -Upgrade:$aclLocked
 Ok "only administrators can change F7FIVE0's files"
+# The Cloudflare tunnel folder (tunnel credential, cert.pem, config) is Administrators and SYSTEM only.
+# Repaired on every run: Setup before this left it readable by every local account. A missing folder is
+# created later, already private, by remote access setup.
+$cfProtect = Join-Path $InstallDir "cloudflared"
+if (Test-Path -LiteralPath $cfProtect) {
+    Protect-CloudflaredDir $cfProtect -Readers @($svcSid)
+    $cfProblems = @(Get-CloudflaredDirProblems $cfProtect -Readers @($svcSid))
+    if ($cfProblems.Count -gt 0) { Fail ("could not protect the cloudflared folder: " + ($cfProblems -join "; ")) }
+    Ok "the Cloudflare tunnel folder is private (Administrators and SYSTEM only)"
+}
+# The other copies of the secrets: the NSSM settings of each F7FIVE0 service (registry; the web service
+# holds the trusted-proxy secret, a token-mode tunnel holds the Cloudflare token), the Caddyfile and
+# Caddy's data folder (TLS keys, autosave.json).
+# Repaired on every run, read back, and Setup stops when one is still readable.
+$locked = 0
+foreach ($svcName in $script:F7ServiceNames) {
+    if (Protect-ServiceParameters $svcName @(Get-ServiceReaderSids $svcName)) { $locked++ }
+}
+$caddyFile = Join-Path (Join-Path $InstallDir "caddy") "Caddyfile"
+if (Protect-CaddyFile $caddyFile @(Get-ServiceReaderSids "F7FIVE0-Proxy")) { $locked++ }
+# Caddy's data folder: TLS private keys and caddy\autosave.json (the saved config, proxy secret included).
+$caddyDataDir = Join-Path (Join-Path $InstallDir "data") "caddy"
+if (Protect-CaddyDataDir $caddyDataDir @(Get-ServiceReaderSids "F7FIVE0-Proxy")) { $locked++ }
+Ok "service settings, the Caddyfile and Caddy's data folder are private ($locked checked)"
 # Let Users read Setup's own install log without elevation. Set-InstallAcl just
 # reset the logs folder, so grant the log file now (and again at the end once
 # the transcript has flushed). Service logs are not touched, so they stay
@@ -922,7 +946,11 @@ if (-not $IsUpgrade -and $want["DATABASE_URL"]) { $portKeys["DATABASE_URL"] = $w
 # replaced; a real one is never changed, so sessions and signed links survive.
 $added = Merge-EnvFile $EnvFile $want $portKeys @("ARR_WEBHOOK_SECRET", "JWT_SECRET", "STREAM_HMAC_SECRET")
 # The services read .env, so their account (when not SYSTEM) gets read access.
+# Everything else is removed: a stale entry from an account that once ran the services is
+# gone after this call, and the result is read back (a .env others can read stops Setup).
 Set-PrivateAcl $EnvFile @($svcSid)
+$envProblems = @(Get-PrivateAclProblems $EnvFile @($svcSid))
+if ($envProblems.Count -gt 0) { Fail (".env is not private: " + ($envProblems -join "; ")) }
 Ok ("{0} ({1} new setting(s))" -f $EnvFile, $added)
 
 # An older Setup refreshed DuckDNS from a hidden PowerShell scheduled task
@@ -1041,40 +1069,72 @@ if (-not (Test-Path $VenvPy)) {
 # Install the hash-pinned lock (SEC-P0-1): --require-hashes refuses any dist
 # whose SHA-256 is not pinned, so a swapped or tampered wheel fails the
 # install rather than running with SYSTEM/service authority.
+# Setup ships the locked packages as wheels in <install>\wheels (built by
+# scripts\build_wheelhouse.py), so a fresh install needs no PyPI access: pip
+# runs with --no-index and the same hashes. A missing or unusable wheelhouse
+# (a source zip, an older Setup) falls back to the internet install.
 # Run pip in its own process with a heartbeat like PostgreSQL's, so a slow
 # download never looks like a hang. --timeout/--retries make a dead
 # connection end in an error; the hard cap stops anything else that sticks.
 # pip's own output goes to logs\pip-install-*.log (shown here on failure).
-$pipStamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$pipOut = Join-Path $LogsDir "pip-install-$pipStamp.log"
-$pipErr = Join-Path $LogsDir "pip-install-$pipStamp.err.log"
 $pipLock = Join-Path $BackendDir "requirements.lock"
-$pipArgs = "-m pip install --disable-pip-version-check --no-input --progress-bar off --timeout 60 --retries 5 --require-hashes -r `"$pipLock`""
-$pipMaxSeconds = 45 * 60
-$pipStart = Get-Date
-$pipProc = Start-Process -FilePath $VenvPy -ArgumentList $pipArgs -NoNewWindow -PassThru -RedirectStandardOutput $pipOut -RedirectStandardError $pipErr
-$null = $pipProc.Handle
-$nextBeat = 30
-while (-not $pipProc.WaitForExit(1000)) {
-    $elapsed = [int]((Get-Date) - $pipStart).TotalSeconds
-    if ($elapsed -ge $pipMaxSeconds) {
-        try { $pipProc.Kill() } catch { }
-        Fail "Python packages did not finish installing in $([int]($pipMaxSeconds / 60)) minutes. Check the internet connection, then run Setup again. pip's output is in $pipOut."
+$wheelDir = Join-Path $SourceDir "wheels"
+$haveWheels = $false
+if (Test-Path -LiteralPath $wheelDir) {
+    $haveWheels = $null -ne (Get-ChildItem -LiteralPath $wheelDir -Filter "*.whl" -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+function Invoke-PipLockInstall([string]$Mode) {
+    # $Mode "bundled": no network, wheels from $wheelDir. "online": PyPI.
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $out = Join-Path $LogsDir "pip-install-$stamp-$Mode.log"
+    $err = Join-Path $LogsDir "pip-install-$stamp-$Mode.err.log"
+    $pipArgs = "-m pip install --disable-pip-version-check --no-input --progress-bar off --require-hashes -r `"$pipLock`""
+    if ($Mode -eq "bundled") {
+        $pipArgs += " --only-binary=:all: --no-index --find-links `"$wheelDir`""
+    } else {
+        $pipArgs += " --timeout 60 --retries 5"
     }
-    if ($elapsed -ge $nextBeat) {
-        Info ("still installing Python packages ({0}:{1:00} elapsed)" -f [int][math]::Floor($elapsed / 60), ($elapsed % 60))
-        $nextBeat += 30
+    $maxSeconds = 45 * 60
+    $start = Get-Date
+    $proc = Start-Process -FilePath $VenvPy -ArgumentList $pipArgs -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $proc.Handle
+    $nextBeat = 30
+    while (-not $proc.WaitForExit(1000)) {
+        $elapsed = [int]((Get-Date) - $start).TotalSeconds
+        if ($elapsed -ge $maxSeconds) {
+            try { $proc.Kill() } catch { }
+            Fail "Python packages did not finish installing in $([int]($maxSeconds / 60)) minutes. Check the internet connection, then run Setup again. pip's output is in $out."
+        }
+        if ($elapsed -ge $nextBeat) {
+            Info ("still installing Python packages ({0}:{1:00} elapsed)" -f [int][math]::Floor($elapsed / 60), ($elapsed % 60))
+            $nextBeat += 30
+        }
+    }
+    return [pscustomobject]@{ Rc = $proc.ExitCode; Out = $out; Err = $err }
+}
+$pipRes = $null
+if ($haveWheels) {
+    Info "installing the Python packages from the copy bundled with Setup (no download)"
+    $pipRes = Invoke-PipLockInstall "bundled"
+    if ($pipRes.Rc -ne 0) {
+        Warn "BUNDLED PACKAGE FAILURE - HASH MISMATCH POSSIBLE: check $($pipRes.Out) and $($pipRes.Err) before the online fallback; a hash mismatch means the supplied package is not trusted."
+        Warn "The bundled Python packages did not install (pip exit $($pipRes.Rc)). Trying the hash-pinned internet install instead."
+        $pipRes = $null
     }
 }
-$pipRc = $pipProc.ExitCode
+if (-not $haveWheels) {
+    Warn "Bundled Python packages are missing; no local wheel hashes were checked (HASH MISMATCH cannot be ruled out). Using the hash-pinned internet install."
+}
+if (-not $pipRes) { $pipRes = Invoke-PipLockInstall "online" }
+$pipRc = $pipRes.Rc
 if ($pipRc -ne 0) {
-    foreach ($f in @($pipErr, $pipOut)) {
+    foreach ($f in @($pipRes.Err, $pipRes.Out)) {
         if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) {
             Warn "pip output ($f), last lines:"
             Get-Content $f -Tail 25 | ForEach-Object { Info $_ }
         }
     }
-    Fail "pip install failed ($pipRc). Full output: $pipOut"
+    Fail "pip install failed ($pipRc). Full output: $($pipRes.Out)"
 }
 # Compile now: a -ServiceUser account can't write __pycache__ in backend\.
 Invoke-VenvPy -m compileall -q (Join-Path $BackendDir "app") | Out-Null
@@ -1374,9 +1434,23 @@ if ($script:PathMappingsWritten.Count -gt 0) {
     $summary.Add("Network drives mapped for the services (so Radarr, Sonarr and Lidarr files are found):")
     foreach ($m in $script:PathMappingsWritten) { $summary.Add("  $m") }
 }
-# A key saved later in Admin > Metadata lives in the database, so only a
-# fresh install can tell for sure that there is none yet.
-if (-not $IsUpgrade -and -not (Get-EnvValue "TMDB_API_KEY")) {
+# A key saved later in Admin > Metadata lives in the database, so .env alone
+# can only answer on a fresh install. On a rerun or upgrade ask the backend
+# (it reads both). If it cannot answer, .env decides (Resolve-TmdbMissing), so a
+# missing key still gets its line rather than the line vanishing.
+$tmdbStatus = $null
+if ($IsUpgrade) {
+    try {
+        $env:PYTHONPATH = $BackendDir
+        Push-Location $BackendDir
+        try {
+            $tmdbStatus = @(Invoke-VenvPy -m app.cli tmdb-key-status 2>$null)
+            if ($LASTEXITCODE -ne 0) { $tmdbStatus = $null }
+        } finally { Pop-Location }
+    } catch { $tmdbStatus = $null }
+}
+$tmdbMissing = Resolve-TmdbMissing $tmdbStatus (Get-EnvValue "TMDB_API_KEY")
+if ($tmdbMissing) {
     $summary.Add("")
     $summary.Add("Next: add a free TMDB key for movie and show posters and descriptions.")
     $summary.Add("  Sign in, then Admin > Metadata. It walks you through getting one.")

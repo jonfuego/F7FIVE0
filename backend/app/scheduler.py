@@ -13,12 +13,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.schedulers.base import STATE_RUNNING
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import settings
 from app.db import SessionLocal, db_session
 from app.services import (
-    arr_settings, library_folders, live_hub, nas_auth, scan_library, scan_music_videos, scan_status, sync, updates,
+    arr_settings, folder_base_report, library_folders, live_hub, nas_auth, scan_library, scan_music_videos, scan_status,
+    sync, updates,
 )
 
 
@@ -27,7 +29,7 @@ log = logging.getLogger("f7five0.scheduler")
 _scheduler: Optional[BackgroundScheduler] = None
 
 # Job id constants so we can add/remove idempotently.
-JOB_FULL_SYNC = "arr_full_sync"
+JOB_PASS_WATCHDOG = "folder_scan_watchdog"
 JOB_MUSIC_VIDEOS_SCAN = "music_videos_scan"
 JOB_FOLDER_SCAN = "folder_scan"
 JOB_AUDIO_ANALYSIS = "audio_analysis"
@@ -61,13 +63,29 @@ MOVIE_GENRES_PAUSE_SEC = 0.25
 # Gap after each artist the bio backfill asks Wikidata and Wikipedia about.
 ARTIST_BIOS_PAUSE_SEC = 0.5
 
-# One folder scan at a time in this process: the periodic job, the ad hoc job
-# (Admin, folder save) and a manual start can all be queued together.
-_folder_scan_lock = threading.Lock()
+# One pass at a time in this process. `run_pass` is the ONLY owner of this lock
+# (the queue worker and the synchronous compat wrappers both call it, and no
+# caller may hold it), so a direct call and the worker can never overlap and
+# nothing re-takes it from inside.
+_exec_lock = threading.Lock()
 
-# One *arr sync at a time in this process: the 5-minute job, Admin's buttons
-# and a key save can all be queued together.
-_arr_sync_lock = threading.Lock()
+# The pending-request state. One Condition guards all of it (its lock is the
+# only lock that protects queue state; it is never held while a pass runs and
+# never nested with _exec_lock or the organizer lock).
+_cond = threading.Condition()
+_all_mode: Optional[str] = None          # None | "details" | "full"
+_lib_mode: dict = {}                     # library -> "details" | "full"
+_refresh: set = set()                    # {(app, arr_id)} from webhooks
+_broad_details: set[str] = set()          # named requests for all details, not just webhook IDs
+_stop = False
+_worker: Optional[threading.Thread] = None
+_busy = False                            # informational only, never read to dispatch
+
+_MODE_RANK = {None: 0, "details": 1, "full": 2}
+SCAN_LIBRARIES = ("movies", "tv", "music", "podcasts")
+ARR_LIBRARIES = ("movies", "tv", "music")
+LIBRARY_APP = {"movies": "radarr", "tv": "sonarr", "music": "lidarr"}
+ORGANIZER_WAIT_SEC = 60
 
 # One artist art auto-fill run at a time, even if a queued run starts while
 # the previous one is still walking artists.
@@ -99,49 +117,60 @@ def _arr_status(fn, *args, **kwargs) -> None:
         db.close()
 
 
-def _run_full_sync(apps: Optional[list] = None) -> None:
-    """Scheduler-invoked wrapper around sync.full_sync. Owns its own session.
-    `apps` limits the pass to those apps (Admin's per-app buttons); none means
-    every app that has a key. The status (`arr_sync_status`) is written along
-    the way, so Admin shows the sync running, per app, and how it ended."""
-    names = [a for a in (apps or arr_settings.APPS) if arr_settings.configured(a)]
-    if not _arr_sync_lock.acquire(blocking=False):
-        log.info("an *arr sync is already running; skipping this one")
-        return
+def _arr_details_body(names: list, refresh: Optional[dict[str, set[int]]] = None) -> None:
+    """The *arr details stage for these apps. Owns its own sessions and writes
+    the *arr sync status (`arr_sync_status`) along the way. Only `run_pass`
+    calls it, under the pass lock, so it never overlaps a scan."""
     stats = None
     error = None
+    if not names:
+        return
+    _arr_status(scan_status.arr_begin, names, force=True)
+
+    def progress(app, state, synced, errors, err, counts=None, warning=None):
+        _arr_status(scan_status.arr_set_app, app, state, synced, errors, err, counts, warning=warning)
+
     try:
-        if not names:
-            if apps:
-                # Asked for apps that have no key any more: close the record
-                # Admin's button opened, so it does not stay "running".
-                _arr_status(scan_status.arr_finish)
-            return
-        _arr_status(scan_status.arr_begin, names, force=True)
-
-        def progress(app, state, synced, errors, err, counts=None):
-            _arr_status(scan_status.arr_set_app, app, state, synced, errors, err, counts)
-
+        # full_sync commits as it goes (a batch at a time), so the rows show
+        # up while an app runs and a failure keeps what was saved. Do not
+        # wrap the pass in one commit-on-exit block.
+        db = SessionLocal()
         try:
-            # full_sync commits as it goes (a batch at a time), so the rows show
-            # up while an app runs and a failure keeps what was saved. Do not
-            # wrap the pass in one commit-on-exit block.
-            db = SessionLocal()
-            try:
-                stats = sync.full_sync(db, only=names, on_progress=progress)
-                db.commit()
-            finally:
-                db.close()
-        except Exception as exc:
-            log.exception("scheduled full_sync raised")
-            error = f"The sync stopped: {exc}"
-        _arr_status(scan_status.arr_finish, error)
-    finally:
-        _arr_sync_lock.release()
+            stats = sync.full_sync(db, only=names, on_progress=progress, refresh=refresh)
+            db.commit()
+        finally:
+            db.close()
+    except Exception as exc:
+        log.exception("*arr details stage raised")
+        error = f"The sync stopped: {exc}"
+    if stats is not None:
+        # What each app left alone (deferred, refused, merge alias not used), for Admin. Only an app that ended
+        # `done` and ran a full pass says anything new: one that went away keeps its last list, and a webhook
+        # refresh of named items does not see the rest of the app's records.
+        for app in sorted(stats.apps_ok - set(refresh or {})):
+            _arr_status(scan_status.arr_set_left_alone, app, [i for i in stats.left_alone if i["app"] == app])
+    _arr_status(scan_status.arr_finish, error)
     # The session has committed; the rows are visible to the enrichment jobs.
     sync.schedule_pending_enrichment(stats)
-    # Sync collections after *arr sync commits new movies.
+    # Sync collections after the details stage commits new movies.
     trigger_collections_sync(delay_sec=ENRICH_DELAY_SEC)
+
+
+def _run_full_sync(apps: Optional[list] = None) -> None:
+    """Synchronous compatibility entry for tests and the CLI: a details-only
+    pass for these apps' libraries (none = every app that has a key), run now
+    through `run_pass`. Production code calls `request_pass`."""
+    names = [a for a in (apps or arr_settings.APPS) if arr_settings.configured(a)]
+    libs = [lib for lib, app in LIBRARY_APP.items() if app in names]
+    if not libs:
+        if apps:
+            # Asked for apps that have no key any more: close the record
+            # Admin's button opened, so it does not stay "running".
+            _arr_status(scan_status.arr_finish)
+        return
+    batch = _Batch(all_mode=None, lib_mode={lib: "details" for lib in libs}, refresh=set())
+    if run_pass(batch) == "deferred":
+        log.warning("an organizer run is active; skipping the *arr sync")
 
 
 def _run_music_videos_scan() -> None:
@@ -255,24 +284,94 @@ def _scan_folders(only: Optional[list] = None) -> bool:
 
 
 def _run_folder_scan(only: Optional[list] = None) -> None:
-    """Scan the libraries that have no *arr (movies / TV / music folders),
-    then the music-videos folder when one is configured (not when `only`
-    names libraries: that is Admin's per-library button, and music videos have
-    their own). Finally kick off one
-    low-priority audio-analysis step so new music gets loudness / waveform /
-    similarity filled in without an operator running the CLI."""
-    from app.services.organizer import is_organizer_running
-    if is_organizer_running():
+    """Synchronous compatibility entry for tests and the CLI: a full pass (folder
+    scan, then *arr details when an app is set) for `only` (none = every
+    library), run now through `run_pass`, then the music-videos scan when it
+    applies. Production code calls `request_pass`."""
+    if only:
+        batch = _Batch(all_mode=None, lib_mode={lib: "full" for lib in only}, refresh=set())
+    else:
+        batch = _Batch(all_mode="full", lib_mode={}, refresh=set())
+    if run_pass(batch) == "deferred":
         log.warning("an organizer run is active; skipping folder scan")
-        return
-    if not _folder_scan_lock.acquire(blocking=False):
-        log.info("a folder scan is already running; skipping this one")
-        return
-    try:
-        has_music_videos = _scan_folders(only)
-    finally:
-        _folder_scan_lock.release()
-    if has_music_videos:
+
+
+def _effective_modes(all_mode: Optional[str], lib_mode: dict) -> dict:
+    """Per library, the stronger of its own request and the all-libraries one
+    (`full` beats `details`; nothing is ever lowered). Podcasts and music videos
+    have no details stage: they run only for `full`. Libraries with neither
+    request are absent."""
+    out: dict = {}
+    for lib in ARR_LIBRARIES + ("podcasts", "music_videos"):
+        mode = max(lib_mode.get(lib), all_mode, key=lambda m: _MODE_RANK[m])
+        if lib in ("podcasts", "music_videos"):
+            if mode == "full":
+                out[lib] = "full"
+        elif mode is not None:
+            out[lib] = mode
+    return out
+
+
+class _Batch:
+    """What the worker took from the pending state: the raw request union (kept
+    so a deferred batch can be merged back unchanged), not yet resolved."""
+
+    def __init__(self, all_mode: Optional[str], lib_mode: dict, refresh: set, broad_details=()) -> None:
+        self.all_mode = all_mode
+        self.lib_mode = dict(lib_mode)
+        self.refresh = set(refresh)
+        self.broad_details = set(broad_details)
+
+    def modes(self) -> dict:
+        return _effective_modes(self.all_mode, self.lib_mode)
+
+
+def _pass_seam(name: str) -> None:
+    """Test hook: a no-op unless a test replaces `_seam_hook`. Called with NO
+    lock held, at before_take, after_take, mid_pass, after_pass_before_recheck
+    and after_wait, so a test can inject a request at exactly those points."""
+    hook = _seam_hook
+    if hook is not None:
+        hook(name)
+
+
+_seam_hook = None
+
+
+def _execute_batch(batch: "_Batch") -> None:
+    """Run one batch: the folder scan for the libraries asked `full`, then the
+    *arr details for the keyed libraries asked `full` or `details`, then the
+    music-videos scan, the live-hub event and the audio-analysis re-arm. Only
+    `run_pass` calls this, holding the pass lock and the organizer lock."""
+    modes = batch.modes()
+    scan_libs = [lib for lib in SCAN_LIBRARIES if modes.get(lib) == "full"]
+    has_music_videos = False
+    if batch.all_mode == "full":
+        has_music_videos = _scan_folders(None)
+    elif scan_libs:
+        has_music_videos = _scan_folders(scan_libs)
+    _pass_seam("mid_pass")
+    apps = [LIBRARY_APP[lib] for lib in ARR_LIBRARIES
+            if lib in modes and arr_settings.configured(LIBRARY_APP[lib])]
+    if apps:
+        # A broad request still needs its full details stage when it coalesces
+        # with a webhook for the same library.
+        targeted: dict[str, set[int]] = {}
+        if batch.all_mode is None:
+            for lib, app in LIBRARY_APP.items():
+                if lib not in batch.broad_details:
+                    ids = {arr_id for source, arr_id in batch.refresh if source == app}
+                    if ids:
+                        targeted[app] = ids
+        if targeted:
+            _arr_details_body(apps, targeted)
+        else:
+            _arr_details_body(apps)
+    adoption_kinds = [kind for kind in scan_libs if kind in folder_base_report.MEDIA_KINDS]
+    if adoption_kinds:
+        with SessionLocal() as db:
+            folder_base_report.finish(db, adoption_kinds)
+    if has_music_videos or modes.get("music_videos") == "full":
         _run_music_videos_scan()
     # One harmless real live-channel event, proving the hub end to end: the
     # library scan finished. Connected web/app clients can refresh instead of
@@ -282,10 +381,178 @@ def _run_folder_scan(only: Optional[list] = None) -> None:
         live_hub.publish("library.scan_finished", {"music_videos": has_music_videos})
     except Exception:
         log.exception("publishing library.scan_finished raised")
-    # Audio analysis runs AFTER the scan so freshly imported tracks are in the
-    # working set. It only ever processes one track per step and reschedules
-    # itself, so it stays low-priority and never blocks the scan path.
-    _kick_audio_analysis()
+    # Catch newly imported tracks even when there were no fold commits.
+    if "music" in modes:
+        _kick_audio_analysis()
+
+
+def run_pass(batch: "_Batch") -> str:
+    """The ONLY function that takes the pass lock and the organizer lock. It
+    holds the organizer lock for the whole pass (taking it IS the check, so an
+    organizer run cannot start between a check and the scan). Returns "done",
+    or "deferred" when the organizer holds its lock: nothing ran and the caller
+    keeps the batch. Every exception from the pass is caught and logged."""
+    from app.services import organizer
+    with _exec_lock:
+        if not organizer.try_take_lock():
+            return "deferred"
+        try:
+            _execute_batch(batch)
+        except Exception:
+            log.exception("library pass raised")
+        finally:
+            organizer.release_lock()
+    return "done"
+
+
+# ---------------------------------------------------------------------------
+# The request queue: one long-lived worker runs every pass
+# ---------------------------------------------------------------------------
+def request_pass(only: Optional[list] = None, mode: str = "full", refresh=()) -> None:
+    """Ask for a library pass. A request only merges into the pending union and
+    wakes the worker; it is accepted the moment it is in the union and is never
+    withdrawn, whatever happens to the worker. `only=None` means every library
+    and carries its own mode; a library's effective mode is the stronger of its
+    own and the all-libraries one, taken when the worker takes the batch."""
+    global _all_mode
+    if mode not in ("details", "full"):
+        raise ValueError(f"unknown pass mode: {mode!r}")
+    refresh = {tuple(pair) for pair in refresh}
+    targeted_apps = {app for app, _ in refresh}
+    with _cond:
+        if only is None:
+            _all_mode = max(_all_mode, mode, key=lambda m: _MODE_RANK[m])
+        else:
+            for name in only:
+                _lib_mode[name] = max(_lib_mode.get(name), mode, key=lambda m: _MODE_RANK[m])
+                if name in LIBRARY_APP and LIBRARY_APP[name] not in targeted_apps:
+                    _broad_details.add(name)
+        _refresh.update(refresh)
+        _cond.notify_all()
+    ensure_worker()
+
+
+def _has_pending() -> bool:
+    return _all_mode is not None or bool(_lib_mode) or bool(_refresh)
+
+
+def _take_pending() -> "_Batch":
+    """Swap the pending union for an empty one. Caller holds `_cond`."""
+    global _all_mode
+    batch = _Batch(_all_mode, _lib_mode, _refresh, _broad_details)
+    _all_mode = None
+    _lib_mode.clear()
+    _refresh.clear()
+    _broad_details.clear()
+    return batch
+
+
+def _merge_back(batch: "_Batch") -> None:
+    """Put a batch the pass did not run back into the pending union. Caller
+    holds `_cond`. Modes only rise, so anything requested meanwhile is kept."""
+    global _all_mode
+    _all_mode = max(_all_mode, batch.all_mode, key=lambda m: _MODE_RANK[m])
+    for name, mode in batch.lib_mode.items():
+        _lib_mode[name] = max(_lib_mode.get(name), mode, key=lambda m: _MODE_RANK[m])
+    _refresh.update(batch.refresh)
+    _broad_details.update(batch.broad_details)
+
+
+def _worker_loop() -> None:
+    global _busy
+    from app.services.organizer import is_organizer_running
+    while True:
+        _pass_seam("before_take")
+        waited = False
+        with _cond:
+            while True:
+                if _stop:
+                    _busy = False
+                    return
+                if not _has_pending():
+                    _busy = False
+                    _cond.wait()
+                    waited = True
+                    continue
+                if is_organizer_running():
+                    # Leave the union intact; a new request wakes us, we look
+                    # again and wait again. No retry job, nothing to duplicate.
+                    _busy = False
+                    _cond.wait(timeout=ORGANIZER_WAIT_SEC)
+                    waited = True
+                    continue
+                batch = _take_pending()
+                _busy = True
+                break
+        if waited:
+            _pass_seam("after_wait")
+        _pass_seam("after_take")
+        outcome = "done"
+        try:
+            outcome = run_pass(batch)
+        except Exception:
+            log.exception("library pass raised")
+        with _cond:
+            _busy = False
+        if outcome == "deferred":
+            with _cond:
+                _merge_back(batch)
+                _cond.wait(timeout=ORGANIZER_WAIT_SEC)
+        _pass_seam("after_pass_before_recheck")
+
+
+def ensure_worker() -> None:
+    """Start the worker if it is missing or dead. A failed start loses nothing:
+    the pending union is untouched and the next request, the 60 s watchdog or
+    the heartbeat tries again."""
+    global _worker, _stop
+    with _cond:
+        if _stop:
+            return
+        if _worker is not None and _worker.is_alive():
+            return
+        try:
+            t = threading.Thread(target=_worker_loop, name="library-pass-worker", daemon=True)
+            t.start()
+            _worker = t
+        except Exception:
+            _worker = None
+            log.exception("could not start the library pass worker; will retry")
+
+
+def pass_in_progress() -> bool:
+    """True while a library pass is running or the worker has taken a batch and
+    is about to run it. The organizer endpoints refuse (409 scan_running) then,
+    because the pass holds the organizer lock for its whole length."""
+    return _exec_lock.locked() or _busy
+
+
+def stop_worker() -> None:
+    """Ask the worker to end (shutdown). A pass in flight is not interrupted."""
+    global _stop
+    with _cond:
+        _stop = True
+        _cond.notify_all()
+
+
+def reset_queue_for_tests() -> None:
+    """Test helper: stop any worker, wait for it, and clear all queue state."""
+    global _all_mode, _stop, _worker, _busy, _seam_hook
+    with _cond:
+        _stop = True
+        _cond.notify_all()
+        t = _worker
+    if t is not None and t.is_alive():
+        t.join(timeout=30)
+    with _cond:
+        _all_mode = None
+        _lib_mode.clear()
+        _refresh.clear()
+        _broad_details.clear()
+        _stop = False
+        _worker = None
+        _busy = False
+    _seam_hook = None
 
 
 def _run_update_check() -> None:
@@ -516,11 +783,11 @@ def _run_audio_analysis_step() -> None:
     """Analyze ONE un-analyzed track, then reschedule the next step.
 
     Low-priority, strictly one track at a time: the job finds the first track
-    with no `track_audio_analysis` row, runs the SHARED analysis engine on it
+    without a stamped analysis row, runs the SHARED analysis engine on it
     (the same `services.audio_analysis` code the `analyze-audio` CLI uses),
     recomputes that track's album gain and similarity edges, commits, and
     queues the next step a short delay later. When nothing is left it stops, so
-    an idle library costs nothing. A later folder scan re-arms it for new music.
+    an idle library costs nothing. Music passes and track fold commits re-arm it.
     """
     try:
         from app.services import audio_analysis as aa
@@ -529,8 +796,30 @@ def _run_audio_analysis_step() -> None:
             if not pending:
                 log.info("audio analysis: nothing to do")
                 return
-            tid = pending[0]
-            status = aa.analyze_track(db, tid)
+            # `pending` only holds tracks with a ready file. One can still come
+            # back `no_file` (its path is outside the library roots); that writes
+            # nothing and costs no ffmpeg, so step past it to the next track in
+            # the same run instead of retrying it forever. It stays eligible for
+            # the next re-arm.
+            tid = status = None
+            for candidate in pending:
+                try:
+                    status = aa.analyze_track(db, candidate)
+                except Exception:
+                    # A crash while analyzing this track counts as one failure against it (see
+                    # MAX_ANALYSIS_FAILURES), so a file that always blows up is skipped after three
+                    # tries instead of stopping the walk on every re-arm.
+                    log.exception("audio analysis: track %s raised", candidate)
+                    db.rollback()
+                    aa.record_failure(db, candidate)
+                    status = aa.STATUS_FAILED
+                if status != aa.STATUS_NO_FILE:
+                    tid = candidate
+                    break
+            if tid is None:
+                log.info("audio analysis: %d track(s) wait for a readable file",
+                         len(pending))
+                return
             db.commit()
             if status == aa.STATUS_ANALYZED:
                 aa.recompute_album_gains(db, [tid])
@@ -590,20 +879,12 @@ def start() -> BackgroundScheduler:
         return _scheduler
 
     sched = BackgroundScheduler(timezone="UTC")
-    sched.add_job(
-        _run_full_sync,
-        trigger=IntervalTrigger(minutes=5),
-        id=JOB_FULL_SYNC,
-        name="*arr full sync",
-        max_instances=1,           # never stack two syncs
-        coalesce=True,             # collapse missed fires
-        replace_existing=True,
-        next_run_time=None,        # don't kick one off immediately on boot
-    )
     # Always registered: folders can be added from Admin > Library folders
-    # after start, and a pass with nothing configured does nothing.
+    # after start, and a pass with nothing configured does nothing. The
+    # heartbeat only asks for a pass; the one worker runs it (no 5-minute *arr
+    # job any more: the *arr details are the second stage of every pass).
     sched.add_job(
-        _run_folder_scan,
+        _heartbeat,
         trigger=IntervalTrigger(minutes=max(5, settings.folder_scan_interval_minutes)),
         id=JOB_FOLDER_SCAN,
         name="library folder scan",
@@ -613,6 +894,16 @@ def start() -> BackgroundScheduler:
         # First pass shortly after boot so a fresh install fills up
         # without waiting a full interval.
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
+    )
+    # Retries a worker that died or never started; touches nothing else.
+    sched.add_job(
+        ensure_worker,
+        trigger=IntervalTrigger(seconds=60),
+        id=JOB_PASS_WATCHDOG,
+        name="library pass worker watchdog",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
     )
     # UPDATE_CHECK_ENABLED=false (Setup's "Check GitHub for updates" box left
     # clear) means no scheduled call to GitHub at all. Admin > Updates still
@@ -724,7 +1015,12 @@ def start() -> BackgroundScheduler:
         )
     sched.start()
     _scheduler = sched
-    log.info("scheduler started (full_sync every 5 minutes)")
+    with _cond:
+        global _stop
+        _stop = False
+    ensure_worker()
+    log.info("scheduler started (library pass every %d minutes)",
+             max(5, settings.folder_scan_interval_minutes))
     return sched
 
 
@@ -732,6 +1028,7 @@ def shutdown(wait: bool = False) -> None:
     global _scheduler
     if _scheduler is None:
         return
+    stop_worker()
     try:
         _scheduler.shutdown(wait=wait)
     except Exception:
@@ -740,37 +1037,54 @@ def shutdown(wait: bool = False) -> None:
     log.info("scheduler stopped")
 
 
+def _heartbeat() -> None:
+    """The scheduled pass: ask for every library, full, and make sure a worker
+    exists to run it."""
+    request_pass(None, "full")
+
+
+def folder_scan_schedule() -> tuple[datetime, int] | None:
+    """Read the active periodic heartbeat, not a pending request or a retry."""
+    sched = _scheduler
+    if sched is None or sched.state != STATE_RUNNING:
+        return None
+    job = sched.get_job(JOB_FOLDER_SCAN)
+    if job is None or job.func is not _heartbeat or not isinstance(job.trigger, IntervalTrigger):
+        return None
+    next_run = job.next_run_time
+    if next_run is None:
+        return None
+    return next_run, int(job.trigger.interval.total_seconds() / 60)
+
+
 def trigger_full_sync_now() -> None:
-    """Fire a full sync immediately (out of band). Useful for admin endpoints."""
+    """Ask for a full pass of every library (folder scan, then *arr details)."""
     if _scheduler is None:
         log.warning("trigger_full_sync_now called but scheduler not started")
         return
-    _scheduler.add_job(_run_full_sync, id=f"{JOB_FULL_SYNC}_adhoc", replace_existing=True)
-    _scheduler.add_job(_run_folder_scan, id=f"{JOB_FOLDER_SCAN}_adhoc", replace_existing=True)
+    request_pass(None, "full")
 
 
 def trigger_folder_scan_now(only: Optional[list] = None) -> None:
     """Scan the library folders now (after Admin > Library folders changes, or
-    from Admin > Scans). `only` names the libraries; none scans them all."""
+    from Admin > Scans). `only` names the libraries; none scans them all. It
+    only adds to the pending union: nothing is replaced, so two triggers for
+    different libraries both run."""
     if _scheduler is None:
         log.warning("trigger_folder_scan_now called but scheduler not started")
         return
-    _scheduler.add_job(
-        _run_folder_scan, args=[list(only)] if only else None,
-        id=f"{JOB_FOLDER_SCAN}_adhoc", replace_existing=True,
-    )
+    request_pass(list(only) if only else None, "full")
 
 
 def trigger_arr_sync_now(apps: list) -> None:
-    """Sync just these *arr apps now (Admin > Scans). Unlike
-    `trigger_full_sync_now` this does not also start a folder scan: Admin
-    starts each scan on its own."""
+    """Get just these *arr apps' details now (Admin > Scans): a details-only
+    pass for their libraries. It never starts a folder scan of its own."""
     if _scheduler is None:
         log.warning("trigger_arr_sync_now called but scheduler not started")
         return
-    _scheduler.add_job(
-        _run_full_sync, args=[list(apps)], id=f"{JOB_FULL_SYNC}_adhoc", replace_existing=True,
-    )
+    libs = [lib for lib, app in LIBRARY_APP.items() if app in apps]
+    if libs:
+        request_pass(libs, "details")
 
 
 def trigger_music_videos_scan_now() -> None:
@@ -930,6 +1244,22 @@ def queue_bulk_action(action: str, kind: str, ids: list, params: Optional[dict] 
     return True
 
 
+def _record_preview_abort(db, library_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """A preview that lost the race to a library pass leaves a visible failed
+    journal (no items) instead of vanishing after its 202."""
+    try:
+        from app.models.organizer import OrganizerJournal
+        db.add(OrganizerJournal(
+            library_id=library_id, state="failed", item_count=0, created_by=user_id,
+            error="Preview not started: a library scan was running. Nothing was changed. "
+                  "Start it again when the scan has finished.",
+        ))
+        db.commit()
+    except Exception:
+        log.exception("could not record the aborted organizer preview")
+        db.rollback()
+
+
 def _run_organizer_preview(library_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Scheduler-invoked preview pass for a library. Writes a journal with
     proposed changes. Does not touch any file on disk."""
@@ -937,8 +1267,9 @@ def _run_organizer_preview(library_id: uuid.UUID, user_id: uuid.UUID) -> None:
         db = SessionLocal()
         try:
             from app.services import scan_status as ss
-            if ss.is_running(db) or ss.arr_is_running(db):
+            if ss.is_running(db) or ss.arr_is_running(db) or pass_in_progress():
                 log.warning("organizer preview aborted: scan running")
+                _record_preview_abort(db, library_id, user_id)
                 return
             from app.services.organizer import preview
             preview(db, library_id, user_id)
