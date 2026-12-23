@@ -13,13 +13,39 @@ function New-TempFolder {
     return $root
 }
 
-# Takes a locked fixture back and deletes it.
+# Takes a locked fixture back and deletes it. A file locked by Set-PrivateAcl keeps a protected DACL
+# that a "grant (OI)(CI)" on the folder does not reach, so each entry is first reset to inherit from its
+# parent (the owner may always do that), and the folder's own rights are given back afterwards.
 function Remove-TempFolder([string]$root) {
     try {
+        & icacls $root /reset /T /C /Q 2>&1 | Out-Null
         & icacls $root /grant "$($env:USERNAME):(OI)(CI)F" /T /C /Q 2>&1 | Out-Null
         & icacls $root /remove:d "$($env:USERNAME)" /T /C /Q 2>&1 | Out-Null
     } catch { }
     try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+}
+
+# The SIDs that have an entry on a file or folder (explicit or inherited).
+function Get-FileAceSids([string]$path) {
+    return @((Get-Acl -LiteralPath $path).Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
+}
+
+# Adds an inherit-only allow entry (so the system keeps its generic bits as written; it maps them only on
+# an entry that applies to the object itself) with a generic right ("GW" GENERIC_WRITE or "GA"
+# GENERIC_ALL) for a SID on a folder.
+function Add-GenericFolderAce([string]$path, [string]$sid, [string]$right) {
+    & icacls $path /grant "*${sid}:(OI)(CI)(IO)($right)" | Out-Null
+}
+
+# A Caddy data folder as an old Setup left it: <parent>\<name>\caddy\autosave.json and a TLS key, all
+# inheriting from the parent. Returns the folder.
+function New-CaddyDataFixture([string]$parent, [string]$name = "caddy") {
+    $data = Join-Path $parent $name
+    $keyDir = Join-Path $data "caddy\certificates\acme\site"
+    New-Item -ItemType Directory -Path $keyDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $data "caddy\autosave.json") -Value '{"apps":{"http":{"note":"dummy-proxy-secret"}}}'
+    Set-Content -LiteralPath (Join-Path $keyDir "site.key") -Value "dummy-tls-private-key"
+    return $data
 }
 
 # A scratch copy of the NSSM layout under HKCU, shaped like HKLM: the key the service keys sit under

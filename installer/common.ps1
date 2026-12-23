@@ -337,8 +337,9 @@ function Test-SamePath([string]$a, [string]$b) {
 # The self-relative security descriptor of a private file or folder: owner Administrators, no
 # inheritance, Administrators and SYSTEM full control, and read for each SID in $readers. A folder's
 # entries inherit to what is created in it later (so a file written by cloudflared is private from
-# its first moment).
-function New-PrivateSecurityBytes([bool]$isDir, [string[]]$readers = @()) {
+# its first moment). $writers (Caddy's own account, for the folder Caddy stores its certificates in)
+# get modify: they can write and delete but cannot change permissions or take ownership.
+function New-PrivateSecurityBytes([bool]$isDir, [string[]]$readers = @(), [string[]]$writers = @()) {
     $admins = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
     $system = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
     if ($isDir) { $sec = New-Object System.Security.AccessControl.DirectorySecurity }
@@ -357,6 +358,12 @@ function New-PrivateSecurityBytes([bool]$isDir, [string[]]$readers = @()) {
         $rsid = New-Object System.Security.Principal.SecurityIdentifier($r)
         if ($rsid.Value -eq "S-1-5-18" -or $rsid.Value -eq "S-1-5-32-544") { continue }
         $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($rsid, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, $none, $allow)))
+    }
+    foreach ($w in $writers) {
+        if (-not $w) { continue }
+        $wsid = New-Object System.Security.Principal.SecurityIdentifier($w)
+        if ($wsid.Value -eq "S-1-5-18" -or $wsid.Value -eq "S-1-5-32-544") { continue }
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($wsid, [System.Security.AccessControl.FileSystemRights]::Modify, $inherit, $none, $allow)))
     }
     return $sec.GetSecurityDescriptorBinaryForm()
 }
@@ -390,26 +397,42 @@ function Set-PrivateAcl([string]$path, [string[]]$readers = @(), [switch]$KeepOw
 }
 
 # Read-only check of one private file or folder. One line per problem, empty when private: any
-# entry for a SID other than Administrators, SYSTEM and $readers, any deny entry, any entry that is
-# inherited, a readers entry that can write, or an owner other than Administrators or SYSTEM.
-function Get-PrivateAclProblems([string]$path, [string[]]$readers = @(), [switch]$KeepOwner) {
+# entry for a SID other than Administrators, SYSTEM, $readers and $Writers, any deny entry, any entry
+# that is inherited, a readers entry that can write (generic write and generic all count: an entry that
+# does not apply to the object itself, such as an inherit-only one, keeps its generic bits as written),
+# a writers entry that can change permissions or take ownership, or an owner other than Administrators
+# or SYSTEM. -AllowInherited is for the files under a folder whose own entries inherit (Caddy's data
+# folder: what Caddy creates there inherits the private entries, and may be owned by Caddy's account
+# when that is a $Writers SID); the folder itself is checked without it.
+function Get-PrivateAclProblems([string]$path, [string[]]$readers = @(), [switch]$KeepOwner, [string[]]$Writers = @(), [switch]$AllowInherited) {
     $problems = New-Object System.Collections.Generic.List[string]
     if (-not (Test-Path -LiteralPath $path)) { return @() }
-    $allowed = @("S-1-5-32-544", "S-1-5-18") + @($readers | Where-Object { $_ })
+    $writerSids = @($Writers | Where-Object { $_ })
+    $allowed = @("S-1-5-32-544", "S-1-5-18") + @($readers | Where-Object { $_ }) + $writerSids
+    $owners = @("S-1-5-32-544", "S-1-5-18")
+    if ($AllowInherited) { $owners = $owners + $writerSids }
     $acl = Get-Acl -LiteralPath $path
     if (-not $KeepOwner) {
         $owner = ""
         try { $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = "" }
-        if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { $problems.Add("$path : owner is $owner, not Administrators or SYSTEM") }
+        if ($owners -notcontains $owner) { $problems.Add("$path : owner is $owner, not Administrators or SYSTEM") }
     }
+    # WriteData, AppendData, Delete, ChangePermissions, TakeOwnership, GENERIC_WRITE, GENERIC_ALL
+    $writeBits = [int]([System.Security.AccessControl.FileSystemRights]"WriteData, AppendData, Delete, ChangePermissions, TakeOwnership") -bor 0x50000000
+    # ChangePermissions, TakeOwnership, GENERIC_ALL
+    $controlBits = [int]([System.Security.AccessControl.FileSystemRights]"ChangePermissions, TakeOwnership") -bor 0x10000000
     foreach ($ace in $acl.Access) {
         $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
         if ($ace.AccessControlType -ne "Allow") { $problems.Add("$path : deny entry for $sid"); continue }
-        if ($ace.IsInherited) { $problems.Add("$path : inherited entry for $sid"); continue }
+        if ($ace.IsInherited -and -not $AllowInherited) { $problems.Add("$path : inherited entry for $sid"); continue }
         if ($allowed -notcontains $sid) { $problems.Add("$path : $sid can reach it"); continue }
+        $rights = [int]$ace.FileSystemRights
+        if ($writerSids -contains $sid) {
+            if (($rights -band $controlBits) -ne 0) { $problems.Add("$path : $sid can change its permissions or owner") }
+            continue
+        }
         $isReader = ($sid -ne "S-1-5-32-544" -and $sid -ne "S-1-5-18")
-        $writeBits = [System.Security.AccessControl.FileSystemRights]"WriteData, AppendData, Delete, ChangePermissions, TakeOwnership"
-        if ($isReader -and (($ace.FileSystemRights -band $writeBits) -ne 0)) { $problems.Add("$path : $sid can write it") }
+        if ($isReader -and (($rights -band $writeBits) -ne 0)) { $problems.Add("$path : $sid can write it") }
     }
     return @($problems)
 }
@@ -442,13 +465,15 @@ function Close-Pins($pins) { foreach ($p in $pins) { $p.Dispose() } }
 # a link, a hard-linked file or a path that is not where it should be refuses the whole run before
 # one change. Phase 2 changes the security of each pinned handle after re-reading on that same handle
 # what it is. Phase 3 pins names that appeared in between (at most 3 walks). Never uses icacls /T or
-# a path-based security call. $BetweenPhases is a test hook that runs after phase 1.
-function Protect-CloudflaredDir([string]$Dir, [scriptblock]$BetweenPhases = $null, [switch]$KeepOwner, [string[]]$Readers = @()) {
+# a path-based security call. $BetweenPhases is a test hook that runs after phase 1. $Writers (modify,
+# inherited) is for Caddy's data folder, where Caddy's own account must keep writing; see
+# Protect-CaddyDataDir.
+function Protect-CloudflaredDir([string]$Dir, [scriptblock]$BetweenPhases = $null, [switch]$KeepOwner, [string[]]$Readers = @(), [string[]]$Writers = @()) {
     Initialize-F7Acl
     $Dir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
     $parent = Split-Path -Parent $Dir
     if (-not (Test-Path -LiteralPath $Dir)) {
-        $sdBytes = New-PrivateSecurityBytes $true $Readers
+        $sdBytes = New-PrivateSecurityBytes $true $Readers $Writers
         $dirSec = New-Object System.Security.AccessControl.DirectorySecurity
         $dirSec.SetSecurityDescriptorBinaryForm($sdBytes)
         $created = $false
@@ -481,7 +506,7 @@ function Protect-CloudflaredDir([string]$Dir, [scriptblock]$BetweenPhases = $nul
                 [F7Acl]::Refresh($p)
                 $after = "{0}|{1}|{2}|{3}|{4}" -f $p.IsReparse, $p.Links, $p.VolumeSerial, $p.FileId, (Get-PinnedFinalPath $p)
                 if ($before -ne $after) { Fail "$($p.Path) changed while it was being checked; nothing more was changed" }
-                [F7Acl]::Apply($p, $info, (New-PrivateSecurityBytes $p.IsDirectory $Readers))
+                [F7Acl]::Apply($p, $info, (New-PrivateSecurityBytes $p.IsDirectory $Readers $Writers))
                 $done[$p.Path.ToLowerInvariant()] = $true
             }
             # Phase 3: names that appeared since phase 1.
@@ -502,15 +527,17 @@ function Protect-CloudflaredDir([string]$Dir, [scriptblock]$BetweenPhases = $nul
 
 # Read-only: one line per problem under <Dir> (links, hard-linked files, and every entry that is not
 # private), empty when the folder and everything in it is private. Never follows a link.
-function Get-CloudflaredDirProblems([string]$Dir, [switch]$KeepOwner, [string[]]$Readers = @()) {
+function Get-CloudflaredDirProblems([string]$Dir, [switch]$KeepOwner, [string[]]$Readers = @(), [string[]]$Writers = @(), [switch]$AllowInheritedBelow) {
     $problems = New-Object System.Collections.Generic.List[string]
     if (-not (Test-Path -LiteralPath $Dir)) { return @() }
     Initialize-F7Acl
     $pins = New-Object System.Collections.ArrayList
+    $rootFull = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
     try {
-        Add-PinnedEntry ([IO.Path]::GetFullPath($Dir).TrimEnd('\')) $pins @{} $problems $false
+        Add-PinnedEntry $rootFull $pins @{} $problems $false
         foreach ($p in @($pins)) {
-            foreach ($line in @(Get-PrivateAclProblems $p.Path $Readers -KeepOwner:$KeepOwner)) { $problems.Add($line) }
+            $below = ($AllowInheritedBelow -and -not (Test-SamePath $p.Path $rootFull))
+            foreach ($line in @(Get-PrivateAclProblems $p.Path $Readers -KeepOwner:$KeepOwner -Writers $Writers -AllowInherited:$below)) { $problems.Add($line) }
         }
     } finally { Close-Pins $pins }
     return @($problems)
@@ -546,7 +573,8 @@ function Get-ServiceAccountSid {
 #    mode). That key inherits "Users can read" from the Services key, so every local account
 #    could read them. Protect-ServiceParameters replaces its whole DACL and every subkey's.
 #  - The Caddyfile carries the same proxy secret (header_up X-F7five0-Proxy). Protect-CaddyFile makes
-#    it private like .env.
+#    it private like .env. Caddy's data folder (TLS keys, autosave.json) gets the same through
+#    Protect-CaddyDataDir.
 # Both are repaired on every Setup run, read back, and stop Setup when they are still readable.
 # $Hive / $ServicesPath default to the real HKLM location; tests point them at a scratch HKCU key.
 # ---------------------------------------------------------------------------
@@ -571,7 +599,9 @@ function Test-RegKeyExists([string]$Hive, [string]$Sub) {
 }
 
 # Windows PowerShell 5.1 (.NET Framework) has GetAccessControl/SetAccessControl on the key; pwsh 7
-# (.NET) has them as extension methods.
+# (.NET) has them as extension methods. The instance-method branch below runs only under 5.1 (Setup and
+# the VM check run there); under pwsh 7 it is skipped, so a pwsh run does not cover it. The 5.1 run of
+# the Pester files does.
 function Get-RegKeySecurity($key) {
     $sections = [System.Security.AccessControl.AccessControlSections]"Access, Owner"
     if ($key.GetType().GetMethod("GetAccessControl", [Type[]]@([System.Security.AccessControl.AccessControlSections]))) {
@@ -612,12 +642,12 @@ function New-PrivateRegistrySecurity([string[]]$readers = @(), [bool]$setOwner =
     return $sec
 }
 
-# The key and every key under it, as paths below the hive (depth first, parent first). Opens each key
-# for listing only. A key that cannot be opened is reported through $problems (when given).
+# The key and every key under it, as paths below the hive (depth first, parent first), down to 10
+# levels. Opens each key for listing only. A key that cannot be opened, or that has keys below the
+# depth limit, is reported through $problems (when given).
 function Get-RegKeyTree([string]$Hive, [string]$Sub, $problems = $null, [int]$Depth = 0) {
     $out = New-Object System.Collections.Generic.List[string]
     $out.Add($Sub)
-    if ($Depth -gt 8) { return @($out) }
     $h = Get-RegHive $Hive
     $names = @()
     $rights = [System.Security.AccessControl.RegistryRights]::ReadKey
@@ -626,6 +656,12 @@ function Get-RegKeyTree([string]$Hive, [string]$Sub, $problems = $null, [int]$De
         if ($k) { try { $names = @($k.GetSubKeyNames()) } finally { $k.Close() } }
     } catch {
         if ($null -ne $problems) { $problems.Add("$Hive\$Sub : cannot list it ($($_.Exception.Message))") }
+    }
+    # Real NSSM trees are two levels deep. Keys below the limit are not walked: say so (the caller then
+    # stops) instead of calling the tree private without having looked.
+    if ($Depth -gt 8 -and $names.Count -gt 0) {
+        if ($null -ne $problems) { $problems.Add("$Hive\$Sub : has keys below it that are not checked (deeper than 9 levels)") }
+        $names = @()
     }
     foreach ($n in $names) {
         foreach ($p in @(Get-RegKeyTree $Hive "$Sub\$n" $problems ($Depth + 1))) { $out.Add($p) }
@@ -660,7 +696,10 @@ function Get-PrivateRegistryProblems([string]$Sub, [string[]]$Readers = @(), [sw
     if (-not (Test-RegKeyExists $Hive $Sub)) { return @() }
     $allowed = @("S-1-5-32-544", "S-1-5-18") + @($Readers | Where-Object { $_ })
     $sid = [System.Security.Principal.SecurityIdentifier]
-    $writeBits = [int]([System.Security.AccessControl.RegistryRights]"SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership")
+    # SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership, GENERIC_WRITE, GENERIC_ALL
+    # (the system keeps generic bits on an entry that does not apply to the key itself, for example an
+    # inherit-only one, and the child that inherits it gets the mapped rights)
+    $writeBits = [int]([System.Security.AccessControl.RegistryRights]"SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership") -bor 0x50000000
     foreach ($p in @(Get-RegKeyTree $Hive $Sub $problems)) {
         $k = $null
         try {
@@ -738,6 +777,31 @@ function Protect-CaddyFile([string]$Path, [string[]]$Readers = @(), [switch]$Cre
     $left = @(Get-PrivateAclProblems $Path $Readers -KeepOwner:$KeepOwner)
     if ($left.Count -gt 0) { Fail ("the Caddyfile is not private: " + ($left -join "; ")) }
     return $true
+}
+
+# Caddy's data folder (<data>\caddy) holds the TLS private keys and caddy\autosave.json, the saved
+# config with the proxy secret in it. Setup sets XDG_DATA_HOME and XDG_CONFIG_HOME to this folder.
+# Private like the Caddyfile (Administrators and SYSTEM; owner Administrators; no inheritance from
+# data\), on the folder and every file under it, plus modify for $Writers (the account the proxy
+# service runs as, none for LocalSystem) because Caddy renews certificates and rewrites autosave.json
+# there. Modify, never full control: that account cannot change permissions or take ownership. The
+# entries inherit, so what Caddy creates later is private from its first moment. Same handle-based
+# walk as the cloudflared folder: a link or a hard-linked file refuses the whole run. Returns $false
+# when there is no folder and -Create was not given.
+function Protect-CaddyDataDir([string]$Dir, [string[]]$Writers = @(), [switch]$Create, [switch]$KeepOwner) {
+    if (-not (Test-Path -LiteralPath $Dir)) {
+        if (-not $Create) { return $false }
+    }
+    Protect-CloudflaredDir $Dir -KeepOwner:$KeepOwner -Writers $Writers
+    $left = @(Get-CaddyDataProblems $Dir $Writers -KeepOwner:$KeepOwner)
+    if ($left.Count -gt 0) { Fail ("Caddy's data folder is not private: " + ($left -join "; ")) }
+    return $true
+}
+
+# Read-only: problems under Caddy's data folder (empty when private or missing). The folder itself must
+# carry its own entries; files below may inherit them (Caddy writes there after Setup).
+function Get-CaddyDataProblems([string]$Dir, [string[]]$Writers = @(), [switch]$KeepOwner) {
+    return @(Get-CloudflaredDirProblems $Dir -KeepOwner:$KeepOwner -Writers $Writers -AllowInheritedBelow)
 }
 
 # Locks the install folder. The services run code from it (as LocalSystem

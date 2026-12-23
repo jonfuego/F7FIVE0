@@ -3,7 +3,8 @@
 # Read-only: it changes nothing. It checks every place Setup keeps a copy of a secret:
 #   .env, the cloudflared folder, the NSSM settings of each F7FIVE0 service in the registry
 #   (HKLM\SYSTEM\CurrentControlSet\Services\<name>\Parameters: AppEnvironmentExtra, AppParameters ...),
-#   and the Caddyfile. Pair it with the non-admin probe below, run from the host with guestcontrol as
+#   the Caddyfile, and Caddy's data folder (TLS private keys and caddy\autosave.json, the saved config
+#   with the proxy secret). Pair it with the non-admin probe below, run from the host with guestcontrol as
 #   a standard user.
 #
 #   Elevated (HermesElevated job):  powershell -NoProfile -ExecutionPolicy Bypass -File Test-EnvLockdown.ps1 [-InstallDir C:\F7FIVE0]
@@ -11,6 +12,7 @@
 #       powershell -NoProfile -Command "Get-Content C:\F7FIVE0\.env -TotalCount 1"
 #       powershell -NoProfile -Command "Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\F7FIVE0-Web\Parameters"
 #       powershell -NoProfile -Command "Get-Content C:\F7FIVE0\caddy\Caddyfile -TotalCount 1"
+#       powershell -NoProfile -Command "Get-Content C:\F7FIVE0\data\caddy\caddy\autosave.json -TotalCount 1"
 #       -> each must print "Access ... is denied" (and the same for C:\F7FIVE0\cloudflared\*).
 #
 # -Hive, -ServicesPath, -ServiceNames, -ExtraReaders and -KeepOwner exist for the Pester tests (a
@@ -33,8 +35,11 @@ $common = Join-Path $InstallDir "installer\common.ps1"
 if (-not (Test-Path -LiteralPath $common)) { $common = Join-Path (Split-Path -Parent $PSScriptRoot) "common.ps1" }
 function Fail([string]$m) { throw $m }
 . $common
-if (-not (Get-Command Get-ServiceParametersProblems -ErrorAction SilentlyContinue)) {
-    # An install older than this Setup has no checker for the service settings: use the one next to this script.
+if (-not (Get-Command Get-CaddyDataProblems -ErrorAction SilentlyContinue)) {
+    # Only reached when the installed common.ps1 is older than this Setup (a run before Setup finished,
+    # or this script run from the repo against an old install): it has no checker for the service
+    # settings or Caddy's data folder, so use the one next to this script. After a good 1.0.26 Setup the
+    # installed copy has everything and this block does not run.
     . (Join-Path (Split-Path -Parent $PSScriptRoot) "common.ps1")
 }
 
@@ -89,6 +94,27 @@ if (Test-Path -LiteralPath $cad) {
     foreach ($l in $kp) { Write-Host "     $l" }
 } else {
     Write-Host "INFO no Caddyfile on this install"
+}
+
+# Caddy's data folder: TLS private keys, and caddy\autosave.json (the saved config, proxy secret included).
+# Private to Administrators, SYSTEM and the proxy's own account (modify: Caddy renews certificates there);
+# every file and folder under it is checked, so is the saved config on its own line. No folder is fine.
+$cdata = Join-Path (Join-Path $InstallDir "data") "caddy"
+if (Test-Path -LiteralPath $cdata) {
+    $dw = @(@($own["F7FIVE0-Proxy"]) + @($ExtraReaders) | Where-Object { $_ })
+    $dp = @(Get-CaddyDataProblems $cdata $dw -KeepOwner:$KeepOwner)
+    Line ($dp.Count -eq 0) "Caddy data folder (TLS private keys) and every file in it is private (Administrators, SYSTEM, the proxy's account only)"
+    foreach ($l in $dp) { Write-Host "     $l" }
+    $auto = Join-Path $cdata "caddy\autosave.json"
+    if (Test-Path -LiteralPath $auto) {
+        $ap = @(Get-PrivateAclProblems $auto @() -KeepOwner:$KeepOwner -Writers $dw -AllowInherited)
+        Line ($ap.Count -eq 0) "Caddy autosave.json (saved config, proxy secret) is private"
+        foreach ($l in $ap) { Write-Host "     $l" }
+    } else {
+        Write-Host "INFO no Caddy autosave.json yet"
+    }
+} else {
+    Write-Host "INFO no Caddy data folder on this install"
 }
 if ($fail -gt 0) { Write-Host "RESULT FAIL ($fail)"; exit 1 }
 Write-Host "RESULT PASS"

@@ -512,7 +512,7 @@ function Setup-PortForward([string]$hostName, [string]$duckToken) {
     }
     $caddyDir = Join-Path $InstallDir "caddy"
     $caddyData = Join-Path $DataDir "caddy"
-    foreach ($d in @($caddyDir, $caddyData)) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d | Out-Null } }
+    if (-not (Test-Path $caddyDir)) { New-Item -ItemType Directory -Path $caddyDir | Out-Null }
 
     foreach ($port in 80, 443) {
         $busy = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
@@ -557,11 +557,14 @@ function Setup-PortForward([string]$hostName, [string]$duckToken) {
     $body = "$hostName {`r`n    reverse_proxy 127.0.0.1:$WebPort {$markProxy`r`n    }`r`n}`r`n"
     # The Caddyfile carries the proxy secret: an empty private file first, then the text goes in.
     [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy") -Create)
+    # Caddy's data folder (TLS keys, autosave.json with the saved config): made private, never public first.
+    [void](Protect-CaddyDataDir $caddyData @(Get-ServiceReaderSids "F7FIVE0-Proxy") -Create)
     [IO.File]::WriteAllText($caddyfile, "# Written by F7FIVE0 setup. Caddy gets and renews the HTTPS certificate.`r`n$global$body", (New-Object Text.UTF8Encoding($false)))
     $proxyEnv = @("XDG_DATA_HOME=$caddyData", "XDG_CONFIG_HOME=$caddyData")
     Install-Svc "F7FIVE0-Proxy" $caddy "run --config `"$caddyfile`" --adapter caddyfile" $caddyDir $proxyEnv "F7FIVE0 HTTPS proxy (Caddy)"
     # Read it back once the service exists (its account is known now): private, nothing else can read it.
     [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy"))
+    [void](Protect-CaddyDataDir $caddyData @(Get-ServiceReaderSids "F7FIVE0-Proxy"))
     if (-not (Get-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -Direction Inbound -Protocol TCP -LocalPort 80, 443 -Action Allow -Profile Any | Out-Null
     }
