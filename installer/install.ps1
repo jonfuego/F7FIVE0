@@ -335,6 +335,16 @@ if (Test-Path -LiteralPath $cfProtect) {
     if ($cfProblems.Count -gt 0) { Fail ("could not protect the cloudflared folder: " + ($cfProblems -join "; ")) }
     Ok "the Cloudflare tunnel folder is private (Administrators and SYSTEM only)"
 }
+# The other copies of the secrets: the NSSM settings of each F7FIVE0 service (registry; the web service
+# holds the trusted-proxy secret, a token-mode tunnel holds the Cloudflare token) and the Caddyfile.
+# Repaired on every run, read back, and Setup stops when one is still readable.
+$locked = 0
+foreach ($svcName in $script:F7ServiceNames) {
+    if (Protect-ServiceParameters $svcName @(Get-ServiceReaderSids $svcName)) { $locked++ }
+}
+$caddyFile = Join-Path (Join-Path $InstallDir "caddy") "Caddyfile"
+if (Protect-CaddyFile $caddyFile @(Get-ServiceReaderSids "F7FIVE0-Proxy")) { $locked++ }
+Ok "service settings and the Caddyfile are private ($locked checked)"
 # Let Users read Setup's own install log without elevation. Set-InstallAcl just
 # reset the logs folder, so grant the log file now (and again at the end once
 # the transcript has flushed). Service logs are not touched, so they stay

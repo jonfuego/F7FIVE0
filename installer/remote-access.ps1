@@ -555,9 +555,13 @@ function Setup-PortForward([string]$hostName, [string]$duckToken) {
     $proxySecret = Get-EnvValue "TRUSTED_PROXY_SECRET"
     $markProxy = if ($proxySecret) { "`r`n        header_up X-F7five0-Proxy $proxySecret" } else { "" }
     $body = "$hostName {`r`n    reverse_proxy 127.0.0.1:$WebPort {$markProxy`r`n    }`r`n}`r`n"
+    # The Caddyfile carries the proxy secret: an empty private file first, then the text goes in.
+    [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy") -Create)
     [IO.File]::WriteAllText($caddyfile, "# Written by F7FIVE0 setup. Caddy gets and renews the HTTPS certificate.`r`n$global$body", (New-Object Text.UTF8Encoding($false)))
     $proxyEnv = @("XDG_DATA_HOME=$caddyData", "XDG_CONFIG_HOME=$caddyData")
     Install-Svc "F7FIVE0-Proxy" $caddy "run --config `"$caddyfile`" --adapter caddyfile" $caddyDir $proxyEnv "F7FIVE0 HTTPS proxy (Caddy)"
+    # Read it back once the service exists (its account is known now): private, nothing else can read it.
+    [void](Protect-CaddyFile $caddyfile @(Get-ServiceReaderSids "F7FIVE0-Proxy"))
     if (-not (Get-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -DisplayName "F7FIVE0 HTTPS" -Direction Inbound -Protocol TCP -LocalPort 80, 443 -Action Allow -Profile Any | Out-Null
     }

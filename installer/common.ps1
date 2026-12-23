@@ -538,6 +538,208 @@ function Get-ServiceAccountSid {
     return Get-AccountSid $account
 }
 
+# ---------------------------------------------------------------------------
+# Secrets that live outside .env.
+#  - The NSSM settings of each F7FIVE0 service are registry values under
+#    HKLM\SYSTEM\CurrentControlSet\Services\<name>\Parameters (AppEnvironmentExtra holds the
+#    trusted-proxy secret for the web service, AppParameters holds the Cloudflare token in token
+#    mode). That key inherits "Users can read" from the Services key, so every local account
+#    could read them. Protect-ServiceParameters replaces its whole DACL and every subkey's.
+#  - The Caddyfile carries the same proxy secret (header_up X-F7five0-Proxy). Protect-CaddyFile makes
+#    it private like .env.
+# Both are repaired on every Setup run, read back, and stop Setup when they are still readable.
+# $Hive / $ServicesPath default to the real HKLM location; tests point them at a scratch HKCU key.
+# ---------------------------------------------------------------------------
+$script:F7ServiceNames = @("F7FIVE0-API", "F7FIVE0-Stream", "F7FIVE0-Web", "F7FIVE0-Tunnel", "F7FIVE0-Proxy")
+
+function Get-RegHive([string]$Hive) {
+    if ($Hive -eq "CurrentUser") { return [Microsoft.Win32.Registry]::CurrentUser }
+    if ($Hive -eq "LocalMachine") { return [Microsoft.Win32.Registry]::LocalMachine }
+    throw "unknown registry hive '$Hive'"
+}
+
+# True when the key exists, even one this account may not open (listed by its parent).
+function Test-RegKeyExists([string]$Hive, [string]$Sub) {
+    $i = $Sub.LastIndexOf([char]92)
+    if ($i -lt 1) { return $false }
+    $parent = $Sub.Substring(0, $i)
+    $leaf = $Sub.Substring($i + 1)
+    $pk = $null
+    try { $pk = (Get-RegHive $Hive).OpenSubKey($parent, $false) } catch { return $false }
+    if (-not $pk) { return $false }
+    try { return (@($pk.GetSubKeyNames()) -contains $leaf) } finally { $pk.Close() }
+}
+
+# Windows PowerShell 5.1 (.NET Framework) has GetAccessControl/SetAccessControl on the key; pwsh 7
+# (.NET) has them as extension methods.
+function Get-RegKeySecurity($key) {
+    $sections = [System.Security.AccessControl.AccessControlSections]"Access, Owner"
+    if ($key.GetType().GetMethod("GetAccessControl", [Type[]]@([System.Security.AccessControl.AccessControlSections]))) {
+        return $key.GetAccessControl($sections)
+    }
+    return [System.Security.AccessControl.RegistryAclExtensions]::GetAccessControl($key, $sections)
+}
+
+function Set-RegKeySecurity($key, $sec) {
+    if ($key.GetType().GetMethod("SetAccessControl", [Type[]]@([System.Security.AccessControl.RegistrySecurity]))) {
+        $key.SetAccessControl($sec)
+    } else {
+        [System.Security.AccessControl.RegistryAclExtensions]::SetAccessControl($key, $sec)
+    }
+}
+
+# The private security of a registry key: owner Administrators, no inheritance from the parent,
+# Administrators and SYSTEM full control, read for each SID in $readers. The entries pass down to
+# keys created under it later.
+function New-PrivateRegistrySecurity([string[]]$readers = @(), [bool]$setOwner = $true) {
+    $admins = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+    $system = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+    $sec = New-Object System.Security.AccessControl.RegistrySecurity
+    if ($setOwner) { $sec.SetOwner($admins) }
+    $sec.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit
+    $none = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    foreach ($sid in @($admins, $system)) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($sid, [System.Security.AccessControl.RegistryRights]::FullControl, $inherit, $none, $allow)))
+    }
+    foreach ($r in $readers) {
+        if (-not $r) { continue }
+        $rsid = New-Object System.Security.Principal.SecurityIdentifier($r)
+        if ($rsid.Value -eq "S-1-5-18" -or $rsid.Value -eq "S-1-5-32-544") { continue }
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($rsid, [System.Security.AccessControl.RegistryRights]::ReadKey, $inherit, $none, $allow)))
+    }
+    return $sec
+}
+
+# The key and every key under it, as paths below the hive (depth first, parent first). Opens each key
+# for listing only. A key that cannot be opened is reported through $problems (when given).
+function Get-RegKeyTree([string]$Hive, [string]$Sub, $problems = $null, [int]$Depth = 0) {
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add($Sub)
+    if ($Depth -gt 8) { return @($out) }
+    $h = Get-RegHive $Hive
+    $names = @()
+    $rights = [System.Security.AccessControl.RegistryRights]::ReadKey
+    try {
+        $k = $h.OpenSubKey($Sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, $rights)
+        if ($k) { try { $names = @($k.GetSubKeyNames()) } finally { $k.Close() } }
+    } catch {
+        if ($null -ne $problems) { $problems.Add("$Hive\$Sub : cannot list it ($($_.Exception.Message))") }
+    }
+    foreach ($n in $names) {
+        foreach ($p in @(Get-RegKeyTree $Hive "$Sub\$n" $problems ($Depth + 1))) { $out.Add($p) }
+    }
+    return @($out)
+}
+
+# Replaces the whole DACL of one registry key with the private one. Fails loudly.
+function Set-PrivateRegistryKey([string]$Hive, [string]$Sub, [string[]]$Readers = @(), [switch]$KeepOwner) {
+    $h = Get-RegHive $Hive
+    $rights = [System.Security.AccessControl.RegistryRights]"ChangePermissions, ReadPermissions"
+    if (-not $KeepOwner) { $rights = $rights -bor [System.Security.AccessControl.RegistryRights]::TakeOwnership }
+    $k = $null
+    try {
+        $k = $h.OpenSubKey($Sub, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights)
+        if (-not $k) { Fail "registry key $Hive\$Sub is missing" }
+        Set-RegKeySecurity $k (New-PrivateRegistrySecurity $Readers (-not $KeepOwner))
+    } catch {
+        Fail "could not make registry key $Hive\$Sub private ($($_.Exception.Message))"
+    } finally {
+        if ($k) { $k.Close() }
+    }
+}
+
+# Read-only check of a registry key and every key under it. One line per problem, empty when private
+# (same rules as Get-PrivateAclProblems): an entry for any SID other than Administrators, SYSTEM and
+# $Readers, a deny entry, an inherited entry, a reader that can write, an owner that is not
+# Administrators or SYSTEM. A missing key is not a problem (nothing to read).
+function Get-PrivateRegistryProblems([string]$Sub, [string[]]$Readers = @(), [switch]$KeepOwner, [string]$Hive = "LocalMachine") {
+    $problems = New-Object System.Collections.Generic.List[string]
+    $h = Get-RegHive $Hive
+    if (-not (Test-RegKeyExists $Hive $Sub)) { return @() }
+    $allowed = @("S-1-5-32-544", "S-1-5-18") + @($Readers | Where-Object { $_ })
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $writeBits = [int]([System.Security.AccessControl.RegistryRights]"SetValue, CreateSubKey, CreateLink, Delete, ChangePermissions, TakeOwnership")
+    foreach ($p in @(Get-RegKeyTree $Hive $Sub $problems)) {
+        $k = $null
+        try {
+            $k = $h.OpenSubKey($p, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree, [System.Security.AccessControl.RegistryRights]"ReadPermissions")
+            if (-not $k) { continue }
+            $sec = Get-RegKeySecurity $k
+        } catch { $problems.Add("$Hive\$p : cannot read its permissions ($($_.Exception.Message))"); continue } finally { if ($k) { $k.Close() } }
+        if (-not $KeepOwner) {
+            $owner = ""
+            try { $owner = $sec.GetOwner($sid).Value } catch { $owner = "" }
+            if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { $problems.Add("$Hive\$p : owner is $owner, not Administrators or SYSTEM") }
+        }
+        foreach ($ace in $sec.GetAccessRules($true, $true, $sid)) {
+            $s = $ace.IdentityReference.Value
+            if ($ace.AccessControlType -ne "Allow") { $problems.Add("$Hive\$p : deny entry for $s"); continue }
+            if ($ace.IsInherited) { $problems.Add("$Hive\$p : inherited entry for $s"); continue }
+            if ($allowed -notcontains $s) { $problems.Add("$Hive\$p : $s can reach it"); continue }
+            $isReader = ($s -ne "S-1-5-32-544" -and $s -ne "S-1-5-18")
+            if ($isReader -and (([int]$ace.RegistryRights -band $writeBits) -ne 0)) { $problems.Add("$Hive\$p : $s can write it") }
+        }
+    }
+    return @($problems)
+}
+
+# SIDs that must be able to read one F7FIVE0 service's own settings: the account that service runs as
+# (NSSM, running as that account, reads them at start). None for LocalSystem or a service that is not
+# registered.
+function Get-ServiceReaderSids([string]$Name) {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue
+    if (-not $svc -or -not $svc.StartName) { return @() }
+    if ($svc.StartName -match '^(LocalSystem|NT AUTHORITY\\SYSTEM)$') { return @() }
+    $sid = Get-AccountSid $svc.StartName
+    if ($sid) { return @($sid) }
+    return @()
+}
+
+# Makes <Services>\<Name>\Parameters (the NSSM settings, with any secret in them) readable only by
+# Administrators, SYSTEM and $Readers, on that key and on every key under it, then reads it back and
+# stops when anything is still readable. Returns $false when the service has no settings key.
+function Protect-ServiceParameters([string]$Name, [string[]]$Readers = @(), [switch]$KeepOwner, [string]$Hive = "LocalMachine", [string]$ServicesPath = "SYSTEM\CurrentControlSet\Services") {
+    $sub = "$ServicesPath\$Name\Parameters"
+    if (-not (Test-RegKeyExists $Hive $sub)) { return $false }
+    $done = @{}
+    for ($pass = 0; $pass -lt 3; $pass++) {
+        $found = 0
+        foreach ($p in @(Get-RegKeyTree $Hive $sub)) {
+            if ($done.ContainsKey($p.ToLowerInvariant())) { continue }
+            Set-PrivateRegistryKey $Hive $p $Readers -KeepOwner:$KeepOwner
+            $done[$p.ToLowerInvariant()] = $true
+            $found++
+        }
+        # A second walk finds a key that appeared during the first (the parent is already locked).
+        if ($found -eq 0) { break }
+        if ($pass -eq 2) { Fail "$Hive\$sub kept changing while it was being protected" }
+    }
+    $left = @(Get-PrivateRegistryProblems $sub $Readers -KeepOwner:$KeepOwner -Hive $Hive)
+    if ($left.Count -gt 0) { Fail ("the settings of service $Name are still readable: " + ($left -join "; ")) }
+    return $true
+}
+
+# Read-only: problems with one service's settings key (empty when private or when it has none).
+function Get-ServiceParametersProblems([string]$Name, [string[]]$Readers = @(), [switch]$KeepOwner, [string]$Hive = "LocalMachine", [string]$ServicesPath = "SYSTEM\CurrentControlSet\Services") {
+    return @(Get-PrivateRegistryProblems "$ServicesPath\$Name\Parameters" $Readers -KeepOwner:$KeepOwner -Hive $Hive)
+}
+
+# The Caddyfile holds the trusted-proxy secret in clear. Private like .env: Administrators, SYSTEM and
+# the account Caddy runs as. Created empty and locked before the secret is written, so the text never
+# sits in a readable file. Returns $false when there is no Caddyfile and -Create was not given.
+function Protect-CaddyFile([string]$Path, [string[]]$Readers = @(), [switch]$Create, [switch]$KeepOwner) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        if (-not $Create) { return $false }
+        [IO.File]::WriteAllBytes($Path, [byte[]]@())
+    }
+    if ($KeepOwner) { Set-PrivateAcl $Path $Readers -KeepOwner } else { Set-PrivateAcl $Path $Readers }
+    $left = @(Get-PrivateAclProblems $Path $Readers -KeepOwner:$KeepOwner)
+    if ($left.Count -gt 0) { Fail ("the Caddyfile is not private: " + ($left -join "; ")) }
+    return $true
+}
+
 # Locks the install folder. The services run code from it (as LocalSystem
 # unless -ServiceUser), and C:\ lets any signed-in user change new subfolders,
 # so: owner Administrators, no inherited rights, Administrators and SYSTEM
@@ -687,6 +889,12 @@ function Install-Svc([string]$Name, [string]$Exe, [string]$AppArgs, [string]$Wor
         }
         & $Nssm install $Name $Exe *> $null
     }
+    # The settings key is readable by every local account until it is locked, so lock it before any
+    # value that can hold a secret (AppParameters, AppEnvironmentExtra) is written to it.
+    $early = @()
+    if ($ServiceUser) { $earlySid = Get-AccountSid $ServiceUser; if ($earlySid) { $early = @($earlySid) } }
+    else { $early = @(Get-ServiceReaderSids $Name) }
+    [void](Protect-ServiceParameters $Name $early)
     & $Nssm set $Name AppParameters $AppArgs *> $null
     & $Nssm set $Name AppDirectory $WorkDir *> $null
     & $Nssm set $Name DisplayName $Name *> $null
@@ -705,6 +913,9 @@ function Install-Svc([string]$Name, [string]$Exe, [string]$AppArgs, [string]$Wor
     if ($ExtraEnv.Count) { & $Nssm set $Name AppEnvironmentExtra @ExtraEnv *> $null }
     $ErrorActionPreference = $prev
     if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { Fail "could not register service $Name" }
+    # Final lock and read-back with the account the service really runs as; any copy of a secret in
+    # its settings that others can read stops Setup.
+    if (-not (Protect-ServiceParameters $Name @(Get-ServiceReaderSids $Name))) { Fail "the settings of service $Name were not found in the registry" }
     Info "registered $Name"
 }
 
