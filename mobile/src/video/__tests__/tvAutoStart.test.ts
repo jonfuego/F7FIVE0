@@ -3,6 +3,7 @@
 // phone's player always shows its controls as before.
 import { readFileSync } from "fs";
 import { join } from "path";
+import { controlsMayAutoShow, initialControlsVisible, isAutoStart } from "../tvAutoStart";
 
 let mockIsTV = true;
 jest.mock("react-native", () => ({
@@ -14,7 +15,6 @@ jest.mock("react-native", () => ({
   },
 }));
 
-import { controlsMayAutoShow, initialControlsVisible, isAutoStart } from "../tvAutoStart";
 
 const mobile = join(__dirname, "..", "..", "..");
 const flat = (rel: string): string => readFileSync(join(mobile, rel), "utf8").replace(/\s+/g, " ");
