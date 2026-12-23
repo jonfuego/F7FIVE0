@@ -43,6 +43,7 @@ class _ArrClient:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self._deadline = None if total_timeout is None else time.monotonic() + total_timeout
+        self._timeout = timeout
         self._client = httpx.Client(
             base_url=f"{self.base_url}/api/{self.api_version}",
             headers={"X-Api-Key": api_key, "Accept": "application/json"},
@@ -73,6 +74,9 @@ class _ArrClient:
         if remaining <= 0:
             raise ArrUnreachableError(f"{self.service_name} {method} {path}: time limit reached")
         box: dict[str, Any] = {}
+        # Each httpx limit (connect included) is capped at what is left, so a connect that
+        # is still pending at the deadline fails by itself and cannot send the request later.
+        kwargs["timeout"] = min(self._timeout, remaining)
 
         def run() -> None:
             try:

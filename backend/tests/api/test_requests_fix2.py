@@ -169,6 +169,32 @@ def test_the_total_deadline_spans_both_calls_not_each(monkeypatch):
         assert rc.add_movie(1, 4, "D:/Movies") == {"id": 1}
 
 
+def test_every_httpx_limit_is_capped_at_the_time_left_so_a_slow_connect_cannot_send_late(monkeypatch):
+    """A connect still pending at the deadline must fail by itself: closing the client cannot
+    stop it, and once it connects the helper thread would send the add after the 502."""
+    import httpx
+    from app.services.arr import _base
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json=[{"title": "x", "tmdbId": 1}] if request.method == "GET" else {"id": 1})
+
+    real = httpx.Client
+    monkeypatch.setattr(_base.httpx, "Client",
+                        lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
+    with RadarrClient("http://arr.test", "k", total_timeout=2.0) as rc:
+        rc.add_movie(1, 4, "D:/Movies")
+    assert len(seen) == 2
+    for limits in seen:
+        assert all(v is not None and v <= 2.0 for v in limits.values()), limits
+    assert seen[1]["connect"] <= seen[0]["connect"]            # the budget only shrinks
+    with RadarrClient("http://arr.test", "k") as rc:             # no budget: the usual 20 s
+        rc.add_movie(1, 4, "D:/Movies")
+    assert seen[-1]["connect"] == 20.0
+
+
 # ---------------------------------------------------------------- 1b. short lock wait
 @pytest.mark.parametrize("second", ["approve", "deny"])
 def test_a_second_admin_gets_a_quick_409_busy_while_the_first_add_is_in_flight(race, monkeypatch, second):
