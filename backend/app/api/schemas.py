@@ -906,6 +906,9 @@ class RequestOut(BaseModel):
     note: Optional[str] = None
     created_at: datetime
     resolved_at: Optional[datetime] = None
+    approved_at: Optional[datetime] = None
+    # Approved for more than three days and still not available.
+    stuck: bool = False
     # Populated on the admin list so the panel can show who asked. Null on
     # the requester's own /mine view (they already know it's theirs).
     requested_by: Optional[str] = None

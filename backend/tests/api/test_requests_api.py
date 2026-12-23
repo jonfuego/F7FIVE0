@@ -3,6 +3,7 @@ the sync flip to available. The *arr clients are replaced by fakes (no network).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,10 @@ class FakeArr:
     def __init__(self) -> None:
         self.added: list[tuple] = []
         self.fail: str | None = None
+        self.fail_search: str | None = None
         self.lookup: list[dict] = []
+        self.library: dict[int, dict] = {}   # what the *arr already holds, by external id
+        self.searches: list[int] = []
 
     def __call__(self, *_a, **_k):
         return self
@@ -54,6 +58,23 @@ class FakeArr:
         return self.lookup
 
     series_lookup = movie_lookup
+
+    def _find(self, ext):
+        if self.fail:
+            raise ArrClientError(self.fail)
+        return self.library.get(ext)
+
+    find_movie = _find
+    find_series = _find
+
+    def _search(self, arr_id):
+        if self.fail_search:
+            raise ArrClientError(self.fail_search)
+        self.searches.append(arr_id)
+        return {"id": 99}
+
+    search_movie = _search
+    search_series = _search
 
 
 def _user(db, name: str, role: str) -> User:
@@ -381,3 +402,91 @@ def test_a_member_request_is_still_pending_and_adds_nothing(api):
     api.as_(api.member)
     r = api.c.post("/api/requests", json=_body())
     assert r.json()["status"] == STATUS_PENDING and api.radarr.added == []
+
+
+# ---------------------------------------------------------------- stuck flag + retry search
+def _approved(api, user, days_ago, kind=KIND_MOVIE, ext="603", status=STATUS_APPROVED):
+    r = _make(api, user, kind, ext, status=status)
+    r.approved_at = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    api.db.commit()
+    return r
+
+
+def test_approving_stamps_approved_at_and_a_fresh_approval_is_not_stuck(api):
+    req = _make(api, api.member)
+    body = api.c.post(f"/api/requests/{req.id}/approve").json()
+    assert body["approved_at"] is not None and body["stuck"] is False
+    own = api.c.post("/api/requests", json=_body(KIND_SERIES, "81189", "BB")).json()
+    assert own["approved_at"] is not None and own["stuck"] is False
+
+
+def test_approved_for_more_than_three_days_is_stuck_in_both_lists(api):
+    old = _approved(api, api.member, 3.5, ext="1")
+    fresh = _approved(api, api.member, 2.5, ext="2")
+    admin_view = {x["external_id"]: x for x in api.c.get("/api/requests").json()}
+    assert admin_view["1"]["stuck"] is True and admin_view["2"]["stuck"] is False
+    api.as_(api.member)
+    mine = {x["external_id"]: x for x in api.c.get("/api/requests/mine").json()}
+    assert mine["1"]["stuck"] is True and mine["2"]["stuck"] is False
+    assert str(old.id) and str(fresh.id)
+
+
+@pytest.mark.parametrize("status", [STATUS_PENDING, STATUS_AVAILABLE, STATUS_DENIED])
+def test_only_an_approved_request_can_be_stuck(api, status):
+    _approved(api, api.member, 10, status=status)
+    assert api.c.get("/api/requests").json()[0]["stuck"] is False
+
+
+def test_an_approved_row_with_no_approval_time_is_not_stuck(api):
+    _make(api, api.member, status=STATUS_APPROVED)
+    assert api.c.get("/api/requests").json()[0]["stuck"] is False
+
+
+def test_retry_search_movie_asks_radarr_to_search_the_movie_it_holds(api):
+    api.radarr.library = {603: {"id": 41}}
+    req = _approved(api, api.member, 4)
+    r = api.c.post(f"/api/requests/{req.id}/retry-search")
+    assert r.status_code == 200 and r.json()["status"] == STATUS_APPROVED
+    assert api.radarr.searches == [41] and api.sonarr.searches == []
+
+
+def test_retry_search_series_asks_sonarr(api):
+    api.sonarr.library = {81189: {"id": 7}}
+    req = _approved(api, api.member, 4, KIND_SERIES, "81189")
+    assert api.c.post(f"/api/requests/{req.id}/retry-search").status_code == 200
+    assert api.sonarr.searches == [7] and api.radarr.searches == []
+
+
+def test_retry_search_is_409_when_the_arr_no_longer_holds_the_title(api):
+    req = _approved(api, api.member, 4)
+    r = api.c.post(f"/api/requests/{req.id}/retry-search")
+    assert r.status_code == 409 and r.json()["detail"] == "not_in_arr"
+    assert api.radarr.searches == []
+
+
+@pytest.mark.parametrize("status", [STATUS_PENDING, STATUS_AVAILABLE, STATUS_DENIED])
+def test_retry_search_only_for_an_approved_request(api, status):
+    api.radarr.library = {603: {"id": 41}}
+    req = _approved(api, api.member, 4, status=status)
+    r = api.c.post(f"/api/requests/{req.id}/retry-search")
+    assert r.status_code == 409 and api.radarr.searches == []
+
+
+def test_retry_search_arr_failures_are_502(api):
+    api.radarr.library = {603: {"id": 41}}
+    req = _approved(api, api.member, 4)
+    api.radarr.fail_search = "boom"
+    r = api.c.post(f"/api/requests/{req.id}/retry-search")
+    assert r.status_code == 502 and r.json()["detail"].startswith("arr_search_failed")
+    api.radarr.fail_search = None
+    api.radarr.fail = "down"
+    assert api.c.post(f"/api/requests/{req.id}/retry-search").status_code == 502
+    assert api.c.post(f"/api/requests/{uuid.uuid4()}/retry-search").status_code == 404
+
+
+def test_a_member_cannot_retry_a_search(api):
+    api.radarr.library = {603: {"id": 41}}
+    req = _approved(api, api.member, 4)
+    api.as_(api.member)
+    assert api.c.post(f"/api/requests/{req.id}/retry-search").status_code == 403
+    assert api.radarr.searches == []

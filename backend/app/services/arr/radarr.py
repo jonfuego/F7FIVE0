@@ -10,7 +10,7 @@ values when ffprobe hasn't run yet; ffprobe overwrites them later.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from app.services.arr._base import _ArrClient
 
@@ -49,6 +49,15 @@ class RadarrClient(_ArrClient):
         movie["minimumAvailability"] = "released"
         movie["addOptions"] = {"searchForMovie": search}
         return self._post("movie", json=movie)
+
+    def find_movie(self, tmdb_id: int) -> Optional[dict[str, Any]]:
+        """The movie Radarr already holds for this TMDB id, or None."""
+        found = self._get("movie", params={"tmdbId": tmdb_id})
+        return found[0] if isinstance(found, list) and found else None
+
+    def search_movie(self, radarr_id: int) -> dict[str, Any]:
+        """Queue a MoviesSearch command: look for a release again."""
+        return self._post("command", json={"name": "MoviesSearch", "movieIds": [radarr_id]})
 
     def rescan_movie(self, radarr_id: int) -> dict[str, Any]:
         """Queue a RescanMovie command on Radarr."""

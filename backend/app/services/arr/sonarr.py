@@ -11,7 +11,7 @@ Endpoints used:
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from app.services.arr._base import _ArrClient
 
@@ -52,6 +52,15 @@ class SonarrClient(_ArrClient):
             "monitor": "all",
         }
         return self._post("series", json=series)
+
+    def find_series(self, tvdb_id: int) -> Optional[dict[str, Any]]:
+        """The series Sonarr already holds for this TVDB id, or None."""
+        found = self._get("series", params={"tvdbId": tvdb_id})
+        return found[0] if isinstance(found, list) and found else None
+
+    def search_series(self, sonarr_id: int) -> dict[str, Any]:
+        """Queue a SeriesSearch command: look for the missing episodes again."""
+        return self._post("command", json={"name": "SeriesSearch", "seriesId": sonarr_id})
 
     def list_episodes(self, series_id: int) -> list[dict[str, Any]]:
         return self._get("episode", params={"seriesId": series_id})

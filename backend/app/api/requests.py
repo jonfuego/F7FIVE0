@@ -9,7 +9,7 @@ exposed to a user; this only files acquisition with the *arr stack.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -35,6 +35,9 @@ from app.services.arr.sonarr import SonarrClient
 
 
 router = APIRouter()
+
+# Approved this long ago and still not in the library: shown as "stuck".
+STUCK_AFTER = timedelta(days=3)
 
 
 # ---------------------------------------------------------------------------
@@ -78,9 +81,20 @@ def _open_request_ids(db: Session, kind: str) -> set[str]:
     return set(rows)
 
 
+def is_stuck(req: Request, now: Optional[datetime] = None) -> bool:
+    """Approved for more than STUCK_AFTER and not available yet."""
+    if req.status != STATUS_APPROVED or req.approved_at is None:
+        return False
+    since = req.approved_at
+    if since.tzinfo is None:  # SQLite hands back naive UTC
+        since = since.replace(tzinfo=timezone.utc)
+    return (now or datetime.now(timezone.utc)) - since > STUCK_AFTER
+
+
 def _to_out(req: Request, *, requested_by: Optional[str] = None) -> RequestOut:
     out = RequestOut.model_validate(req)
     out.requested_by = requested_by
+    out.stuck = is_stuck(req)
     return out
 
 
@@ -112,6 +126,7 @@ def _approve_in_arr(db: Session, req: Request) -> None:
     except ArrClientError as exc:
         raise HTTPException(status_code=502, detail=f"arr_add_failed: {exc}")
     req.status = STATUS_APPROVED
+    req.approved_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
 
@@ -297,4 +312,36 @@ def deny_request(
     req.resolved_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
+    return _to_out(req)
+
+
+@router.post("/{request_id}/retry-search", response_model=RequestOut)
+def retry_search(
+    request_id: uuid.UUID,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> RequestOut:
+    """Ask Radarr/Sonarr to search again for an approved request that has not
+    arrived (the stuck flag's action). 409 `not_in_arr` when the app no longer
+    holds the title (an admin removed it there): approve a fresh request instead."""
+    req = db.get(Request, request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="request_not_found")
+    if req.status != STATUS_APPROVED:
+        raise HTTPException(status_code=409, detail=f"request_not_approved: {req.status}")
+    try:
+        if req.kind == KIND_MOVIE:
+            with RadarrClient(*arr_settings.creds("radarr")) as rc:
+                item = rc.find_movie(int(req.external_id))
+                if item is not None:
+                    rc.search_movie(int(item["id"]))
+        else:
+            with SonarrClient(*arr_settings.creds("sonarr")) as sc:
+                item = sc.find_series(int(req.external_id))
+                if item is not None:
+                    sc.search_series(int(item["id"]))
+    except ArrClientError as exc:
+        raise HTTPException(status_code=502, detail=f"arr_search_failed: {exc}")
+    if item is None:
+        raise HTTPException(status_code=409, detail="not_in_arr")
     return _to_out(req)
