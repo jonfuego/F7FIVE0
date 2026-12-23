@@ -12,3 +12,16 @@ export function notificationBadge(unread: number | undefined): string {
   if (!unread || unread < 1) return "";
   return unread > 99 ? "99+" : String(unread);
 }
+
+/** A request body from the browser: empty is "no body", valid JSON is the value, anything
+ * else is `ok: false` so the route answers 400 instead of throwing a 500. */
+export type ParsedBody = { ok: true; body: unknown } | { ok: false };
+
+export function parseJsonBody(text: string): ParsedBody {
+  if (text.length === 0) return { ok: true, body: undefined };
+  try {
+    return { ok: true, body: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}

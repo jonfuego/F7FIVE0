@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from typing import Any, Optional
 
 import httpx
@@ -29,10 +31,18 @@ class _ArrClient:
     api_version: str = "v3"
     service_name: str = "arr"
 
-    def __init__(self, base_url: str, api_key: str, timeout: float = 20.0) -> None:
+    def __init__(
+        self, base_url: str, api_key: str, timeout: float = 20.0,
+        total_timeout: Optional[float] = None,
+    ) -> None:
+        """`timeout` is httpx's per-operation limit: a peer that sends a byte every few
+        seconds never trips it. `total_timeout` (seconds) is a budget for this client's whole
+        life, shared by every call made through it; once spent, a call in flight is given up
+        on and the next one fails at once, both as ArrUnreachableError."""
         self._log = logging.getLogger(f"f7five0.arr.{self.service_name}")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self._deadline = None if total_timeout is None else time.monotonic() + total_timeout
         self._client = httpx.Client(
             base_url=f"{self.base_url}/api/{self.api_version}",
             headers={"X-Api-Key": api_key, "Accept": "application/json"},
@@ -53,11 +63,42 @@ class _ArrClient:
         self.close()
 
     # -- HTTP plumbing ------------------------------------------------------
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """One request, inside the total budget when there is one. The call runs on a helper
+        thread the caller waits on for at most what is left; on expiry the client is closed
+        (which ends the helper's socket) and the call is reported as unreachable."""
+        if self._deadline is None:
+            return self._client.request(method, path, **kwargs)
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise ArrUnreachableError(f"{self.service_name} {method} {path}: time limit reached")
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["resp"] = self._client.request(method, path, **kwargs)
+            except BaseException as exc:  # noqa: BLE001  handed to the caller below
+                box["exc"] = exc
+
+        worker = threading.Thread(target=run, name=f"{self.service_name}-call", daemon=True)
+        worker.start()
+        worker.join(remaining)
+        if worker.is_alive():
+            self._deadline = time.monotonic()      # nothing more goes out on this client
+            try:
+                self._client.close()
+            except Exception:  # noqa: BLE001  best effort; the worker is a daemon
+                pass
+            raise ArrUnreachableError(f"{self.service_name} {method} {path}: time limit reached")
+        if "exc" in box:
+            raise box["exc"]
+        return box["resp"]
+
     def _get(self, path: str, params: Optional[dict] = None) -> Any:
         if not self.configured:
             raise ArrClientError(f"{self.service_name} not configured (missing api key)")
         try:
-            resp = self._client.get(path, params=params)
+            resp = self._send("GET", path, params=params)
         except httpx.HTTPError as exc:
             raise ArrUnreachableError(f"{self.service_name} GET {path} failed: {exc}") from exc
         if resp.status_code == 401:
@@ -78,7 +119,7 @@ class _ArrClient:
         if not self.configured:
             raise ArrClientError(f"{self.service_name} not configured (missing api key)")
         try:
-            resp = self._client.post(path, json=json or {})
+            resp = self._send("POST", path, json=json or {})
         except httpx.HTTPError as exc:
             raise ArrUnreachableError(f"{self.service_name} POST {path} failed: {exc}") from exc
         if resp.status_code == 401:
@@ -97,7 +138,7 @@ class _ArrClient:
         if not self.configured:
             raise ArrClientError(f"{self.service_name} not configured (missing api key)")
         try:
-            resp = self._client.put(path, json=json or {})
+            resp = self._send("PUT", path, json=json or {})
         except httpx.HTTPError as exc:
             raise ArrUnreachableError(f"{self.service_name} PUT {path} failed: {exc}") from exc
         if resp.status_code == 401:

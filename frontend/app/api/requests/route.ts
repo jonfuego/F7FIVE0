@@ -2,14 +2,17 @@
 // AFTER the slash, so the create/list root needs its own cookie-to-Bearer hop.
 import { NextRequest, NextResponse } from "next/server";
 import { backend } from "@/lib/api";
+import { parseJsonBody } from "@/lib/requests";
 
 export const dynamic = "force-dynamic";
 
 async function forward(req: NextRequest, method: "GET" | "POST"): Promise<NextResponse> {
   const text = method === "POST" ? await req.text() : "";
+  const parsed = parseJsonBody(text);
+  if (!parsed.ok) return NextResponse.json({ detail: "invalid_json" }, { status: 400 });
   const res = await backend("/api/requests" + req.nextUrl.search, {
     method, authed: true,
-    body: text ? JSON.parse(text) : undefined,
+    body: parsed.body,
   });
   const payload = await res.text();
   return new NextResponse(payload, {

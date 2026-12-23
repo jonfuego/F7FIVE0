@@ -224,9 +224,9 @@ def race(engine, tmp_path, monkeypatch):
         monkeypatch.setattr(settings, f"{name}_quality_profile_id", quality)
         monkeypatch.setattr(settings, f"{name}_root_folder", root)
 
-    def make(status=STATUS_PENDING):
+    def make(status=STATUS_PENDING, kind=KIND_MOVIE, ext="603"):
         s = Session()
-        r = Request(user_id=member.id, kind=KIND_MOVIE, external_id="603", title="The Matrix",
+        r = Request(user_id=member.id, kind=kind, external_id=ext, title="The Matrix",
                     status=status)
         s.add(r)
         s.commit()

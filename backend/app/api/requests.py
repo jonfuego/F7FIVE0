@@ -13,8 +13,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, get_db, require_admin
@@ -32,15 +32,22 @@ from app.models.request import (
 )
 from app.models.tv import Series
 from app.models.user import User, UserRole
-from app.services.arr._base import ArrClientError
+from app.services.arr._base import ArrAuthError, ArrClientError, ArrUnreachableError
 from app.services.arr.radarr import RadarrClient
 from app.services.arr.sonarr import SonarrClient
+from app.services.poster_url import trusted_poster_url
 
 
 router = APIRouter()
 
 # Approved this long ago and still not in the library: shown as "stuck".
 STUCK_AFTER = timedelta(days=3)
+
+# The *arr add (lookup, then add) gets this many seconds in all, however slowly the app
+# answers; it runs while the request row is claimed, so a stall would hold the claim.
+ADD_TOTAL_TIMEOUT = 30.0
+# A second admin waits at most this long for that claim before getting 409 request_busy.
+CLAIM_LOCK_WAIT = 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +105,7 @@ def _to_out(req: Request, *, requested_by: Optional[str] = None) -> RequestOut:
     out = RequestOut.model_validate(req)
     out.requested_by = requested_by
     out.stuck = is_stuck(req)
+    out.poster_url = trusted_poster_url(out.poster_url)   # never a raw member-supplied URL
     return out
 
 
@@ -106,7 +114,10 @@ def _prepare_add(req: Request) -> Callable[[], None]:
     adds the requested title to Radarr or Sonarr. An unset pair is a 422 (HTTPException) so
     a misconfigured deploy fails loudly; the call raises ArrClientError on an *arr error.
     Settings are read here, before the request row is claimed, so the claim's transaction
-    does nothing but the claim until the network call."""
+    does nothing but the claim until the network call.
+
+    A refused add for a title the *arr already holds is success: an earlier add may have
+    gone through while saving the approval failed, or an admin added it by hand."""
     app_name = "radarr" if req.kind == KIND_MOVIE else "sonarr"
     profile = arr_settings.quality_profile_id(app_name)
     root = arr_settings.root_folder(app_name)
@@ -120,13 +131,33 @@ def _prepare_add(req: Request) -> Callable[[], None]:
 
     def add() -> None:
         if req.kind == KIND_MOVIE:
-            with RadarrClient(*creds) as rc:
-                rc.add_movie(external_id, profile, root)
+            with RadarrClient(*creds, total_timeout=ADD_TOTAL_TIMEOUT) as rc:
+                try:
+                    rc.add_movie(external_id, profile, root)
+                except (ArrAuthError, ArrUnreachableError):
+                    raise
+                except ArrClientError:
+                    if rc.find_movie(external_id) is None:
+                        raise
         else:
-            with SonarrClient(*creds) as sc:
-                sc.add_series(external_id, profile, root)
+            with SonarrClient(*creds, total_timeout=ADD_TOTAL_TIMEOUT) as sc:
+                try:
+                    sc.add_series(external_id, profile, root)
+                except (ArrAuthError, ArrUnreachableError):
+                    raise
+                except ArrClientError:
+                    if sc.find_series(external_id) is None:
+                        raise
 
     return add
+
+
+def _lock_error(exc: OperationalError) -> bool:
+    """True when `exc` is the database refusing to wait longer for a row lock."""
+    orig = exc.orig
+    if getattr(orig, "sqlstate", None) == "55P03" or getattr(orig, "pgcode", None) == "55P03":
+        return True                                   # PostgreSQL lock_not_available
+    return "database is locked" in str(orig).lower()   # SQLite busy
 
 
 def _claim_pending(db: Session, request_id: uuid.UUID, **values) -> None:
@@ -135,13 +166,32 @@ def _claim_pending(db: Session, request_id: uuid.UUID, **values) -> None:
     until the winner commits (PostgreSQL re-checks the condition) or rolls back, then
     matches nothing and gets a 409 naming the status it found. The row stays locked in
     this transaction until the caller commits, so the winner's *arr call and
-    notification happen with the loser held out, never alongside it."""
-    claimed = db.execute(
-        update(Request)
-        .where(Request.id == request_id, Request.status == STATUS_PENDING)
-        .values(**values)
-        .execution_options(synchronize_session=False)
-    ).rowcount
+    notification happen with the loser held out, never alongside it. The wait is short
+    (CLAIM_LOCK_WAIT): a caller that cannot get the lock in time gets 409 request_busy."""
+    dialect = db.get_bind().dialect.name
+    previous_busy = None
+    if dialect == "postgresql":
+        db.execute(text(f"SET LOCAL lock_timeout = {int(CLAIM_LOCK_WAIT * 1000)}"))
+    elif dialect == "sqlite":
+        previous_busy = db.execute(text("PRAGMA busy_timeout")).scalar()
+        db.execute(text(f"PRAGMA busy_timeout = {int(CLAIM_LOCK_WAIT * 1000)}"))
+    try:
+        claimed = db.execute(
+            update(Request)
+            .where(Request.id == request_id, Request.status == STATUS_PENDING)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+    except OperationalError as exc:
+        db.rollback()
+        if _lock_error(exc):
+            raise HTTPException(status_code=409, detail="request_busy")
+        raise
+    finally:
+        if previous_busy is not None:
+            db.execute(text(f"PRAGMA busy_timeout = {int(previous_busy)}"))
+    if dialect == "postgresql" and claimed == 1:
+        db.execute(text("SET LOCAL lock_timeout = 0"))   # the rest of the transaction waits as before
     if claimed == 1:
         return
     db.rollback()
@@ -258,7 +308,7 @@ def create_request(
         title=body.title,
         year=body.year,
         external_id=body.external_id,
-        poster_url=body.poster_url,
+        poster_url=trusted_poster_url(body.poster_url),
         status=STATUS_PENDING,
     )
     db.add(req)
