@@ -22,7 +22,7 @@ from app.api.schemas import (
     NotificationListOut, NotificationOut, NotificationsRead, RequestCreate,
     RequestDeny, RequestOut, RequestSearchResultOut,
 )
-from app.models.notification import Notification
+from app.models.notification import REQUEST_KINDS, Notification
 from app.services import request_notifications as notifications
 from app.services import arr_settings
 from app.models.movie import Movie
@@ -350,6 +350,7 @@ def _unread(db: Session, user: User) -> int:
     return db.scalar(
         select(func.count()).select_from(Notification).where(
             Notification.user_id == user.id, Notification.read_at.is_(None),
+            Notification.kind.in_(REQUEST_KINDS),
         )
     ) or 0
 
@@ -361,7 +362,8 @@ def list_notifications(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> NotificationListOut:
     rows = db.scalars(
-        select(Notification).where(Notification.user_id == user.id)
+        select(Notification).where(
+            Notification.user_id == user.id, Notification.kind.in_(REQUEST_KINDS))
         .order_by(Notification.created_at.desc(), Notification.id)
         .limit(limit)
     ).all()
@@ -385,6 +387,7 @@ def mark_notifications_read(
     can change; another user's ids are ignored."""
     stmt = update(Notification).where(
         Notification.user_id == user.id, Notification.read_at.is_(None),
+        Notification.kind.in_(REQUEST_KINDS),
     )
     if body.ids is not None:
         stmt = stmt.where(Notification.id.in_(body.ids))

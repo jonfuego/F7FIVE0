@@ -366,10 +366,8 @@ def next_episode_for(
     _user: Annotated[User, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Optional[dict]:
-    from sqlalchemy import select
-
     from app.models.media_file import MediaKind
-    from app.models.tv import Episode
+    from app.services import next_episode as next_episode_service
 
     mf = db.get(MediaFile, media_file_id)
     if mf is None:
@@ -377,37 +375,4 @@ def next_episode_for(
     _enforce_library_access(db, mf, _user, None)
     if mf.kind != MediaKind.episode:
         return None
-    hidden = library_access.hidden_library_ids(db, _user)
-    ep = db.get(Episode, mf.ref_id)
-    if ep is None:
-        return None
-    siblings = sorted(
-        db.scalars(select(Episode).where(Episode.series_id == ep.series_id)),
-        key=lambda e: (e.season_number, e.episode_number),
-    )
-    # Specials (season 0) only chain into each other, never into season 1.
-    if ep.season_number > 0:
-        siblings = [e for e in siblings if e.season_number > 0]
-    after = [e for e in siblings
-             if (e.season_number, e.episode_number) > (ep.season_number, ep.episode_number)]
-    for nxt in after:
-        nf = db.scalars(
-            select(MediaFile).where(
-                MediaFile.kind == MediaKind.episode,
-                MediaFile.ref_id == nxt.id,
-                MediaFile.scan_state == ScanState.ready,
-                library_access.visible_media_file_clause(hidden),
-            )
-        ).first()
-        if nf is None:
-            continue
-        label = f"S{nxt.season_number:02d}E{nxt.episode_number:02d}"
-        return {
-            "series_id": str(ep.series_id),
-            "episode_id": str(nxt.id),
-            "media_file_id": str(nf.id),
-            "season_number": nxt.season_number,
-            "episode_number": nxt.episode_number,
-            "title": f"{label} - {nxt.title}" if nxt.title else label,
-        }
-    return None
+    return next_episode_service.next_episode_for_user(db, _user, mf)

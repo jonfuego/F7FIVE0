@@ -17,6 +17,9 @@ from app.models._mixins import UUIDPKMixin
 KIND_REQUEST_NEW = "request_new"
 KIND_REQUEST_AVAILABLE = "request_available"
 KIND_REQUEST_DENIED = "request_denied"
+# The kinds the Requests screens may show or mark read. Any other kind stays out
+# of their list, their unread count and their mark-all.
+REQUEST_KINDS = (KIND_REQUEST_NEW, KIND_REQUEST_AVAILABLE, KIND_REQUEST_DENIED)
 
 
 class Notification(UUIDPKMixin, Base):

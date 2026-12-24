@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional
 
@@ -92,10 +93,33 @@ def get_bearer_token(
     return authorization.split(" ", 1)[1].strip()
 
 
+@dataclass(frozen=True)
+class ResolvedSession:
+    """What a valid access token resolves to. `exp` is the token's own expiry
+    (UNIX seconds); the live stream ends at it."""
+
+    user: User
+    session_id: uuid.UUID
+    exp: Optional[int]
+
+
 def current_user(
     token: Annotated[str, Depends(get_bearer_token)],
     db: Annotated[Session, Depends(get_db)],
 ) -> User:
+    return resolve_session_user(db, token).user
+
+
+def resolve_session_user(
+    db: Session, token: str, *, use_cache: bool = True,
+) -> ResolvedSession:
+    """The one place an access token is checked against its session and user.
+
+    `current_user` (every ordinary request) and the live stream's connect-time
+    `authenticate_stream` both call it, so they cannot drift apart. Raises
+    HTTPException(401) with the same details either way. `use_cache=False`
+    skips the 10 s revocation micro-cache (the stream connect does not need it).
+    """
     try:
         payload = decode_access_token(token)
     except jwt.ExpiredSignatureError:
@@ -120,7 +144,7 @@ def current_user(
         raise HTTPException(status_code=401, detail="invalid_token")
 
     now = datetime.now(timezone.utc)
-    cached = _session_cache.get(session_id)
+    cached = _session_cache.get(session_id) if use_cache else None
     if cached is not None and now - cached[4] < _SESSION_CACHE_TTL:
         revoked_at, rotated_at, expires_at, sess_user_id, _ = cached
     else:
@@ -147,7 +171,9 @@ def current_user(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="inactive_or_unknown_user")
-    return user
+    exp = payload.get("exp")
+    return ResolvedSession(user=user, session_id=session_id,
+                           exp=int(exp) if exp is not None else None)
 
 
 def current_session_id(

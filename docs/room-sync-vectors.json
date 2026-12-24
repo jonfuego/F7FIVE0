@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "about": "Shared vectors for the room clock and hold rules (spec 13.3). Backend: backend/tests/services/test_room_vectors.py. Times are integer milliseconds on the server clock. Web and app add estimateOffset and driftAction sections in their ranges.",
+  "constants": {
+    "LEAD_MS": 1200,
+    "HOLD_MIN_MS": 500,
+    "HOLD_MAX_MS": 10000,
+    "HOLD_BUDGET_MS": 10000,
+    "HOLD_RETURN_MS": 10000,
+    "HOLDS_PER_MINUTE": 6,
+    "BACKSTOP_DRIFT_MS": 2000,
+    "TRANSITION_QUIET_MS": 5000,
+    "CATCHUP_MAX_MS": 15000,
+    "ANCHOR_BACK_MS": 2000
+  },
+  "position_at": [
+    {"name": "paused ignores the clock", "state": {"playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 100}, "t": 99999, "expect": 5000},
+    {"name": "playing before the scheduled start stays at the anchor", "state": {"playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200}, "t": 10000, "expect": 5000},
+    {"name": "playing exactly at the scheduled start", "state": {"playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200}, "t": 11200, "expect": 5000},
+    {"name": "playing after the scheduled start advances in step with the clock", "state": {"playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200}, "t": 14200, "expect": 8000},
+    {"name": "playing from zero", "state": {"playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 0}, "t": 1, "expect": 1}
+  ],
+  "commands": [
+    {"name": "play from paused is scheduled LEAD ahead", "state": {"rev": 2, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 10000, "cmd": "play", "pos_ms": null,
+     "expect": {"emit": "play", "rev": 3, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200}},
+    {"name": "play while already playing changes nothing", "state": {"rev": 3, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200, "duration_ms": 600000}, "now": 12000, "cmd": "play", "pos_ms": null,
+     "expect": {"emit": null, "rev": 3, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200}},
+    {"name": "pause while playing freezes the computed position", "state": {"rev": 3, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 10000, "duration_ms": 600000}, "now": 14000, "cmd": "pause", "pos_ms": null,
+     "expect": {"emit": "pause", "rev": 4, "playing": false, "anchor_pos_ms": 9000, "anchor_server_ms": 14000}},
+    {"name": "pause inside the lead window does not run backwards", "state": {"rev": 3, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 11200, "duration_ms": 600000}, "now": 10500, "cmd": "pause", "pos_ms": null,
+     "expect": {"emit": "pause", "rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 10500}},
+    {"name": "pause while paused changes nothing", "state": {"rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 10000, "cmd": "pause", "pos_ms": null,
+     "expect": {"emit": null, "rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0}},
+    {"name": "seek while paused lands now", "state": {"rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 20000, "cmd": "seek", "pos_ms": 30000,
+     "expect": {"emit": "seek", "rev": 5, "playing": false, "anchor_pos_ms": 30000, "anchor_server_ms": 20000}},
+    {"name": "seek while playing is scheduled LEAD ahead", "state": {"rev": 4, "playing": true, "anchor_pos_ms": 5000, "anchor_server_ms": 10000, "duration_ms": 600000}, "now": 20000, "cmd": "seek", "pos_ms": 30000,
+     "expect": {"emit": "seek", "rev": 5, "playing": true, "anchor_pos_ms": 30000, "anchor_server_ms": 21200}},
+    {"name": "seek past the end clamps to the duration", "state": {"rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 20000, "cmd": "seek", "pos_ms": 999999999,
+     "expect": {"emit": "seek", "rev": 5, "playing": false, "anchor_pos_ms": 600000, "anchor_server_ms": 20000}},
+    {"name": "a negative seek clamps to zero", "state": {"rev": 4, "playing": false, "anchor_pos_ms": 5000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 20000, "cmd": "seek", "pos_ms": -5,
+     "expect": {"emit": "seek", "rev": 5, "playing": false, "anchor_pos_ms": 0, "anchor_server_ms": 20000}},
+    {"name": "play at the very end has nothing to play", "state": {"rev": 4, "playing": false, "anchor_pos_ms": 600000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 1000, "cmd": "play", "pos_ms": null,
+     "expect": {"emit": null, "rev": 4, "playing": false, "anchor_pos_ms": 600000, "anchor_server_ms": 0}},
+    {"name": "pause after the computed position passed the end holds at the end", "state": {"rev": 3, "playing": true, "anchor_pos_ms": 590000, "anchor_server_ms": 0, "duration_ms": 600000}, "now": 20000, "cmd": "pause", "pos_ms": null,
+     "expect": {"emit": "pause", "rev": 4, "playing": false, "anchor_pos_ms": 600000, "anchor_server_ms": 20000}}
+  ],
+  "scenarios": [
+    {
+      "name": "buffering holds, everyone ready resumes after HOLD_MIN_MS, the hold is charged duration plus LEAD",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}, {"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 11500,
+         "expect": {"emit": ["hold"], "hold": true, "playing": false, "anchor_pos_ms": 11500, "anchor_server_ms": 2000, "rev": 4}},
+        {"t": 2300, "op": "report", "client": "b", "user": "u2", "state": "ready", "pos_ms": 11500,
+         "expect": {"emit": [], "hold": true, "playing": false, "rev": 4}},
+        {"t": 2499, "op": "tick", "expect": {"emit": [], "hold": true, "rev": 4}},
+        {"t": 2500, "op": "tick",
+         "expect": {"emit": ["resume"], "hold": false, "playing": true, "anchor_pos_ms": 11500, "anchor_server_ms": 3700, "rev": 5, "spent": {"u2": 1700}}}
+      ]
+    },
+    {
+      "name": "hold anchor is the reporter's position, not older than 2000 ms before the server position",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 5000,
+         "expect": {"emit": ["hold"], "anchor_pos_ms": 10000, "rev": 4}}
+      ]
+    },
+    {
+      "name": "hold anchor is not ahead of the server position",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 13000,
+         "expect": {"emit": ["hold"], "anchor_pos_ms": 12000, "rev": 4}}
+      ]
+    },
+    {
+      "name": "a joiner on a slow transcode never holds the room",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 20000, "op": "report", "client": "c", "user": "u3", "state": "buffering", "pos_ms": 0,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"c": "catching_up"}}},
+        {"t": 26000, "op": "report", "client": "c", "user": "u3", "state": "catching_up", "pos_ms": 0,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"c": "catching_up"}}},
+        {"t": 27000, "op": "report", "client": "c", "user": "u3", "state": "ready", "pos_ms": 37000,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"c": "ready"}}}
+      ]
+    },
+    {
+      "name": "a member recovering from behind never holds the room",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}, {"client_id": "b", "user_id": "u2", "state": "behind"}],
+      "steps": [
+        {"t": 30000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 0,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"b": "behind"}}}
+      ]
+    },
+    {
+      "name": "a drift hard seek is a catch-up, its buffering never holds",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 20000, "op": "report", "client": "a", "user": "u1", "state": "catching_up", "pos_ms": 5000,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"a": "catching_up"}}},
+        {"t": 20500, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 5000,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"a": "catching_up"}}}
+      ]
+    },
+    {
+      "name": "backstop: a far-off buffering report in a quiet room is treated as a catch-up",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000, "last_transition_ms": 0},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 20000, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 20000,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"a": "catching_up"}}}
+      ]
+    },
+    {
+      "name": "buffering right after a transition holds even when far from the server position",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000, "last_transition_ms": 18000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 20000, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 20000,
+         "expect": {"emit": ["hold"], "anchor_pos_ms": 28000, "rev": 4}}
+      ]
+    },
+    {
+      "name": "buffering within 2000 ms of the server position holds in a quiet room",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000, "last_transition_ms": 0},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 20000, "op": "report", "client": "a", "user": "u1", "state": "buffering", "pos_ms": 29000,
+         "expect": {"emit": ["hold"], "anchor_pos_ms": 29000, "rev": 4}}
+      ]
+    },
+    {
+      "name": "still catching up after 15 s becomes behind",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}],
+      "steps": [
+        {"t": 1000, "op": "report", "client": "a", "user": "u1", "state": "catching_up", "pos_ms": 0,
+         "expect": {"emit": [], "clients": {"a": "catching_up"}}},
+        {"t": 15999, "op": "tick", "expect": {"emit": [], "clients": {"a": "catching_up"}}},
+        {"t": 16000, "op": "tick", "expect": {"emit": [], "clients": {"a": "behind"}}}
+      ]
+    },
+    {
+      "name": "a hold ends, and its member is out for the file, when the next restart delay would spend the budget",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}, {"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 12000,
+         "expect": {"emit": ["hold"], "anchor_pos_ms": 12000, "rev": 4}},
+        {"t": 10799, "op": "tick", "expect": {"emit": [], "hold": true, "rev": 4, "clients": {"b": "buffering"}}},
+        {"t": 10800, "op": "tick",
+         "expect": {"emit": ["resume"], "hold": false, "playing": true, "anchor_pos_ms": 12000, "anchor_server_ms": 12000, "rev": 5, "clients": {"b": "behind"}, "spent": {"u2": 10000}}},
+        {"t": 20000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 0,
+         "expect": {"emit": [], "playing": true, "rev": 5, "clients": {"b": "behind"}}}
+      ]
+    },
+    {
+      "name": "restart delays count: a member with 8300 ms spent is out after 500 ms of its next hold",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "spent": {"u2": 8300},
+      "clients": [{"client_id": "a", "user_id": "u1", "state": "ready"}, {"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 12000,
+         "expect": {"emit": ["hold"], "rev": 4}},
+        {"t": 2499, "op": "tick", "expect": {"emit": [], "hold": true, "rev": 4}},
+        {"t": 2500, "op": "tick",
+         "expect": {"emit": ["resume"], "hold": false, "playing": true, "anchor_server_ms": 3700, "rev": 5, "clients": {"b": "behind"}, "spent": {"u2": 10000}}}
+      ]
+    },
+    {
+      "name": "a member who cannot afford a minimum hold (500 ms plus the restart delay) never creates one",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "spent": {"u2": 8400},
+      "clients": [{"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 12000,
+         "expect": {"emit": [], "playing": true, "rev": 3, "clients": {"b": "behind"}}}
+      ]
+    },
+    {
+      "name": "a behind member with budget left returns after 10 s in the dead zone",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "b", "user_id": "u2", "state": "behind"}],
+      "steps": [
+        {"t": 30000, "op": "report", "client": "b", "user": "u2", "state": "ready", "pos_ms": 40000,
+         "expect": {"emit": [], "clients": {"b": "behind"}}},
+        {"t": 39999, "op": "report", "client": "b", "user": "u2", "state": "ready", "pos_ms": 49999,
+         "expect": {"emit": [], "clients": {"b": "behind"}}},
+        {"t": 40000, "op": "report", "client": "b", "user": "u2", "state": "ready", "pos_ms": 50000,
+         "expect": {"emit": [], "clients": {"b": "ready"}}}
+      ]
+    },
+    {
+      "name": "a controller's pause clears a hold and charges the hold's duration",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 12000,
+         "expect": {"emit": ["hold"], "rev": 4}},
+        {"t": 3000, "op": "command", "cmd": "pause", "by": "u9", "pos_ms": null,
+         "expect": {"emit": ["pause"], "hold": false, "playing": false, "anchor_pos_ms": 12000, "rev": 5, "spent": {"u2": 1000}}}
+      ]
+    },
+    {
+      "name": "a controller's play during a hold resumes at once and charges duration plus LEAD",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [{"client_id": "b", "user_id": "u2", "state": "ready"}],
+      "steps": [
+        {"t": 2000, "op": "report", "client": "b", "user": "u2", "state": "buffering", "pos_ms": 12000,
+         "expect": {"emit": ["hold"], "rev": 4}},
+        {"t": 3000, "op": "command", "cmd": "play", "by": "u9", "pos_ms": null,
+         "expect": {"emit": ["play"], "hold": false, "playing": true, "anchor_pos_ms": 12000, "anchor_server_ms": 4200, "rev": 5, "spent": {"u2": 2200}}}
+      ]
+    },
+    {
+      "name": "the end of the media holds the room paused at the end",
+      "state": {"rev": 3, "playing": true, "anchor_pos_ms": 590000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "clients": [],
+      "steps": [
+        {"t": 9999, "op": "tick", "expect": {"emit": [], "playing": true, "rev": 3}},
+        {"t": 10000, "op": "tick", "expect": {"emit": ["pause"], "playing": false, "anchor_pos_ms": 600000, "anchor_server_ms": 10000, "rev": 4}}
+      ]
+    },
+    {
+      "name": "load starts the new file at zero, LEAD ahead, with budgets reset",
+      "state": {"rev": 7, "playing": true, "anchor_pos_ms": 10000, "anchor_server_ms": 0, "duration_ms": 600000},
+      "spent": {"u2": 5000},
+      "clients": [{"client_id": "b", "user_id": "u2", "state": "behind"}],
+      "steps": [
+        {"t": 50000, "op": "load", "media_file_id": "m2", "duration_ms": 1200000, "by": "u9",
+         "expect": {"emit": ["load"], "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 51200, "rev": 8, "hold": false, "spent": {}, "clients": {"b": "ready"}}}
+      ]
+    }
+  ]
+}
