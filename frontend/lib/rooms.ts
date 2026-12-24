@@ -1,0 +1,271 @@
+// Watch Together: types, the HTTP client, and the pure event reducer.
+//
+// Everything a room shows about other people (display names, titles) is cleaned
+// on the way in (`normalizeSnapshot`, `normalizeInvite`) with the mirror of the
+// server's clean_label, and components clean again on render: a name or title
+// reaches the screen as plain text no matter which path brought it.
+
+import { cleanName, cleanTitle } from "./room-text.ts";
+import { revAction } from "./room-sync.ts";
+
+export type SyncLabel = "ready" | "buffering" | "catching_up" | "behind" | "away";
+export type Presence = "here" | "away";
+
+export type RoomMember = {
+  id: string;
+  display_name: string;
+  role: "host" | "member";
+  can_control: boolean;
+  has_control: boolean;
+  presence: Presence;
+  sync: SyncLabel;
+};
+
+export type RoomHold = { reason: string; since_ms: number } | null;
+
+export type RoomStateData = {
+  room_id: string;
+  rev: number;
+  playing: boolean;
+  anchor_pos_ms: number;
+  anchor_server_ms: number;
+  media_file_id: string | null;
+  hold: RoomHold;
+  cmd: string | null;
+  by_user_id: string | null;
+  server_ms: number;
+};
+
+export type RoomInfo = {
+  id: string;
+  host_user_id: string;
+  media_file_id: string | null;
+  media_kind: string;
+  title: string;
+  state: "open" | "ended";
+  everyone_controls: boolean;
+  max_members: number;
+};
+
+export type RoomSnapshot = {
+  room: RoomInfo;
+  state: RoomStateData;
+  members: RoomMember[];
+  me: { user_id: string; is_host: boolean; has_control: boolean };
+};
+
+export type RoomInvite = {
+  room_id: string;
+  host: { id: string; display_name: string };
+  title: string;
+  media_kind: string;
+};
+
+export type Person = { id: string; display_name: string };
+
+export type CommandType = "play" | "pause" | "seek" | "next";
+
+export type SyncReport = {
+  client_id: string;
+  state: "ready" | "buffering" | "catching_up";
+  has_player: boolean;
+  pos_ms: number;
+  rev: number;
+};
+
+// ---- normalising what the server sends --------------------------------------------------
+
+export function normalizeMember(m: RoomMember): RoomMember {
+  return { ...m, display_name: cleanName(m.display_name) };
+}
+
+export function normalizeSnapshot(s: RoomSnapshot): RoomSnapshot {
+  return {
+    ...s,
+    room: { ...s.room, title: cleanTitle(s.room.title) },
+    members: s.members.map(normalizeMember),
+  };
+}
+
+export function normalizeInvite(i: RoomInvite): RoomInvite {
+  return {
+    ...i,
+    host: { ...i.host, display_name: cleanName(i.host?.display_name) },
+    title: cleanTitle(i.title),
+  };
+}
+
+// ---- the HTTP client (injectable, so node:test can drive it) ---------------------------------
+
+export type Http = {
+  get<T>(path: string): Promise<T>;
+  post<T>(path: string, body?: unknown): Promise<T>;
+  patch<T>(path: string, body?: unknown): Promise<T>;
+};
+
+export function createRoomsApi(http: Http) {
+  const r = (id: string) => `/api/rooms/${encodeURIComponent(id)}`;
+  return {
+    async people(mediaFileId: string): Promise<Person[]> {
+      const out = await http.get<Person[]>(`/api/rooms/people?media_file_id=${encodeURIComponent(mediaFileId)}`);
+      return out.map((p) => ({ ...p, display_name: cleanName(p.display_name) }));
+    },
+    async create(mediaFileId: string, opts: { startSec?: number; inviteUserIds?: string[] } = {}) {
+      const body: Record<string, unknown> = { media_file_id: mediaFileId };
+      if (opts.startSec !== undefined) body.start_sec = opts.startSec;
+      if (opts.inviteUserIds?.length) body.invite_user_ids = opts.inviteUserIds;
+      return normalizeSnapshot(await http.post<RoomSnapshot>("/api/rooms", body));
+    },
+    async current(): Promise<RoomSnapshot | null> {
+      const out = await http.get<RoomSnapshot | { room: null }>("/api/rooms/current");
+      return out.room === null ? null : normalizeSnapshot(out as RoomSnapshot);
+    },
+    async invites(): Promise<{ count: number; items: RoomInvite[] }> {
+      const out = await http.get<{ count: number; items: RoomInvite[] }>("/api/rooms/invites");
+      return { count: out.count, items: out.items.map(normalizeInvite) };
+    },
+    async snapshot(id: string) {
+      return normalizeSnapshot(await http.get<RoomSnapshot>(r(id)));
+    },
+    async invite(id: string, userIds: string[]) {
+      return http.post<{ invited: string[]; skipped: string[] }>(`${r(id)}/invites`, { user_ids: userIds });
+    },
+    async join(id: string) {
+      return normalizeSnapshot(await http.post<RoomSnapshot>(`${r(id)}/join`));
+    },
+    async decline(id: string) {
+      await http.post<void>(`${r(id)}/decline`);
+    },
+    async leave(id: string) {
+      await http.post<void>(`${r(id)}/leave`);
+    },
+    async end(id: string) {
+      await http.post<void>(`${r(id)}/end`);
+    },
+    async setEveryoneControls(id: string, value: boolean) {
+      return normalizeSnapshot(await http.patch<RoomSnapshot>(r(id), { everyone_controls: value }));
+    },
+    async makeHost(id: string, userId: string) {
+      return normalizeSnapshot(await http.patch<RoomSnapshot>(r(id), { host_user_id: userId }));
+    },
+    async setControl(id: string, userId: string, canControl: boolean) {
+      return normalizeSnapshot(
+        await http.patch<RoomSnapshot>(`${r(id)}/members/${encodeURIComponent(userId)}`, { can_control: canControl }),
+      );
+    },
+    async remove(id: string, userId: string) {
+      return normalizeSnapshot(await http.post<RoomSnapshot>(`${r(id)}/members/${encodeURIComponent(userId)}/remove`));
+    },
+    async command(id: string, type: CommandType, posMs?: number) {
+      const body: Record<string, unknown> = { cmd_id: newCmdId(), type };
+      if (type === "seek" && posMs !== undefined) body.pos_ms = Math.round(posMs);
+      return normalizeSnapshot(await http.post<RoomSnapshot>(`${r(id)}/commands`, body));
+    },
+    async sync(id: string, report: SyncReport) {
+      await http.post<unknown>(`${r(id)}/sync`, report);
+    },
+  };
+}
+
+export function newCmdId(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+}
+
+// ---- the reducer ---------------------------------------------------------------------------------
+
+export type RoomView = {
+  snapshot: RoomSnapshot | null;
+  /** The last rev applied (from a snapshot or a room.state event). */
+  lastRev: number | null;
+  invites: RoomInvite[];
+  /** The newest invite that has not been dismissed (drives the toast). */
+  toast: RoomInvite | null;
+};
+
+export const EMPTY_VIEW: RoomView = { snapshot: null, lastRev: null, invites: [], toast: null };
+
+export type Effect = "none" | "snapshot" | "invites";
+
+type Ev = { type: string; data: unknown };
+
+/** One live event in, the next view and what the caller must fetch (if anything)
+ * out. Pure: no I/O. Events for another room are ignored. */
+export function reduceEvent(view: RoomView, ev: Ev): { view: RoomView; effect: Effect } {
+  const snap = view.snapshot;
+  const d = (ev.data ?? {}) as Record<string, unknown>;
+  switch (ev.type) {
+    case "hub.hello":
+      return { view, effect: "snapshot" };
+    case "room.invite": {
+      const invite = normalizeInvite(d as unknown as RoomInvite);
+      if (!invite.room_id) return { view, effect: "none" };
+      const rest = view.invites.filter((i) => i.room_id !== invite.room_id);
+      return { view: { ...view, invites: [invite, ...rest], toast: invite }, effect: "none" };
+    }
+    case "room.state": {
+      if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
+      const state = d as unknown as RoomStateData;
+      const act = revAction(view.lastRev, state.rev);
+      if (act === "ignore") return { view, effect: "none" };
+      if (act === "snapshot") return { view, effect: "snapshot" };
+      return {
+        view: { ...view, lastRev: state.rev, snapshot: { ...snap, state: { ...snap.state, ...state } } },
+        effect: "none",
+      };
+    }
+    case "room.members": {
+      if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
+      const members = (d.members as RoomMember[]).map(normalizeMember);
+      const me = members.find((m) => m.id === snap.me.user_id);
+      return {
+        view: {
+          ...view,
+          snapshot: {
+            ...snap,
+            members,
+            me: me ? { ...snap.me, is_host: me.role === "host", has_control: me.has_control } : snap.me,
+            room: { ...snap.room, host_user_id: members.find((m) => m.role === "host")?.id ?? snap.room.host_user_id },
+          },
+        },
+        effect: "none",
+      };
+    }
+    case "room.member_sync": {
+      if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
+      const members = snap.members.map((m) => (m.id === d.user_id ? { ...m, sync: d.sync as SyncLabel } : m));
+      return { view: { ...view, snapshot: { ...snap, members } }, effect: "none" };
+    }
+    case "room.ended":
+    case "room.removed": {
+      const gone = d.room_id as string;
+      const invites = view.invites.filter((i) => i.room_id !== gone);
+      const inRoom = snap !== null && snap.room.id === gone;
+      return {
+        view: {
+          snapshot: inRoom ? null : snap,
+          lastRev: inRoom ? null : view.lastRev,
+          invites,
+          toast: view.toast?.room_id === gone ? null : view.toast,
+        },
+        effect: "invites",
+      };
+    }
+    default:
+      return { view, effect: "none" };
+  }
+}
+
+/** Replace the room from a fresh snapshot (join, `GET /{id}`, `GET /current`, a
+ * command's reply). */
+export function withSnapshot(view: RoomView, snapshot: RoomSnapshot | null): RoomView {
+  if (snapshot === null) return { ...view, snapshot: null, lastRev: null };
+  const invites = view.invites.filter((i) => i.room_id !== snapshot.room.id);
+  return { ...view, snapshot, lastRev: snapshot.state.rev, invites };
+}
+
+export function withInvites(view: RoomView, invites: RoomInvite[]): RoomView {
+  const toast = view.toast && invites.some((i) => i.room_id === view.toast?.room_id) ? view.toast : null;
+  return { ...view, invites, toast };
+}

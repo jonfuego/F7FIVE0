@@ -100,6 +100,9 @@ type Props = {
   // watch page, which hands it to VideoTransport and also reads the playing
   // rendition height from it for the info line.
   onQualityControl?: (data: QualityControlData | null) => void;
+  // In a Watch Together room a Cast receiver can not run the sync logic, so the
+  // launcher is hidden.
+  hideCast?: boolean;
 };
 
 const HEARTBEAT_MS = 10_000;
@@ -131,6 +134,7 @@ export function Player({
   serverQuality,
   onServerQuality,
   onQualityControl,
+  hideCast = false,
 }: Props) {
   const features = useFeatures();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -682,7 +686,7 @@ export function Player({
       {/* Top-right overlay: cast button only. The quality gear moved to the
           VideoTransport controls row (it was too close to the Close player X). */}
       <div className="absolute right-3 top-3 z-10 flex items-center gap-2">
-        <CastButton status={cast.status} />
+        {hideCast ? null : <CastButton status={cast.status} />}
       </div>
     </div>
   );

@@ -1,0 +1,308 @@
+// The room store: one per tab. Holds the room snapshot, the invite list, the server
+// clock offset, and runs the actions. Live events go through the pure reducer in
+// rooms.ts; the store only does what the reducer's `effect` asks (fetch a snapshot
+// or the invites). A factory with injected parts so node:test can drive it; the
+// tab's instance is `roomStore`.
+
+"use client";
+
+import { useSyncExternalStore } from "react";
+import { ApiError, apiGet, apiPatch, apiPost } from "./client-api.ts";
+import { fetchServerClock, liveManager, type LiveEvent, type LiveManager } from "./live.ts";
+import {
+  createRoomsApi,
+  EMPTY_VIEW,
+  reduceEvent,
+  withInvites,
+  withSnapshot,
+  type CommandType,
+  type RoomView,
+  type SyncReport,
+} from "./rooms.ts";
+import { estimateOffset, smoothOffset, type OffsetSample } from "./room-sync.ts";
+
+export type RoomStoreState = {
+  /** Rooms are on and the store is listening. */
+  active: boolean;
+  view: RoomView;
+  /** Server clock minus local clock, ms; null until measured. */
+  offsetMs: number | null;
+  /** The last action error, as a short label for the UI. */
+  error: string | null;
+};
+
+const INITIAL: RoomStoreState = { active: false, view: EMPTY_VIEW, offsetMs: null, error: null };
+
+/** Short, honest labels for the errors a person can hit (spec 11). */
+export function errorLabel(err: unknown): string {
+  const detail = err instanceof ApiError ? err.detail : null;
+  switch (detail) {
+    case "room_full":
+      return "Room is full";
+    case "already_in_room":
+    case "room_open":
+      return "Already in a room";
+    case "media_not_found":
+    case "kind_not_supported":
+    case "room_not_found":
+      return "Cannot watch this title";
+    case "not_ready":
+      return "This title is not ready";
+    case "room_ended":
+      return "Room ended";
+    case "no_control":
+    case "host_only":
+      return "You cannot do that";
+    case "feature_disabled":
+      return "Watch together is off";
+    default:
+      if (err instanceof ApiError && err.status === 429) return "Too many tries, wait a moment";
+      return "Something went wrong";
+  }
+}
+
+export type RoomStoreDeps = {
+  api: ReturnType<typeof createRoomsApi>;
+  live: Pick<LiveManager, "subscribe" | "setEnabled" | "clientId">;
+  /** One /api/time sample. */
+  sampleClock: () => Promise<OffsetSample>;
+  now: () => number;
+  setInterval: (fn: () => void, ms: number) => unknown;
+  clearInterval: (id: unknown) => void;
+  /** Called when the page returns to the foreground. Returns the unsubscribe. */
+  onForeground: (fn: () => void) => () => void;
+};
+
+const OFFSET_RESAMPLE_MS = 30_000;
+
+export function createRoomStore(deps: RoomStoreDeps) {
+  let state: RoomStoreState = INITIAL;
+  const listeners = new Set<() => void>();
+  let unsubLive: (() => void) | null = null;
+  let unsubForeground: (() => void) | null = null;
+  let timer: unknown = null;
+  let measuring = false;
+
+  function set(patch: Partial<RoomStoreState>): void {
+    state = { ...state, ...patch };
+    for (const l of [...listeners]) l();
+  }
+  function setView(view: RoomView): void {
+    set({ view });
+  }
+
+  async function measureOffset(samples: number): Promise<void> {
+    if (measuring) return;
+    measuring = true;
+    try {
+      const got: OffsetSample[] = [];
+      for (let i = 0; i < samples; i++) {
+        try {
+          got.push(await deps.sampleClock());
+        } catch {
+          /* a failed sample is simply not used */
+        }
+      }
+      const best = estimateOffset(got);
+      if (best !== null) set({ offsetMs: smoothOffset(state.offsetMs, best) });
+    } finally {
+      measuring = false;
+    }
+  }
+
+  async function refreshInvites(): Promise<void> {
+    try {
+      const { items } = await deps.api.invites();
+      setView(withInvites(state.view, items));
+    } catch {
+      /* keep what we have; the next hello or foreground refreshes */
+    }
+  }
+
+  async function refreshSnapshot(): Promise<void> {
+    try {
+      setView(withSnapshot(state.view, await deps.api.current()));
+    } catch {
+      /* same */
+    }
+  }
+
+  async function refreshAll(): Promise<void> {
+    await Promise.all([refreshSnapshot(), refreshInvites()]);
+  }
+
+  function onEvent(ev: LiveEvent): void {
+    const { view, effect } = reduceEvent(state.view, ev);
+    if (view !== state.view) setView(view);
+    if (ev.type === "hub.hello") void measureOffset(4);
+    if (effect === "snapshot") void refreshAll();
+    else if (effect === "invites") void refreshInvites();
+  }
+
+  async function act<T>(fn: () => Promise<T>): Promise<T | null> {
+    try {
+      const out = await fn();
+      if (state.error !== null) set({ error: null });
+      return out;
+    } catch (err) {
+      set({ error: errorLabel(err) });
+      return null;
+    }
+  }
+
+  const roomId = (): string | null => state.view.snapshot?.room.id ?? null;
+
+  return {
+    getState: (): RoomStoreState => state,
+    subscribe(l: () => void): () => void {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+    serverNow: (): number => deps.now() + (state.offsetMs ?? 0),
+    clientId: (): string => deps.live.clientId(),
+
+    /** Start listening (rooms are on and the user is signed in). Idempotent. */
+    start(): void {
+      if (state.active) return;
+      set({ active: true });
+      deps.live.setEnabled(true);
+      unsubLive = deps.live.subscribe(onEvent);
+      unsubForeground = deps.onForeground(() => {
+        void refreshAll();
+        void measureOffset(4);
+      });
+      timer = deps.setInterval(() => {
+        if (state.view.snapshot) void measureOffset(4);
+      }, OFFSET_RESAMPLE_MS);
+      void measureOffset(5);
+      void refreshAll();
+    },
+
+    stop(): void {
+      if (!state.active) return;
+      unsubLive?.();
+      unsubForeground?.();
+      unsubLive = unsubForeground = null;
+      if (timer !== null) deps.clearInterval(timer);
+      timer = null;
+      deps.live.setEnabled(false);
+      set({ active: false, view: EMPTY_VIEW });
+    },
+
+    refreshInvites,
+    refreshSnapshot,
+    dismissToast: () => setView({ ...state.view, toast: null }),
+    clearError: () => set({ error: null }),
+
+    async create(mediaFileId: string, opts: { startSec?: number; inviteUserIds?: string[] } = {}) {
+      const snap = await act(() => deps.api.create(mediaFileId, opts));
+      if (snap) {
+        setView(withSnapshot(state.view, snap));
+        void measureOffset(5);
+      }
+      return snap;
+    },
+    async join(id: string) {
+      const snap = await act(() => deps.api.join(id));
+      if (snap) {
+        setView(withSnapshot(state.view, snap));
+        void measureOffset(5);
+      } else {
+        void refreshInvites();
+      }
+      return snap;
+    },
+    async decline(id: string) {
+      await act(() => deps.api.decline(id));
+      void refreshInvites();
+    },
+    async leave() {
+      const id = roomId();
+      if (!id) return;
+      await act(() => deps.api.leave(id));
+      setView(withSnapshot(state.view, null));
+    },
+    async end() {
+      const id = roomId();
+      if (!id) return;
+      await act(() => deps.api.end(id));
+      setView(withSnapshot(state.view, null));
+    },
+    async invite(userIds: string[]) {
+      const id = roomId();
+      return id ? act(() => deps.api.invite(id, userIds)) : null;
+    },
+    async command(type: CommandType, posMs?: number) {
+      const id = roomId();
+      if (!id) return null;
+      const snap = await act(() => deps.api.command(id, type, posMs));
+      if (snap) setView(withSnapshot(state.view, snap));
+      return snap;
+    },
+    async setControl(userId: string, canControl: boolean) {
+      const id = roomId();
+      const snap = id ? await act(() => deps.api.setControl(id, userId, canControl)) : null;
+      if (snap) setView(withSnapshot(state.view, snap));
+    },
+    async setEveryoneControls(value: boolean) {
+      const id = roomId();
+      const snap = id ? await act(() => deps.api.setEveryoneControls(id, value)) : null;
+      if (snap) setView(withSnapshot(state.view, snap));
+    },
+    async makeHost(userId: string) {
+      const id = roomId();
+      const snap = id ? await act(() => deps.api.makeHost(id, userId)) : null;
+      if (snap) setView(withSnapshot(state.view, snap));
+    },
+    async remove(userId: string) {
+      const id = roomId();
+      const snap = id ? await act(() => deps.api.remove(id, userId)) : null;
+      if (snap) setView(withSnapshot(state.view, snap));
+    },
+    /** A sync report. Failures are dropped: the next one carries the same truth. */
+    async report(r: Omit<SyncReport, "client_id" | "rev">) {
+      const id = roomId();
+      if (!id) return;
+      const rev = state.view.lastRev ?? 0;
+      try {
+        await deps.api.sync(id, { ...r, client_id: deps.live.clientId(), rev });
+      } catch {
+        /* see above */
+      }
+    },
+  };
+}
+
+export type RoomStore = ReturnType<typeof createRoomStore>;
+
+const http = {
+  get: <T,>(path: string) => apiGet<T>(path),
+  post: <T,>(path: string, body?: unknown) => apiPost<T>(path, body),
+  patch: <T,>(path: string, body?: unknown) => apiPatch<T>(path, body),
+};
+
+export const roomsApi = createRoomsApi(http);
+
+export const roomStore: RoomStore = createRoomStore({
+  api: roomsApi,
+  live: liveManager,
+  sampleClock: fetchServerClock,
+  now: () => Date.now(),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (id) => clearInterval(id as ReturnType<typeof setInterval>),
+  onForeground: (fn) => {
+    if (typeof document === "undefined") return () => {};
+    const h = () => {
+      if (document.visibilityState === "visible") fn();
+    };
+    document.addEventListener("visibilitychange", h);
+    return () => document.removeEventListener("visibilitychange", h);
+  },
+});
+
+/** The store's state, re-rendering on every change. */
+export function useRoomState(): RoomStoreState {
+  return useSyncExternalStore(roomStore.subscribe, roomStore.getState, () => INITIAL);
+}
