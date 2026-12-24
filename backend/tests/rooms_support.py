@@ -134,3 +134,43 @@ def drain(sub) -> list:
 
 def types(events) -> list[str]:
     return [e.type for e in events]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture()
+def threaded_sessions(engine, tmp_path):
+    """A session factory over independent connections, for tests that run the
+    service from several threads at once. SQLite: a private file database (the
+    shared in-memory one is one connection). PostgreSQL: a second engine on the
+    suite's database, wiped afterwards. Foreign keys are on, as in the suite."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import QueuePool
+
+    from app.db import Base
+
+    if engine.dialect.name == "postgresql":
+        from tests.conftest import private_pg_engine, wipe_all_tables
+
+        eng = private_pg_engine(engine, pool_size=10, max_overflow=30)
+    else:
+        eng = create_engine(
+            f"sqlite:///{(tmp_path / 'rooms.db').as_posix()}",
+            connect_args={"check_same_thread": False, "timeout": 60},
+            poolclass=QueuePool, pool_size=25, max_overflow=15, future=True,
+        )
+
+        @event.listens_for(eng, "connect")
+        def _fk(dbapi, _rec):
+            cur = dbapi.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.close()
+
+        Base.metadata.create_all(eng)
+    factory = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False, future=True)
+    yield factory
+    if engine.dialect.name == "postgresql":
+        wipe_all_tables(eng)
+    eng.dispose()

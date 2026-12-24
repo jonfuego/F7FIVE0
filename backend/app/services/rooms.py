@@ -320,11 +320,20 @@ def has_control(room: WatchRoom, member: RoomMember) -> bool:
             or bool(room.everyone_controls))
 
 
+def _is_here(rt: RoomRuntime, user_id: Any) -> bool:
+    """Here while a stream is open, and for 30 s after it closes (a reconnect, a
+    token-expiry reopen) so a blip does not flicker the member list."""
+    if live_hub.hub.has_stream(user_id):
+        return True
+    seen = rt.last_here.get(str(user_id))
+    return seen is None or clock_ms() - seen < PRESENCE_AWAY_MS
+
+
 def members_payload(db: Session, room: WatchRoom, rt: RoomRuntime) -> list[dict]:
     out = []
     for m, u in _joined_rows(db, room.id):
         uid = str(u.id)
-        here = live_hub.hub.has_stream(u.id)
+        here = _is_here(rt, u.id)
         sync = rt.brain.member_label(uid) if rt.brain is not None else "ready"
         out.append({
             "id": uid,
@@ -458,8 +467,10 @@ def _require_member(db: Session, rt: RoomRuntime, room: Optional[WatchRoom], use
 
 
 def _require_host(room: WatchRoom, user: User) -> None:
+    """Host-only routes. Callers are already joined members (they know the room
+    exists), so a plain 403 reveals nothing; a non-member never reaches this."""
     if room.host_user_id != user.id:
-        raise _not_found()  # a member without host rights learns nothing extra
+        raise RoomError(403, "host_only")
 
 
 # ---- create / invite / join ------------------------------------------------------
@@ -991,6 +1002,28 @@ def _check_access(db: Session, room: WatchRoom, rt: RoomRuntime, out: Outbox) ->
     return False
 
 
+def _host_lost(db: Session, room: WatchRoom, rt: RoomRuntime, host_uid: str, now: int,
+               out: Outbox) -> bool:
+    """The host's presence has been gone for 60 s. The ROLE passes (per the Q3
+    policy) to a member who is actually here; the old host stays a member, as an
+    away one, until the 5-minute drop. With nobody else here there is nobody to
+    hand it to and nothing changes. Returns True when the room ended."""
+    here = [(m, u) for m, u in _joined_rows(db, room.id)
+            if str(u.id) != host_uid and live_hub.hub.has_stream(u.id)]
+    decision = room_policy.on_host_leaves([
+        room_policy.Seat(u.id, m.joined_at, bool(m.can_control)) for m, u in here]) if here else None
+    if decision is None:
+        return False
+    if decision.action == "transfer" and decision.new_host_user_id is not None:
+        room.host_user_id = decision.new_host_user_id
+        db.flush()
+        rt.presence.pop(host_uid, None)
+        _publish_members(db, room, rt, out)
+        return False
+    _end_room(db, room, rt, decision.reason or "host_left", out)
+    return True
+
+
 def _presence_pass(db: Session, room: WatchRoom, rt: RoomRuntime, brain: RoomBrain, now: int,
                    grace: bool, out: Outbox) -> None:
     hub = live_hub.hub
@@ -1023,9 +1056,9 @@ def _presence_pass(db: Session, room: WatchRoom, rt: RoomRuntime, brain: RoomBra
             changed = True
         if grace:
             continue
-        if room.host_user_id == u.id and away_ms >= HOST_LOST_MS and len(_joined_rows(db, room.id)) > 1:
-            _leave_member(db, room, rt, m, MEMBER_LEFT, out)
-            return
+        if room.host_user_id == u.id and away_ms >= HOST_LOST_MS:
+            if _host_lost(db, room, rt, uid, now, out):
+                return
         if away_ms >= MEMBER_DROP_MS:
             _leave_member(db, room, rt, m, MEMBER_LEFT, out)
             if room.state != ROOM_OPEN:

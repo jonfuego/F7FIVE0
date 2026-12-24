@@ -3,7 +3,7 @@
 Covers:
   - auth rejection: GET /api/live with NO bearer token returns 401.
   - a published event is received by a connected SSE client.
-  - POST /api/live/command publishes and echoes the envelope.
+  - POST /api/live/command is gone (404 for everyone).
   - GET /api/time returns a server clock a client can offset against.
 
 The `client` fixture from conftest overrides current_user, so it is used for
@@ -127,19 +127,20 @@ def test_sse_frame_format():
     assert text.endswith("\n\n")
 
 
-def test_command_publishes_and_echoes(client):
-    r = client.post(
-        "/api/live/command",
-        json={"type": "room.play", "data": {"at": 12.5}},
-    )
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["type"] == "room.play"
-    # The command payload is namespaced with the sender under "payload".
-    assert body["data"]["payload"] == {"at": 12.5}
-    assert "from_user_id" in body["data"]
-    assert isinstance(body["ts"], (int, float))
-    assert body["id"]
+def test_the_generic_command_route_is_gone_for_admin_and_member(client, unauthed):
+    """`POST /api/live/command` let any signed-in user publish any event type to
+    every connected client. It was removed before rooms shipped; nothing replaces it
+    (rooms have their own typed routes). Flipped from the old publish-and-echo test."""
+    r = client.post("/api/live/command", json={"type": "room.play", "data": {"at": 12.5}})
+    assert r.status_code == 404                      # the `client` fixture is an admin
+    r = unauthed.post("/api/live/command", json={"type": "room.play"},
+                      headers={"authorization": "Bearer not-a-jwt"})
+    assert r.status_code == 404                      # no handler, so no auth check either
+
+
+def test_no_route_path_ends_in_live_command():
+    paths = app.openapi()["paths"]
+    assert [p for p in paths if p.endswith("/live/command")] == []
 
 
 def test_server_time_endpoint(client):

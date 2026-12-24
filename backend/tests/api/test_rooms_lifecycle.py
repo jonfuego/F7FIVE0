@@ -320,7 +320,7 @@ def test_only_the_host_may_end_patch_or_remove(world):
                lambda: rooms.invite(world.db, world.b, rid, [world.c.id])):
         with pytest.raises(rooms.RoomError) as e:
             fn()
-        assert e.value.status == 404
+        assert (e.value.status, e.value.code) == (403, "host_only")
 
 
 def test_remove_member_sends_room_removed_and_blocks_rejoin(world):
