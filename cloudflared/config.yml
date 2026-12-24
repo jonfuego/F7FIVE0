@@ -58,6 +58,20 @@ ingress:
     path: ^/api/requests/.*
     service: http://127.0.0.1:3001
 
+  # Watch Together rooms. Wrapped by the Next BFF (cookie -> Bearer, 4 KB body
+  # cap). Above the broad ^/api/.* rule, or the browser reaches the API with no
+  # Bearer and gets a 401.
+  - hostname: media.example.com
+    path: ^/api/rooms/.*
+    service: http://127.0.0.1:3001
+
+  # The live SSE stream is exactly /api/live (no trailing slash), so it needs its
+  # own rule; without it the browser's EventSource falls through to the API with
+  # no cookie swap and gets a 401.
+  - hostname: media.example.com
+    path: ^/api/live$
+    service: http://127.0.0.1:3001
+
   # ---- Backend services ---------------------------------------------------
   # Stream Gateway: HLS manifests + segments, direct-play byte ranges. The
   # gateway validates the signed URL inline via HMAC before any DB work.
