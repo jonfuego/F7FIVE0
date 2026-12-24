@@ -1,5 +1,5 @@
-// The Admin Rooms card: the rooms list (open, and ended inside the retention
-// window) with End, and the settings (on or off, member limit, retention days).
+// The Admin Rooms card: every room (open or ended; an ended room stays until an
+// admin deletes it) with End, and the settings (on or off, member limit).
 // Presentational; /admin/rooms hands in the data. Hosts' names and titles are
 // other people's text: cleaned again here and rendered as text nodes only.
 
@@ -17,7 +17,7 @@ export type AdminRoom = {
   ended_at: string | null;
 };
 
-export type RoomSettings = { enabled: boolean; max_members: number; retention_days: number };
+export type RoomSettings = { enabled: boolean; max_members: number };
 
 export function RoomsCard({
   rooms,
@@ -54,18 +54,6 @@ export function RoomsCard({
             disabled={busy}
             className="w-16 rounded-lg border border-line-strong bg-surface-1 px-2 py-1"
             onChange={(e) => onSettings({ ...settings, max_members: Number(e.target.value) })}
-          />
-        </label>
-        <label className="flex items-center gap-2">
-          Retention days
-          <input
-            type="number"
-            min={1}
-            max={365}
-            value={settings.retention_days}
-            disabled={busy}
-            className="w-20 rounded-lg border border-line-strong bg-surface-1 px-2 py-1"
-            onChange={(e) => onSettings({ ...settings, retention_days: Number(e.target.value) })}
           />
         </label>
       </section>

@@ -133,7 +133,7 @@ for (const payload of PAYLOADS) {
     const html = renderToStaticMarkup(
       h(RoomsCard, {
         rooms: [{ id: "r1", host: { id: "h", display_name: payload }, title: payload, media_kind: "movie", state: "open", ended_reason: null, members: 2, created_at: null, ended_at: null }],
-        settings: { enabled: true, max_members: 6, retention_days: 7 },
+        settings: { enabled: true, max_members: 6 },
         onSettings: noop,
         onEnd: noop,
       }),
@@ -168,7 +168,7 @@ test("every place cleans: bidi, zero-width, control characters and length (the c
   const card = renderToStaticMarkup(
     h(RoomsCard, {
       rooms: [{ id: "r", host: { id: "h", display_name: long }, title: long, media_kind: "movie", state: "open", ended_reason: null, members: 1, created_at: null, ended_at: null }],
-      settings: { enabled: false, max_members: 6, retention_days: 7 },
+      settings: { enabled: false, max_members: 6 },
       onSettings: noop,
       onEnd: noop,
     }),
