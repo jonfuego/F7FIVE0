@@ -9,11 +9,13 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_db
 from app.main import app
+from app.models.app_setting import AppSetting
 from app.services import app_settings, room_settings, rooms
 
 from tests.rooms_support import auth_for, mk_library, mk_movie_file, mk_user
 
 APP_DIR = pathlib.Path(__file__).resolve().parents[2] / "app"
+MISSING = object()
 
 
 @pytest.fixture()
@@ -73,6 +75,51 @@ def test_q4_a_stored_value_that_is_not_a_bool_reads_as_off_not_as_the_default(c)
         app_settings.put(c.db, room_settings.KEY_ENABLED, bad)
         c.db.commit()
         room_settings.reset_cache()
+        assert room_settings.get(c.db).enabled is False, bad
+
+
+def _store_raw(db, value):
+    """Write `rooms:enabled` straight into the table, as an admin does with SQL when the
+    web Admin is down (bypasses `app_settings.put`, which only writes dicts)."""
+    row = db.get(AppSetting, room_settings.KEY_ENABLED)
+    if row is None:
+        db.add(AppSetting(key=room_settings.KEY_ENABLED, value=value))
+    else:
+        row.value = value
+    db.commit()
+    room_settings.reset_cache()
+
+
+@pytest.mark.parametrize("stored, expected", [
+    pytest.param(MISSING, True, id="no-row"),
+    pytest.param({"value": True}, True, id="value-true"),
+    pytest.param(False, False, id="false"),
+    pytest.param("false", False, id="string-false"),
+    pytest.param(None, False, id="json-null"),
+    pytest.param([], False, id="empty-list"),
+    pytest.param({}, False, id="empty-object"),
+    pytest.param({"enabled": False}, False, id="wrong-key"),
+    pytest.param(0, False, id="zero"),
+    pytest.param({"value": False}, False, id="value-false"),
+    pytest.param({"value": 1}, False, id="value-one-is-not-true"),
+    pytest.param({"value": True, "extra": 1}, False, id="value-true-plus-extra-key"),
+    pytest.param(True, False, id="bare-true"),
+])
+def test_q4_1_only_a_missing_row_or_exactly_value_true_is_on(c, stored, expected):
+    """Sentinel Q4-1: an admin off written as raw SQL must never read ON. A missing row is
+    ON; any stored row other than exactly {"value": true} is OFF, whatever its JSON type."""
+    if stored is not MISSING:
+        _store_raw(c.db, stored)
+    assert room_settings.get(c.db).enabled is expected
+    assert room_settings.enabled(c.db) is expected
+    assert c.client.get("/api/client/features").json()["rooms"] == {"enabled": expected}
+
+
+def test_q4_1_admin_off_then_raw_damage_never_turns_rooms_on(c):
+    off = c.client.put("/api/admin/rooms/settings", headers=c.admin, json={"enabled": False})
+    assert off.status_code == 200
+    for bad in (False, "false", None, [], {}, {"enabled": False}, 0):
+        _store_raw(c.db, bad)
         assert room_settings.get(c.db).enabled is False, bad
 
 
