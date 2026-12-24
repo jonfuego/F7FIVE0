@@ -421,7 +421,7 @@ def test_titles_and_names_are_cleaned_in_every_payload(world):
     world.host.display_name = "<script>x</script>\u202e"
     world.movie.library_id = None
     from app.models.movie import Movie
-    world.db.get(Movie, world.movie.ref_id).title = "T\u200bitle\x00<b>"
+    world.db.get(Movie, world.movie.ref_id).title = "T\u200bitle\x07<b>"   # NUL is covered in test_room_text; PostgreSQL cannot store it
     world.db.commit()
     sb, _ = open_stream(world.b)
     snap = _create(world, invite_user_ids=[world.b.id])

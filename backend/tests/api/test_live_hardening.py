@@ -486,6 +486,11 @@ def test_pool_is_not_held_by_open_streams(small_pool_server):
         r = httpx.get(f"{srv.base}/api/auth/me",
                       headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=5)
         assert r.status_code == 200 and time.monotonic() - t0 < 1.0
+        # the request's own session closes just after its response: allow it a moment
+        for _ in range(50):
+            if srv.engine.pool.checkedout() == 0:
+                break
+            time.sleep(0.02)
         assert srv.engine.pool.checkedout() == 0
     finally:
         for s in streams:
