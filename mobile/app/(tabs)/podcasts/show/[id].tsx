@@ -21,7 +21,7 @@ import { Artwork } from "@/ui/Artwork";
 import { ChipBar } from "@/ui/ChipBar";
 import { BackButton } from "@/ui/BackButton";
 import { PodcastEpisodeRow as EpisodeRowView } from "@/ui/PodcastEpisodeRow";
-import { episodeIndex, filterEpisodes, type EpisodeFilter } from "@/ui/podcastState";
+import { episodeIndex, filterEpisodes, withFocusEpisode, type EpisodeFilter } from "@/ui/podcastState";
 import { QueryState } from "@/ui/QueryState";
 
 const FRIENDLY: Record<string, string> = {
@@ -42,7 +42,7 @@ function messageFor(e: unknown): string {
  * saved to the server, and can be marked played. */
 export default function PodcastShowScreen(): React.ReactElement {
   const { id, episode } = useLocalSearchParams<{ id: string; episode?: string }>();
-  const query = usePodcast(id);
+  const query = usePodcast(id, episode);
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       <View style={styles.top}>
@@ -54,7 +54,7 @@ export default function PodcastShowScreen(): React.ReactElement {
         data={query.data}
         onRetry={() => void query.refetch()}
       >
-        {(data) => <Show show={data.podcast} episodes={data.episodes} total={data.total} focusEpisode={episode} />}
+        {(data) => <Show show={data.podcast} episodes={data.episodes} total={data.total} focus={data.focus} focusEpisode={episode} />}
       </QueryState>
     </SafeAreaView>
   );
@@ -64,11 +64,14 @@ function Show({
   show,
   episodes,
   total,
+  focus,
   focusEpisode,
 }: {
   show: PodcastShow;
   episodes: PodcastEpisodeRow[];
   total: number;
+  /** The linked episode as the server sent it: added when it is older than the page. */
+  focus?: PodcastEpisodeRow | null;
   /** The episode a link asked for (the In progress rail): scrolled to and outlined. */
   focusEpisode?: string;
 }): React.ReactElement {
@@ -79,8 +82,8 @@ function Show({
   const [busy, setBusy] = useState(false);
 
   const shown = useMemo(
-    () => filterEpisodes(episodes, filter, isDownloaded),
-    [episodes, filter, isDownloaded],
+    () => filterEpisodes(withFocusEpisode(episodes, focus), filter, isDownloaded),
+    [episodes, focus, filter, isDownloaded],
   );
 
   const listRef = useRef<FlatList<PodcastEpisodeRow>>(null);

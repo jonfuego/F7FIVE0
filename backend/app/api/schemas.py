@@ -1383,6 +1383,8 @@ class PodcastDetailOut(BaseModel):
     podcast: PodcastOut
     episodes: list[PodcastEpisodeOut]
     total: int
+    # The episode the caller asked for by id (`?episode=`), wherever it sits.
+    focus: Optional[PodcastEpisodeOut] = None
 
 
 class PodcastSubscribeIn(BaseModel):

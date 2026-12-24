@@ -4,17 +4,27 @@
 # ASCII only.
 param(
     [Parameter(Mandatory = $true)] [string[]] $Path,
-    [string] $Out = ""
+    [string] $Out = "",
+    # Full path of a Pester.psd1 to import first (to run the same files under another Pester version).
+    [string] $PesterModule = ""
 )
 $ErrorActionPreference = "Continue"
+# Under -File a list arrives as one comma-separated string.
+$Path = @($Path | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($PesterModule) { Import-Module -Name $PesterModule -Force }
+$loaded = @(Get-Module Pester | Sort-Object Version | Select-Object -Last 1)
+if ($loaded.Count -eq 0) { $loaded = @(Get-Module -ListAvailable Pester | Sort-Object Version | Select-Object -Last 1) }
+$pesterV5 = ($loaded.Count -gt 0 -and $loaded[0].Version.Major -ge 5)
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $lines = New-Object System.Collections.Generic.List[string]
 $mods = @(Get-Module -ListAvailable Pester | Sort-Object Version)
-$lines.Add("PowerShell " + $PSVersionTable.PSVersion + "; Pester " + (($mods | ForEach-Object { $_.Version.ToString() }) -join ", "))
+$lines.Add("PowerShell " + $PSVersionTable.PSVersion + "; Pester loaded " + $(if ($loaded.Count) { $loaded[0].Version.ToString() } else { "(none yet)" }) + "; installed " + (($mods | ForEach-Object { $_.Version.ToString() }) -join ", "))
 $bad = 0
 foreach ($p in $Path) {
     $full = Join-Path $root $p
-    $res = @(Invoke-Pester -Path $full -PassThru -Quiet) | Where-Object { $_ -ne $null -and $_.PSObject.Properties.Name -contains "PassedCount" } | Select-Object -Last 1
+    if ($pesterV5) { $raw = @(Invoke-Pester -Path $full -PassThru -Output None) }
+    else { $raw = @(Invoke-Pester -Path $full -PassThru -Quiet) }
+    $res = $raw | Where-Object { $_ -ne $null -and $_.PSObject.Properties.Name -contains "PassedCount" } | Select-Object -Last 1
     $passed = 0; $failed = 0
     if ($res) {
         $passed = $res.PassedCount

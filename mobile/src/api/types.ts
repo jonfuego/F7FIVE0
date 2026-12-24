@@ -500,6 +500,8 @@ export interface PodcastDetail {
   podcast: PodcastShow;
   episodes: PodcastEpisodeRow[];
   total: number;
+  /** The episode asked for with ?episode=, wherever it sits. */
+  focus?: PodcastEpisodeRow | null;
 }
 
 export interface PodcastSearchResult {

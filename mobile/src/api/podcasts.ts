@@ -2,6 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import { useApi } from "@/state/auth";
 import { queryClient } from "@/state/query";
+import { podcastShowPath } from "@/ui/podcastState";
 import type { ApiClient } from "./client";
 import type {
   PodcastChapter,
@@ -23,9 +24,11 @@ function usePodcastQuery<T>(key: unknown[], path: string, enabled = true): UseQu
 /** In progress, My podcasts, On this server. */
 export const usePodcastHome = () => usePodcastQuery<PodcastHome>(["podcasts"], "/api/podcasts");
 
-/** One show and its episodes, newest first, with the caller's own state. */
-export const usePodcast = (id: string) =>
-  usePodcastQuery<PodcastDetail>(["podcast", id], `/api/podcasts/${encodeURIComponent(id)}?limit=500`, !!id);
+/** One show and its episodes, newest first, with the caller's own state. `episode`
+ * is the one a link wants opened: the server returns it as `focus` even when it
+ * is older than the 500 in the page. */
+export const usePodcast = (id: string, episode?: string) =>
+  usePodcastQuery<PodcastDetail>(["podcast", id, episode ?? null], podcastShowPath(id, episode), !!id);
 
 /** Chapters of the episode playing (the feed JSON or the ones in the server file). */
 export const usePodcastChapters = (episodeId: string | undefined, enabled = true) =>
