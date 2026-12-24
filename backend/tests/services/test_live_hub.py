@@ -144,3 +144,27 @@ def test_presence_helpers():
     assert hub.bound_clients(me) == {"cid"}
     hub.unsubscribe(sub)
     assert not hub.has_stream(me) and hub.bound_clients(me) == set()
+
+
+def test_a_subscriber_dropped_on_overflow_is_told_to_end_its_stream():
+    """Sentinel S1-1 / Checker S2: a stream whose queue is full is unsubscribed AND
+    sent `hub.bye {overflow}` (the stale events are dropped to make room), so its SSE
+    loop ends instead of idling on heartbeats outside every cap."""
+    from app.services.live_hub import _SUBSCRIBER_QUEUE_MAX
+
+    hub = _hub()
+    slow, fine = uuid.uuid4(), uuid.uuid4()
+    s_slow, s_fine = hub.subscribe(slow, "slow"), hub.subscribe(fine, "fine")
+    for i in range(_SUBSCRIBER_QUEUE_MAX):
+        hub.publish_event("x.y", {"i": i})
+        drain(s_fine)                                   # the healthy client keeps up
+    assert s_slow.queue.full() and hub.user_stream_count(slow) == 1
+    hub.publish_event("x.y", {"i": "one too many"})
+    left = drain(s_slow)
+    assert types(left) == ["hub.bye"] and left[0].data == {"reason": "overflow"}
+    assert s_slow.closed and not hub.has_stream(slow)    # out of the caps and presence
+    assert hub.user_stream_count(slow) == 0
+    assert types(drain(s_fine)) == ["x.y"] and hub.has_stream(fine)   # nobody else is touched
+    hub.publish_event("x.y", {"i": "after"})             # the dropped stream gets nothing more
+    assert drain(s_slow) == []
+    assert "overflow" in live_hub.BYE_REASONS

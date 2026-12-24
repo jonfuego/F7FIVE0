@@ -609,3 +609,60 @@ def test_invalid_client_id_is_422(live_server):
     r = httpx.get(f"{live_server.base}/api/live?client_id=not-a-uuid",
                   headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=5)
     assert r.status_code == 422
+
+
+
+def test_a_stream_dropped_on_queue_overflow_ends_with_hub_bye(env):
+    """Sentinel S1-1 / Checker S2. 300 events land before the stream reads any of
+    them: the hub drops the subscriber. Its SSE loop must say `hub.bye overflow` and
+    end (not idle on heartbeats), with no clock advance needed."""
+    t = env.login(env.user)
+    clock = FakeClock()
+
+    async def scenario():
+        ident = live_session.authenticate_stream(t.access)
+        s = Stream(ident, clock)
+        await asyncio.sleep(0.05)
+        assert live_hub.hub.user_stream_count(ident.user_id) == 1
+        for i in range(300):                    # one tick: the stream cannot read between them
+            live_hub.hub.publish_event("x.y", {"i": i})
+        await asyncio.sleep(0.2)
+        ended = s.task.done()
+        await s.finish()
+        return s, ended, ident
+
+    s, ended, ident = asyncio.run(scenario())
+    assert s.bye == "overflow", s.types[-3:]
+    assert ended, "the stream must end, not keep sending heartbeats"
+    assert s.types[-1] == "hub.bye"
+    assert live_hub.hub.user_stream_count(ident.user_id) == 0
+
+
+def test_the_connect_time_is_taken_before_the_session_check(env, monkeypatch):
+    """Sentinel N1 / Checker nit. S2 and S3 are both live heads (a refresh answered
+    twice inside the grace). A single logout of S3 commits between the session check
+    and the connect stamp: with the stamp taken AFTER the check, that revoke predates
+    `connected_at` and the explicit-revoke check never sees it."""
+    t1 = env.login(env.user)
+    t2 = Tokens(env.refresh(t1.refresh).json())
+    t3 = Tokens(env.refresh(t1.refresh).json())
+    real = live_session.resolve_session_user
+
+    def racing(db, token, **kw):
+        resolved = real(db, token, **kw)
+        time.sleep(0.01)
+        out = env.c.post("/api/auth/logout", headers=t3.headers,
+                         json={"refresh_token": t3.refresh})
+        assert out.status_code == 204
+        return resolved
+
+    monkeypatch.setattr(live_session, "resolve_session_user", racing)
+    ident = live_session.authenticate_stream(t2.access)
+    monkeypatch.setattr(live_session, "resolve_session_user", real)
+    assert live_session.recheck_stream(ident) == "session_ended"
+
+
+def test_a_bad_token_with_a_bad_client_id_is_401_not_422(env):
+    """Checker nit: authenticate first, validate the query after."""
+    r = env.c.get("/api/live?client_id=not-a-uuid", headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401, r.text

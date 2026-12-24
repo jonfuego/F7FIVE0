@@ -48,7 +48,9 @@ _SUBSCRIBER_QUEUE_MAX = 256
 MAX_STREAMS_PER_USER = 6
 MAX_STREAMS_TOTAL = 200
 
-BYE_REASONS = ("token_expired", "session_ended", "user_inactive", "replaced")
+# `overflow`: this stream fell 256 events behind and was dropped. Unlike `replaced`, the
+# client should reconnect (backoff, then a snapshot): it lost events, not a seat.
+BYE_REASONS = ("token_expired", "session_ended", "user_inactive", "replaced", "overflow")
 
 
 class HubFull(Exception):
@@ -199,10 +201,14 @@ class LiveHub:
         try:
             sub.queue.put_nowait(event)
         except asyncio.QueueFull:
-            # Slow/dead client: drop it. Its SSE loop sees the queue stop
-            # and ends; the client reconnects and gets fresh state.
+            # Slow/dead client: drop it AND tell its stream to end. The queue is
+            # full, so `_bye` empties it first (the stale events are lost anyway)
+            # and leaves `hub.bye {overflow}` as the last frame; the client
+            # reconnects and fetches a snapshot. Without the bye the SSE loop
+            # would idle on heartbeats outside every cap and show as away.
             log.warning("dropping slow live subscriber (queue full)")
             self.unsubscribe(sub)
+            self._bye(sub, "overflow")
 
     def _deliver(self, event: LiveEvent) -> None:
         """Push one event to every subscriber. Runs on the event loop."""

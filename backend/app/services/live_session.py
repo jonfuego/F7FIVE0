@@ -61,6 +61,9 @@ def _utc(dt: Optional[datetime]) -> Optional[datetime]:
 def authenticate_stream(token: str) -> StreamIdentity:
     """The same checks as `current_user` (one shared `resolve_session_user`), in a
     session that is closed before this returns. Raises HTTPException(401)."""
+    # Stamp the connect time BEFORE the session check: a revoke that commits between
+    # the two is then later than `connected_at`, so the explicit-revoke check sees it.
+    connected_at = datetime.now(timezone.utc)
     with db_session() as db:
         resolved = resolve_session_user(db, token, use_cache=False)
         user = resolved.user
@@ -74,7 +77,7 @@ def authenticate_stream(token: str) -> StreamIdentity:
             session_id=resolved.session_id,
             family_id=family,
             exp=resolved.exp,
-            connected_at=datetime.now(timezone.utc),
+            connected_at=connected_at,
         )
 
 

@@ -29,7 +29,8 @@ connections stay open through proxies and the client can detect a dead link.
 A stream holds no database connection (see `services/live_session.py`). It ends
 with `hub.bye {reason}` when its access token expires, when the user is disabled,
 when the session family has no live head or was explicitly revoked, or when it is
-replaced (a 7th stream for the same user closes that user's oldest).
+replaced (a 7th stream for the same user closes that user's oldest), or when its
+queue overflows (`overflow`: the client reconnects and fetches a snapshot).
 """
 from __future__ import annotations
 
@@ -170,8 +171,8 @@ async def live_stream(
     same checks as `current_user` in a session that is closed before the
     response starts, so an open stream holds no pooled database connection.
     """
-    cid = _parse_client_id(client_id)
     ident = await run_in_threadpool(live_session.authenticate_stream, token)
+    cid = _parse_client_id(client_id)       # after the token: a bad token is 401, not 422
     hub = live_hub.hub
     # Bind the running loop once so thread publishers (scheduler) can reach it.
     hub.bind_loop(asyncio.get_running_loop())

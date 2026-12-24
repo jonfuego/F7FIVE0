@@ -215,3 +215,20 @@ def test_the_ticker_survives_a_failing_room(prs, monkeypatch):
     monkeypatch.setattr(rooms, "_tick_room", flaky)
     assert rooms.tick_all(r.db, r.clock[0] + 1_000) == 2
     assert len(calls) == 2
+
+
+def test_a_member_whose_stream_overflowed_is_told_to_reconnect_and_shows_away_until_it_does(prs):
+    """Sentinel S1-1 / Checker S2. Before the fix the dropped stream kept idling on
+    heartbeats: the client thought it was connected while the room saw it leave."""
+    r = prs
+    sub, _cid = r.streams["b"]
+    for i in range(300):                                     # nobody reads this stream
+        live_hub.hub.publish_to([r.b.id], "room.members", {"n": i})
+    left = drain(sub)
+    assert types(left) == ["hub.bye"] and left[0].data == {"reason": "overflow"}
+    assert not live_hub.hub.has_stream(r.b.id)
+    r.tick(PRESENCE_AWAY_MS + 1_000)
+    assert presence(r)[str(r.b.id)] == "away"
+    r.streams["b"] = open_stream(r.b)                        # the client reconnects on hub.bye
+    r.tick(1_000)
+    assert presence(r)[str(r.b.id)] == "here"
