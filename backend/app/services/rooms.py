@@ -19,7 +19,7 @@ import uuid
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import func, select
@@ -1083,11 +1083,9 @@ def _presence_pass(db: Session, room: WatchRoom, rt: RoomRuntime, brain: RoomBra
 
 
 # ---- admin ----------------------------------------------------------------------
-def admin_list(db: Session, now: Optional[datetime] = None) -> list[dict]:
-    """Open rooms and ended rooms still inside the retention window."""
-    s = room_settings.get(db)
-    now = now or utcnow()
-    cutoff = now - timedelta(days=s.retention_days)
+def admin_list(db: Session) -> list[dict]:
+    """Every room, open or ended, newest first. Nothing expires (Q5): an ended room
+    stays until an admin deletes it."""
     rows = db.execute(
         select(WatchRoom, User).join(User, User.id == WatchRoom.host_user_id)
         .order_by(WatchRoom.created_at.desc())
@@ -1095,8 +1093,6 @@ def admin_list(db: Session, now: Optional[datetime] = None) -> list[dict]:
     out = []
     for room, host in rows:
         ended = _utc(room.ended_at)
-        if room.state == ROOM_ENDED and ended is not None and ended < cutoff:
-            continue
         members = db.scalar(select(func.count()).select_from(RoomMember).where(
             RoomMember.room_id == room.id, RoomMember.status == MEMBER_JOINED)) or 0
         out.append({

@@ -228,12 +228,12 @@ def test_disabled_feature_is_404_on_routes_but_admin_settings_still_work(w):
 
 def test_admin_settings_bounds_and_defaults(w):
     adm = w.headers["admin"]
-    for bad in ({"max_members": 1}, {"max_members": 13}, {"retention_days": 0},
-                {"retention_days": 400}, {"enabled": "yes"}, {"nope": 1}):
+    for bad in ({"max_members": 1}, {"max_members": 13}, {"retention_days": 7},
+                {"enabled": "yes"}, {"nope": 1}):
         assert w.client.put("/api/admin/rooms/settings", headers=adm, json=bad).status_code == 422, bad
     out = w.client.put("/api/admin/rooms/settings", headers=adm,
-                       json={"max_members": 4, "retention_days": 30}).json()
-    assert out == {"enabled": True, "max_members": 4, "retention_days": 30}
+                       json={"max_members": 4}).json()
+    assert out == {"enabled": True, "max_members": 4}
 
 
 def test_clients_learn_whether_rooms_are_on(w):
