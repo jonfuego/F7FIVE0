@@ -10,19 +10,19 @@ const mobile = join(__dirname, "..", "..");
 const script = readFileSync(join(mobile, "..", "scripts", "release-apk.ps1"), "utf8").replace(/\r/g, "");
 const config = readFileSync(join(mobile, "app.config.ts"), "utf8");
 
-describe("release 1.0.26 versions and notes", () => {
+describe("release 1.0.27 versions and notes", () => {
   it("aligns Android and package versions, the Setup badge and the update notes", () => {
     const pkg = JSON.parse(readFileSync(join(mobile, "package.json"), "utf8"));
     const lock = JSON.parse(readFileSync(join(mobile, "package-lock.json"), "utf8"));
     const readme = readFileSync(join(mobile, "..", "README.md"), "utf8");
-    const notes = readFileSync(join(mobile, "..", "release-notes", "1.0.26.md"), "utf8");
-    expect(config).toContain('version: "1.0.26"');
-    expect(config).toContain("versionCode: 27");
-    expect(pkg.version).toBe("1.0.26");
-    expect(lock.version).toBe("1.0.26");
-    expect(lock.packages[""].version).toBe("1.0.26");
-    expect(readme).toContain("F7FIVE0-Setup-1.0.26.exe");
-    expect(notes).toMatch(/sign-in[\s\S]*folders[\s\S]*Admin > Scans[\s\S]*Python packages[\s\S]*Google TV[\s\S]*back up your database before you press Update[\s\S]*share one entry are listed in Admin > Scans and left alone[\s\S]*Known sign-in issue/);
+    const notes = readFileSync(join(mobile, "..", "release-notes", "1.0.27.md"), "utf8");
+    expect(config).toContain('version: "1.0.27"');
+    expect(config).toContain("versionCode: 28");
+    expect(pkg.version).toBe("1.0.27");
+    expect(lock.version).toBe("1.0.27");
+    expect(lock.packages[""].version).toBe("1.0.27");
+    expect(readme).toContain("F7FIVE0-Setup-1.0.27.exe");
+    expect(notes).toMatch(/Requests[\s\S]*Android app[\s\S]*Stuck[\s\S]*Notifications[\s\S]*PowerShell 7[\s\S]*back up your database before you press Update/);
     expect(notes).not.toMatch(/do not press Update/i);
   });
 });
