@@ -4,9 +4,9 @@ Read only through `get()`, never raw: a small per-process cache (a few seconds, 
 turning rooms off in Admin is felt by the next ticker pass and the next request),
 replaced at once by `put()`.
 
-  rooms:enabled         bool   default OFF (Q4: rooms stay off until Jon enables them)
+  rooms:enabled         bool   default ON (Q4, Jon 2026-12-23: on at release; the admin
+                               switch stays and a stored value always wins)
   rooms:max_members     int    default 6, bounds 2..12
-  rooms:retention_days  int    default 7, bounds 1..365
 """
 from __future__ import annotations
 
@@ -21,12 +21,10 @@ from app.services import app_settings
 
 KEY_ENABLED = "rooms:enabled"
 KEY_MAX_MEMBERS = "rooms:max_members"
-KEY_RETENTION = "rooms:retention_days"
 
+DEFAULT_ENABLED = True
 DEFAULT_MAX_MEMBERS = 6
 MAX_MEMBERS_BOUNDS = (2, 12)
-DEFAULT_RETENTION_DAYS = 7
-RETENTION_BOUNDS = (1, 365)
 
 _TTL_SEC = 5.0
 _lock = threading.Lock()
@@ -35,9 +33,8 @@ _cache: dict = {"value": None, "loaded_at": 0.0}
 
 @dataclass(frozen=True)
 class RoomSettings:
-    enabled: bool = False
+    enabled: bool = DEFAULT_ENABLED
     max_members: int = DEFAULT_MAX_MEMBERS
-    retention_days: int = DEFAULT_RETENTION_DAYS
 
 
 def reset_cache() -> None:
@@ -53,14 +50,20 @@ def _int(row: Optional[dict], default: int, bounds: tuple[int, int]) -> int:
     return min(max(v, bounds[0]), bounds[1])
 
 
+def _enabled(row: Optional[dict]) -> bool:
+    """ON when no admin has ever chosen (no row, or a row without a value). Once a
+    value is stored only a real `True` counts: a damaged row reads as off, never as
+    the default."""
+    if not row or "value" not in row:
+        return DEFAULT_ENABLED
+    return row["value"] is True
+
+
 def _load(db: Session) -> RoomSettings:
-    en = app_settings.get(db, KEY_ENABLED)
     return RoomSettings(
-        enabled=bool((en or {}).get("value")) is True,
+        enabled=_enabled(app_settings.get(db, KEY_ENABLED)),
         max_members=_int(app_settings.get(db, KEY_MAX_MEMBERS), DEFAULT_MAX_MEMBERS,
                          MAX_MEMBERS_BOUNDS),
-        retention_days=_int(app_settings.get(db, KEY_RETENTION), DEFAULT_RETENTION_DAYS,
-                            RETENTION_BOUNDS),
     )
 
 
@@ -99,8 +102,8 @@ def enabled_for_features() -> bool:
         return False
 
 
-def put(db: Session, *, enabled: Optional[bool] = None, max_members: Optional[int] = None,
-        retention_days: Optional[int] = None) -> RoomSettings:
+def put(db: Session, *, enabled: Optional[bool] = None,
+        max_members: Optional[int] = None) -> RoomSettings:
     """Save the given fields (bounds are checked by the caller, which answers 422).
     Flushes; the caller commits. The cache is replaced after the commit by the
     caller calling `reset_cache()`; `put` also resets it so a same-session read
@@ -109,7 +112,5 @@ def put(db: Session, *, enabled: Optional[bool] = None, max_members: Optional[in
         app_settings.put(db, KEY_ENABLED, {"value": bool(enabled)})
     if max_members is not None:
         app_settings.put(db, KEY_MAX_MEMBERS, {"value": int(max_members)})
-    if retention_days is not None:
-        app_settings.put(db, KEY_RETENTION, {"value": int(retention_days)})
     reset_cache()
     return _load(db)

@@ -169,7 +169,6 @@ def sync(room_id: uuid.UUID, body: SyncBody, user: CurrentUser, db: Db):
 class SettingsBody(_Body):
     enabled: Optional[StrictBool] = None
     max_members: Optional[StrictInt] = None
-    retention_days: Optional[StrictInt] = None
 
     @field_validator("max_members")
     @classmethod
@@ -179,18 +178,9 @@ class SettingsBody(_Body):
             raise ValueError(f"max_members must be {lo} to {hi}")
         return v
 
-    @field_validator("retention_days")
-    @classmethod
-    def _days(cls, v):
-        lo, hi = room_settings.RETENTION_BOUNDS
-        if v is not None and not lo <= v <= hi:
-            raise ValueError(f"retention_days must be {lo} to {hi}")
-        return v
-
 
 def _settings_out(s: room_settings.RoomSettings) -> dict:
-    return {"enabled": s.enabled, "max_members": s.max_members,
-            "retention_days": s.retention_days}
+    return {"enabled": s.enabled, "max_members": s.max_members}
 
 
 @admin_router.get("/settings")
@@ -200,8 +190,7 @@ def get_settings(_admin: Annotated[User, Depends(require_admin)], db: Db):
 
 @admin_router.put("/settings")
 def put_settings(body: SettingsBody, _admin: Annotated[User, Depends(require_admin)], db: Db):
-    saved = room_settings.put(db, enabled=body.enabled, max_members=body.max_members,
-                              retention_days=body.retention_days)
+    saved = room_settings.put(db, enabled=body.enabled, max_members=body.max_members)
     db.commit()
     room_settings.reset_cache()
     return _settings_out(saved)
