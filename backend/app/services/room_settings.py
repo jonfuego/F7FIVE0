@@ -17,6 +17,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.models.app_setting import AppSetting
 from app.services import app_settings
 
 KEY_ENABLED = "rooms:enabled"
@@ -50,18 +51,21 @@ def _int(row: Optional[dict], default: int, bounds: tuple[int, int]) -> int:
     return min(max(v, bounds[0]), bounds[1])
 
 
-def _enabled(row: Optional[dict]) -> bool:
-    """ON when no admin has ever chosen (no row, or a row without a value). Once a
-    value is stored only a real `True` counts: a damaged row reads as off, never as
-    the default."""
-    if not row or "value" not in row:
+def _enabled(db: Session) -> bool:
+    """Decided on row presence, not on what `app_settings.get` returns (it answers None
+    for any stored value that is not a JSON object, which would read as the default).
+    No row = the default (ON). Any row other than exactly {"value": true} = OFF, so an
+    admin's off written as raw SQL (false, "false", null, [], {}, 0 ...) never reads ON."""
+    row = db.get(AppSetting, KEY_ENABLED)
+    if row is None:
         return DEFAULT_ENABLED
-    return row["value"] is True
+    v = row.value
+    return isinstance(v, dict) and len(v) == 1 and v.get("value") is True
 
 
 def _load(db: Session) -> RoomSettings:
     return RoomSettings(
-        enabled=_enabled(app_settings.get(db, KEY_ENABLED)),
+        enabled=_enabled(db),
         max_members=_int(app_settings.get(db, KEY_MAX_MEMBERS), DEFAULT_MAX_MEMBERS,
                          MAX_MEMBERS_BOUNDS),
     )
