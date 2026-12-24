@@ -100,23 +100,34 @@ def test_joined_in_another_room_is_409_through_the_partial_index(threaded_sessio
 
 
 def test_one_open_room_per_host_through_the_partial_index(threaded_sessions, monkeypatch):
+    """Both pre-checks are off AND the joined-member index is dropped for the test
+    (the host's own member row would otherwise collide first), so only
+    `uq_watch_rooms_host_open` can say no. The index is recreated afterwards."""
+    eng = threaded_sessions.kw["bind"]
     with threaded_sessions() as db:
         enable_rooms(db)
         h = mk_user(db, "host")
         mf = mk_movie_file(db)
         hid, mid = h.id, mf.id
     room_limits.windows.reset()
-    # both pre-checks off, so only `uq_watch_rooms_host_open` can say no
     monkeypatch.setattr(rooms, "_already_in_a_room", lambda db, uid: False)
     monkeypatch.setattr(rooms, "_hosts_an_open_room", lambda db, uid: False)
+    with eng.begin() as conn:
+        conn.execute(text("DROP INDEX uq_room_members_one_joined"))
 
     def create():
         with threaded_sessions() as db:
             return rooms.create_room(db, db.get(User, hid), mid)["room"]["id"]
 
-    results = _race([create, create])
-    assert sorted(r[0] for r in results) == ["err", "ok"], results
-    assert [r[1] for r in results if r[0] == "err"][0] == (409, "room_open")
+    try:
+        results = _race([create, create])
+        assert sorted(r[0] for r in results) == ["err", "ok"], results
+        assert [r[1] for r in results if r[0] == "err"][0] == (409, "room_open")
+    finally:
+        with eng.begin() as conn:
+            conn.execute(text("DELETE FROM room_members"))
+            conn.execute(text("CREATE UNIQUE INDEX uq_room_members_one_joined ON room_members "
+                              "(user_id) WHERE status = 'joined'"))
 
 
 def test_mutant_without_the_joined_index_lets_a_user_sit_in_two_rooms(threaded_sessions, monkeypatch):
