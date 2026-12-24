@@ -1,12 +1,14 @@
-"""The two room rules Jon has not answered yet, each behind one small function.
+"""The two room rules Jon answered on 2026-12-23, each behind one small function.
 
-Q1 (media kinds allowed in rooms) and Q3 (what happens when the host leaves) are
-open questions in the spec. Everything else calls these two functions, so a
-different answer is a few-line change here and one test, not a hunt through the
-service.
+Q1 (media kinds allowed in rooms) and Q3 (what happens when the host leaves) used to
+be open questions. Everything else calls these two functions, so a different answer
+is a few-line change here and one test, not a hunt through the service.
 
-Defaults are the spec's recommendations: Q1(a) video only (movie, episode, music
-video); Q3(a) the host role passes to the next member and the room continues.
+Answers: Q1(b) music tracks are in v1, so `track` is allowed; the queue, gapless
+playback and background player that make a music room usable are Range E, and until
+then no client offers a music room and `next` in a track room is `no_next`.
+Podcasts stay out. Q3(a) the host role passes to the next member and the room
+continues.
 """
 from __future__ import annotations
 
@@ -15,11 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Sequence
 
-# Q1. Music tracks are a later range (Q1 option b). Add "track" here and the
-# `can_watch` kind check, create and `next` follow; the queue/gapless work that
-# option b needs is not in this range.
-# `rooms.media_title` has no track branch yet: add one together with "track".
-ROOM_MEDIA_KINDS = frozenset({"movie", "episode", "music_video"})
+# Q1. `rooms.media_title` has a branch for every kind in this set; add one together
+# with any new kind.
+ROOM_MEDIA_KINDS = frozenset({"movie", "episode", "music_video", "track"})
 
 
 def media_kind_allowed(kind: object) -> bool:

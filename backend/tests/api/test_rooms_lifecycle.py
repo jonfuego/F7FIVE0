@@ -14,8 +14,8 @@ from app.services.room_limits import RateLimited
 from sqlalchemy import select
 
 from tests.rooms_support import (
-    drain, enable_rooms, hide_library, mk_episode_files, mk_library, mk_movie_file, mk_user,
-    open_stream, types,
+    drain, enable_rooms, hide_library, mk_episode_files, mk_library, mk_movie_file, mk_track_file,
+    mk_user, open_stream, types,
 )
 
 
@@ -71,7 +71,7 @@ def test_create_statuses_for_unknown_unsupported_and_not_ready(world):
     with pytest.raises(rooms.RoomError) as e:
         rooms.create_room(db, world.host, uuid.uuid4())
     assert (e.value.status, e.value.code) == (404, "media_not_found")
-    track = mk_movie_file(db, kind=MediaKind.track)
+    track = mk_movie_file(db, kind=MediaKind.podcast_episode)
     with pytest.raises(rooms.RoomError) as e:
         rooms.create_room(db, world.host, track.id)
     assert (e.value.status, e.value.code) == (422, "kind_not_supported")
@@ -428,11 +428,15 @@ def test_q3_policy_decides_what_a_leaving_host_does(world, monkeypatch):
 
 
 def test_q1_policy_decides_which_media_may_be_in_a_room(world, monkeypatch):
-    track = mk_movie_file(world.db, kind=MediaKind.track)
-    with pytest.raises(rooms.RoomError):
+    track = mk_track_file(world.db)
+    snap = rooms.create_room(world.db, world.host, track.id)
+    assert snap["room"]["media_kind"] == "track"
+    rooms.end_room(world.db, world.host, uuid.UUID(snap["room"]["id"]))
+    monkeypatch.setattr(room_policy, "ROOM_MEDIA_KINDS",
+                        room_policy.ROOM_MEDIA_KINDS - {"track"})
+    with pytest.raises(rooms.RoomError) as e:
         rooms.create_room(world.db, world.host, track.id)
-    monkeypatch.setattr(room_policy, "ROOM_MEDIA_KINDS", room_policy.ROOM_MEDIA_KINDS | {"track"})
-    assert rooms.create_room(world.db, world.host, track.id)["room"]["media_kind"] == "track"
+    assert (e.value.status, e.value.code) == (422, "kind_not_supported")
 
 
 def test_titles_and_names_are_cleaned_in_every_payload(world):

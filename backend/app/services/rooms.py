@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
-from app.models.music import MusicVideo
+from app.models.music import Album, Artist, MusicVideo, Track
 from app.models.room import (
     MEMBER_DECLINED, MEMBER_INVITED, MEMBER_JOINED, MEMBER_LEFT, MEMBER_REMOVED,
     ROOM_ENDED, ROOM_OPEN, RoomMember, WatchRoom,
@@ -223,9 +223,15 @@ def can_watch(db: Session, user: User, mf: Optional[MediaFile]) -> bool:
 def media_title(db: Session, mf: MediaFile) -> str:
     """Display title snapshot for a room (cleaned by the caller's `clean_title`).
 
-    No `track` branch: rooms are video only (Q1a). If `room_policy.ROOM_MEDIA_KINDS` ever
-    gains `track` (Q1b), add one here or a track room shows "Untitled"."""
-    if mf.kind == MediaKind.movie:
+    A track reads "Artist - Title" (Q1: music is in v1). A kind added to
+    `room_policy.ROOM_MEDIA_KINDS` needs a branch here or its room shows "Untitled"."""
+    if mf.kind == MediaKind.track:
+        tr = db.get(Track, mf.ref_id)
+        if tr is not None:
+            album = db.get(Album, tr.album_id)
+            artist = db.get(Artist, album.artist_id) if album is not None else None
+            return f"{artist.name} - {tr.title}" if artist is not None and artist.name else tr.title
+    elif mf.kind == MediaKind.movie:
         m = db.get(Movie, mf.ref_id)
         if m is not None:
             return f"{m.title} ({m.year})" if m.year else m.title

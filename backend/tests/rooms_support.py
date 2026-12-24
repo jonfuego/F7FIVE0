@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.models.library import Library, LibraryKind, UserLibraryAccess
 from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.movie import Movie
+from app.models.music import Album, Artist, Track
 from app.models.tv import Episode, Series
 from app.models.user import Session as UserSession, User
 from app.services import live_hub, room_settings
@@ -53,6 +54,30 @@ def mk_movie_file(db: Session, *, title: str = "Test Movie", year: Optional[int]
         duration_sec=duration_sec, library_id=library.id if library else None,
         scan_state=ScanState.ready if ready else ScanState.pending,
         missing_since=datetime.now(timezone.utc) if missing else None,
+    )
+    db.add(mf)
+    db.commit()
+    return mf
+
+
+def mk_track_file(db: Session, *, title: str = "Test Song", artist: str = "Test Artist",
+                  duration_sec: Optional[int] = 200, library: Optional[Library] = None,
+                  ready: bool = True) -> MediaFile:
+    """A music track with its artist and album rows (kind `track`, `ref_id` a Track)."""
+    ar = Artist(name=artist)
+    db.add(ar)
+    db.flush()
+    al = Album(artist_id=ar.id, title="Test Album")
+    db.add(al)
+    db.flush()
+    tr = Track(album_id=al.id, title=title, track_number=1, disc_number=1,
+               duration_sec=duration_sec)
+    db.add(tr)
+    db.flush()
+    mf = MediaFile(
+        kind=MediaKind.track, ref_id=tr.id, path=f"/m/{uuid.uuid4().hex}.flac",
+        duration_sec=duration_sec, library_id=library.id if library else None,
+        scan_state=ScanState.ready if ready else ScanState.pending,
     )
     db.add(mf)
     db.commit()

@@ -14,26 +14,27 @@ T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 # ---- Q1: which media kinds may be in a room ------------------------------------------
-@pytest.mark.parametrize("kind", ["movie", "episode", "music_video",
-                                  MediaKind.movie, MediaKind.episode, MediaKind.music_video])
-def test_q1_default_allows_video_kinds(kind):
+@pytest.mark.parametrize("kind", ["movie", "episode", "music_video", "track",
+                                  MediaKind.movie, MediaKind.episode, MediaKind.music_video,
+                                  MediaKind.track])
+def test_q1_default_allows_video_and_music_track_kinds(kind):
     assert media_kind_allowed(kind) is True
 
 
-@pytest.mark.parametrize("kind", ["track", "podcast_episode", MediaKind.track,
-                                  MediaKind.podcast_episode, "", None])
-def test_q1_default_refuses_audio_and_unknown(kind):
+@pytest.mark.parametrize("kind", ["podcast_episode", MediaKind.podcast_episode, "", None,
+                                  "audiobook", "TRACK"])
+def test_q1_default_still_refuses_podcasts_and_unknown_kinds(kind):
     assert media_kind_allowed(kind) is False
 
 
-def test_q1_a_different_answer_is_a_one_line_change(monkeypatch):
-    """Q1 option (b): add "track" to the set and the whole room path follows
+def test_q1_removing_track_from_the_set_blocks_music_again(monkeypatch):
+    """Q1 (Jon, 2026-12-23): music is in v1. The set stays the one place to change it
     (`watch_denial` and `next` both call `media_kind_allowed`)."""
     monkeypatch.setattr(room_policy, "ROOM_MEDIA_KINDS",
-                        room_policy.ROOM_MEDIA_KINDS | {"track"})
-    assert media_kind_allowed("track") is True
-    assert media_kind_allowed(MediaKind.track) is True
-    assert media_kind_allowed("podcast_episode") is False
+                        room_policy.ROOM_MEDIA_KINDS - {"track"})
+    assert media_kind_allowed("track") is False
+    assert media_kind_allowed(MediaKind.track) is False
+    assert media_kind_allowed("movie") is True
 
 
 # ---- Q3: what happens when the host leaves -------------------------------------------
