@@ -255,6 +255,24 @@ def test_joining_an_ended_room_is_410_for_invitees_and_404_for_strangers(world):
     assert rooms.list_invites(world.db, world.b) == {"count": 0, "items": []}   # open rooms only
 
 
+def test_a_hidden_library_invitee_of_an_ended_room_gets_404_not_410(world):
+    """Checker nit: the 404 pinned in spec 3.8 wins over the ended-room 410 for a
+    caller who cannot see the title; an invitee who can see it still gets 410."""
+    db = world.db
+    lib = mk_library(db)
+    snap = rooms.create_room(db, world.host, mk_movie_file(db, library=lib).id)
+    rid = uuid.UUID(snap["room"]["id"])
+    rooms.invite(db, world.host, rid, [world.b.id, world.c.id])
+    hide_library(db, world.c, lib)
+    rooms.end_room(db, world.host, rid)
+    with pytest.raises(rooms.RoomError) as e:
+        rooms.join_room(db, world.c, rid)
+    assert (e.value.status, e.value.code) == (404, "room_not_found")
+    with pytest.raises(rooms.RoomError) as e:
+        rooms.join_room(db, world.b, rid)
+    assert (e.value.status, e.value.code) == (410, "room_ended")
+
+
 def test_invitee_without_library_access_cannot_join(world):
     db = world.db
     lib = mk_library(db)

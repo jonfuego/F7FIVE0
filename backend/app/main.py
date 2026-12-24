@@ -134,6 +134,7 @@ async def client_ip_middleware(request: Request, call_next):
 
 # Added last so it is the outermost layer: a room body over 4 KB (counted on the
 # bytes actually read) is answered 413 before anything else runs.
+app.add_middleware(BodyCapMiddleware, prefix="/api/admin/rooms")
 app.add_middleware(BodyCapMiddleware, prefix="/api/rooms")
 
 

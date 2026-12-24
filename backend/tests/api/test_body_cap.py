@@ -177,3 +177,27 @@ def test_a_chunked_post_to_a_real_server_is_413_and_the_handler_never_runs(live_
     assert resp.status == 413 and json.loads(resp.read()) == {"detail": "body_too_large"}
     conn.close()
     assert called == []
+
+
+def test_the_admin_rooms_routes_are_capped_too(db_session):
+    """Sentinel N2 / Checker nit: PUT /api/admin/rooms/settings is covered, other
+    admin paths are not."""
+    from app.api.deps import get_db
+
+    def override():
+        yield db_session
+    app.dependency_overrides[get_db] = override
+    try:
+        c = TestClient(app)
+        r = c.put("/api/admin/rooms/settings", content=b"x" * 5000,
+                  headers={"content-type": "application/json"})
+        assert r.status_code == 413 and r.json() == {"detail": "body_too_large"}
+        r = c.post("/api/admin/rooms/abc/end", content=b"x" * 5000,
+                   headers={"content-type": "application/json"})
+        assert r.status_code == 413
+        r = c.post("/api/admin/library/organizer", content=b"x" * 5000,
+                   headers={"content-type": "application/json"})
+        assert r.status_code != 413                      # a different admin area: not capped
+        c.close()
+    finally:
+        app.dependency_overrides.clear()

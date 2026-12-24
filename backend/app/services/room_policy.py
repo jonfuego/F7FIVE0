@@ -18,6 +18,7 @@ from typing import Optional, Sequence
 # Q1. Music tracks are a later range (Q1 option b). Add "track" here and the
 # `can_watch` kind check, create and `next` follow; the queue/gapless work that
 # option b needs is not in this range.
+# `rooms.media_title` has no track branch yet: add one together with "track".
 ROOM_MEDIA_KINDS = frozenset({"movie", "episode", "music_video"})
 
 

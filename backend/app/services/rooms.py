@@ -221,7 +221,10 @@ def can_watch(db: Session, user: User, mf: Optional[MediaFile]) -> bool:
 
 
 def media_title(db: Session, mf: MediaFile) -> str:
-    """Display title snapshot for a room (cleaned by the caller's `clean_title`)."""
+    """Display title snapshot for a room (cleaned by the caller's `clean_title`).
+
+    No `track` branch: rooms are video only (Q1a). If `room_policy.ROOM_MEDIA_KINDS` ever
+    gains `track` (Q1b), add one here or a track room shows "Untitled"."""
     if mf.kind == MediaKind.movie:
         m = db.get(Movie, mf.ref_id)
         if m is not None:
@@ -615,9 +618,11 @@ def join_room(db: Session, user: User, room_id: uuid.UUID) -> dict:
         member = _member_row(db, row.id, user.id)
         if member is None or member.status not in (MEMBER_INVITED, MEMBER_JOINED):
             raise _not_found()
-        if row.state != ROOM_OPEN:
-            raise RoomError(410, "room_ended")
         mf = db.get(MediaFile, row.media_file_id) if row.media_file_id else None
+        if row.state != ROOM_OPEN:
+            if mf is not None and not library_access.can_access_media_file(db, user, mf):
+                raise _not_found()  # the pinned 404 for a hidden title beats the 410
+            raise RoomError(410, "room_ended")
         if not can_watch(db, user, mf):
             raise _not_found()  # a hidden title looks like a room that is not there
         brain = _load_brain(db, rt, row)
