@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import { useFocusEffect } from "expo-router";
+import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ApiError } from "@/api/client";
@@ -30,6 +31,18 @@ export default function RequestsScreen(): React.ReactElement {
   const admin = useAdminRequests(role === "admin");
   const notifications = useNotifications();
   const [acting, setActing] = useState<string | null>(null);
+
+  // Coming back to this screen shows approvals, denials and new notifications
+  // without restarting the app.
+  const isAdmin = role === "admin";
+  useFocusEffect(
+    useCallback(() => {
+      void requests.refetch();
+      void notifications.refetch();
+      if (isAdmin) void admin.refetch();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isAdmin]),
+  );
 
   const action = async (r: MediaRequest, kind: "approve" | "deny" | "retry") => {
     setActing(r.id);
