@@ -17,13 +17,21 @@ const advisory = (source, name, severity, ghsa) => ({
   range: "<=1.0.0",
 });
 
+// The installed versions the scope check reads from package-lock.json.
+const lockOf = (versions) => ({
+  lockfileVersion: 3,
+  packages: Object.fromEntries(Object.entries(versions).map(([p, v]) => [p, { version: v }])),
+});
+const LOCK = lockOf({ "node_modules/braces": "1.0.0", "node_modules/image-size": "1.0.0" });
+
 const REPORT = {
   auditReportVersion: 2,
   vulnerabilities: {
-    braces: { via: [advisory(1, "braces", "high", "GHSA-aaaa-bbbb-cccc")] },
+    braces: { nodes: ["node_modules/braces"], via: [advisory(1, "braces", "high", "GHSA-aaaa-bbbb-cccc")] },
     // Affected only through braces: a string in `via` is not an advisory.
     micromatch: { via: ["braces"] },
     "image-size": {
+      nodes: ["node_modules/image-size"],
       via: [
         advisory(2, "image-size", "high", "GHSA-dddd-eeee-ffff"),
         advisory(3, "image-size", "high", "GHSA-gggg-hhhh-iiii"),
@@ -37,6 +45,8 @@ const REPORT = {
 
 const good = (extra = {}) => ({
   advisory: "GHSA-aaaa-bbbb-cccc",
+  package: "braces",
+  versions: ["1.0.0"],
   reason: "no patched release",
   scope: "build",
   expires: "2026-12-31",
@@ -68,39 +78,30 @@ test("an unlisted high advisory fails the gate", () => {
   assert.equal(verdict.ungated, 1, "the moderate one is counted, not gated");
 });
 
+const imageSize = (advisory) => good({ advisory, package: "image-size" });
+
 test("a listed, unexpired exception passes, by advisory id", () => {
   const { exceptions, errors } = loadExceptions({
-    exceptions: [
-      good(),
-      good({ advisory: "ghsa-dddd-eeee-ffff" }),
-      good({ advisory: "GHSA-gggg-hhhh-iiii" }),
-    ],
+    exceptions: [good(), imageSize("ghsa-dddd-eeee-ffff"), imageSize("GHSA-gggg-hhhh-iiii")],
   });
   assert.deepEqual(errors, []);
-  const verdict = evaluate(parseAdvisories(REPORT), exceptions, "2026-10-12");
+  const verdict = evaluate(parseAdvisories(REPORT, LOCK), exceptions, "2026-10-12");
   assert.equal(verdict.failures.length, 0);
   assert.equal(verdict.accepted.length, 3);
 });
 
-test("a package-level exception covers every advisory in that package", () => {
-  const { exceptions } = loadExceptions({
-    exceptions: [
-      { package: "braces", reason: "r", scope: "build", expires: "2026-12-31" },
-      { package: "image-size", reason: "r", scope: "build", expires: "2026-12-31" },
-    ],
+test("a package-wide exception (no advisory ids) is no longer accepted", () => {
+  const { errors } = loadExceptions({
+    exceptions: [{ package: "braces", versions: ["1.0.0"], reason: "r", scope: "build", expires: "2026-12-31" }],
   });
-  assert.equal(evaluate(parseAdvisories(REPORT), exceptions, "2026-10-12").failures.length, 0);
+  assert.ok(errors.some((e) => /advisory/.test(e)), errors.join("; "));
 });
 
 test("an expired exception stops covering the advisory", () => {
   const { exceptions } = loadExceptions({
-    exceptions: [
-      good({ expires: "2026-10-11" }),
-      good({ advisory: "GHSA-dddd-eeee-ffff" }),
-      good({ advisory: "GHSA-gggg-hhhh-iiii" }),
-    ],
+    exceptions: [good({ expires: "2026-10-11" }), imageSize("GHSA-dddd-eeee-ffff"), imageSize("GHSA-gggg-hhhh-iiii")],
   });
-  const verdict = evaluate(parseAdvisories(REPORT), exceptions, "2026-10-12");
+  const verdict = evaluate(parseAdvisories(REPORT, LOCK), exceptions, "2026-10-12");
   assert.equal(verdict.failures.length, 1);
   assert.match(verdict.failures[0].why, /expired on 2026-10-11/);
   assert.equal(verdict.failures[0].advisory.package, "braces");
@@ -108,7 +109,7 @@ test("an expired exception stops covering the advisory", () => {
 
 test("the last day is still valid, the next day is not", () => {
   const { exceptions } = loadExceptions({ exceptions: [good({ expires: "2026-12-31" })] });
-  const advisories = parseAdvisories({ vulnerabilities: { braces: REPORT.vulnerabilities.braces } });
+  const advisories = parseAdvisories({ vulnerabilities: { braces: REPORT.vulnerabilities.braces } }, LOCK);
   assert.equal(evaluate(advisories, exceptions, "2026-12-31").failures.length, 0);
   assert.equal(evaluate(advisories, exceptions, "2027-01-01").failures.length, 1);
 });
@@ -222,22 +223,33 @@ const tarReport = (nodes) => ({
 });
 const tarScoped = () => ({
   package: "tar",
+  advisory: "GHSA-tar0-tar0-tar0",
+  versions: ["7.5.24"],
   reason: "Build machine only: expo -> @expo/cli -> tar; no fixed 7.x",
   scope: "build",
   expires: "2026-12-31",
   nodes: [CLI_TAR],
 });
+// A lock with tar 7.5.24 at every path the tests report it on, so only the path is under test.
+const TAR_LOCK = lockOf({
+  [CLI_TAR]: "7.5.24",
+  "node_modules/tar": "7.5.24",
+  "node_modules/some-app/node_modules/tar": "7.5.24",
+  "node_modules/expo-router/node_modules/tar": "7.5.24",
+});
 
-test("parseAdvisories records where the package is installed", () => {
-  const [a] = parseAdvisories(tarReport([CLI_TAR]));
+test("parseAdvisories records where the package is installed, and the lock's version there", () => {
+  const [a] = parseAdvisories(tarReport([CLI_TAR]), TAR_LOCK);
   assert.deepEqual(a.nodes, [CLI_TAR]);
+  assert.deepEqual(a.versions, ["7.5.24"]);
+  assert.deepEqual(parseAdvisories(tarReport([CLI_TAR]))[0].versions, [null], "no lock, no version");
   assert.deepEqual(parseAdvisories({ vulnerabilities: { x: { via: [advisory(1, "x", "high", "GHSA-xxxx-xxxx-xxxx")] } } })[0].nodes, []);
 });
 
 test("an exception with nodes covers the listed install path only", () => {
   const { exceptions, errors } = loadExceptions({ exceptions: [tarScoped()] });
   assert.deepEqual(errors, []);
-  const at = (nodes) => evaluate(parseAdvisories(tarReport(nodes)), exceptions, "2026-12-19");
+  const at = (nodes) => evaluate(parseAdvisories(tarReport(nodes), TAR_LOCK), exceptions, "2026-12-19");
   assert.equal(at([CLI_TAR]).failures.length, 0);
   assert.equal(at([CLI_TAR]).accepted.length, 1);
   // A second tar copy (a runtime chain, say) is not covered by the @expo/cli review.
@@ -324,7 +336,7 @@ test("a NEW tar advisory fails the gate, even on the @expo/cli copy", () => {
   assert.equal(quietMain(["mobile", "--audit-json", file, "--today", "2026-12-19"]), 1);
 
   // And the gate names the new one, not the 21.
-  const advisories = parseAdvisories(tarAudit(ids, [CLI_TAR]));
+  const advisories = parseAdvisories(tarAudit(ids, [CLI_TAR]), TAR_LOCK);
   const verdict = evaluate(advisories, shippedTar(), "2026-12-19");
   assert.deepEqual(verdict.failures.map((f) => f.advisory.id), ["GHSA-NEW0-TAR0-ADV0"]);
   assert.equal(verdict.accepted.length, 21);
@@ -350,7 +362,7 @@ test("an approved tar ID reported against a different package is not excepted", 
 });
 
 test("an exception can list advisory IDs: only those IDs, only on its nodes", () => {
-  const entry = { ...tarScoped(), package: "braces", advisories: ["ghsa-aaaa-bbbb-cccc"], nodes: ["node_modules/braces"] };
+  const entry = { ...tarScoped(), package: "braces", advisory: undefined, advisories: ["ghsa-aaaa-bbbb-cccc"], versions: ["1.0.0"], nodes: ["node_modules/braces"] };
   const { exceptions, errors } = loadExceptions({ exceptions: [entry] });
   assert.deepEqual(errors, []);
   assert.deepEqual(exceptions[0].advisories, ["GHSA-AAAA-BBBB-CCCC"]);
@@ -359,7 +371,7 @@ test("an exception can list advisory IDs: only those IDs, only on its nodes", ()
       braces: { nodes, via: ids.map((id, i) => advisory(i, "braces", "high", id)) },
     },
   });
-  const run = (ids, nodes) => evaluate(parseAdvisories(report(ids, nodes)), exceptions, "2026-12-19");
+  const run = (ids, nodes) => evaluate(parseAdvisories(report(ids, nodes), LOCK), exceptions, "2026-12-19");
   assert.equal(run(["GHSA-aaaa-bbbb-cccc"], ["node_modules/braces"]).failures.length, 0);
   assert.equal(run(["GHSA-aaaa-bbbb-cccc", "GHSA-zzzz-zzzz-zzzz"], ["node_modules/braces"]).failures.length, 1);
   assert.equal(run(["GHSA-aaaa-bbbb-cccc"], ["node_modules/other/node_modules/braces"]).failures.length, 1);
@@ -367,9 +379,9 @@ test("an exception can list advisory IDs: only those IDs, only on its nodes", ()
 
 test("a listed advisory ID that no longer appears is reported, so the list shrinks", () => {
   const { exceptions } = loadExceptions({
-    exceptions: [{ ...good(), advisory: undefined, package: "braces", advisories: ["GHSA-aaaa-bbbb-cccc", "GHSA-gone-gone-gone"] }],
+    exceptions: [{ ...good(), advisory: undefined, advisories: ["GHSA-aaaa-bbbb-cccc", "GHSA-gone-gone-gone"] }],
   });
-  const verdict = evaluate(parseAdvisories({ vulnerabilities: { braces: REPORT.vulnerabilities.braces } }), exceptions, "2026-10-12");
+  const verdict = evaluate(parseAdvisories({ vulnerabilities: { braces: REPORT.vulnerabilities.braces } }, LOCK), exceptions, "2026-10-12");
   assert.equal(verdict.failures.length, 0);
   assert.deepEqual(verdict.unusedIds, ["GHSA-GONE-GONE-GONE"]);
 });

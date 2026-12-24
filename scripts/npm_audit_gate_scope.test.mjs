@@ -1,0 +1,191 @@
+// Run: node --test scripts/npm_audit_gate_scope.test.mjs
+//
+// Scope controls for the shipped mobile exceptions (Checker BLOCKER on c5ce956): an exception is
+// only valid for its own package, its own advisory ids, the exact installed version (read from
+// package-lock.json) and until its expiry. Each test drives the real gate entry point (`main`)
+// against the real mobile/npm-audit-exceptions.json with a synthetic `npm audit` report and a
+// synthetic lock, so a drift in any one of the four fails here.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { loadExceptions, main } from "./npm_audit_gate.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const shipped = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile", "npm-audit-exceptions.json"), "utf8"));
+const TODAY = "2026-12-24";
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "npm-audit-scope-"));
+let n = 0;
+
+function quietMain(args) {
+  const { log, error } = console;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    return main(args);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+}
+
+const advisory = (name, id, severity = "high") => ({
+  source: 1,
+  name,
+  severity,
+  title: `${name} problem`,
+  url: `https://github.com/advisories/${id.toLowerCase()}`,
+  range: "<9.9.9",
+});
+
+// A one-package audit report: `pkg` installed at `nodes`, carrying `ids`.
+const report = (pkg, ids, nodes) => ({
+  vulnerabilities: { [pkg]: { nodes, via: ids.map((id) => advisory(pkg, id)) } },
+});
+// A lock that has these install paths at these versions.
+const lock = (versions) => ({
+  lockfileVersion: 3,
+  packages: Object.fromEntries(Object.entries(versions).map(([p, v]) => [p, { version: v }])),
+});
+
+function gate(rep, lk, today = TODAY) {
+  const id = ++n;
+  const a = path.join(tmp, `audit-${id}.json`);
+  const l = path.join(tmp, `lock-${id}.json`);
+  fs.writeFileSync(a, JSON.stringify(rep));
+  fs.writeFileSync(l, JSON.stringify(lk));
+  return quietMain(["mobile", "--audit-json", a, "--lock", l, "--today", today]);
+}
+
+// The versions mobile/package-lock.json installs for each excepted package, written out here
+// (not read from the exceptions file) so an edit that widens the file cannot widen this too.
+const LOCKED = {
+  "image-size": "1.2.1",
+  "decode-uri-component": "0.2.2",
+  uuid: "7.0.3",
+  tar: "7.5.24",
+  domutils: "3.2.2",
+  plist: "3.1.1",
+};
+const idsOf = (e) => [...(e.advisories || []), ...(e.advisory ? [e.advisory] : [])];
+const nodeOf = (e) => (e.nodes && e.nodes[0]) || `node_modules/${e.package}`;
+const bump = (v) => v.replace(/\d+$/, (d) => String(Number(d) + 1));
+
+test("every shipped exception names its package, advisory ids, exact version and the 2027-01-06 expiry", () => {
+  const { exceptions, errors } = loadExceptions(shipped);
+  assert.deepEqual(errors, []);
+  assert.ok(exceptions.length >= 7);
+  for (const e of exceptions) {
+    const label = `${e.package} ${e.advisory || (e.advisories || []).join(",")}`;
+    assert.ok(e.package, label);
+    assert.ok(Array.isArray(e.versions) && e.versions.length > 0, `${label}: versions`);
+    assert.deepEqual(e.versions, [LOCKED[e.package]], label);
+    for (const v of e.versions) assert.match(v, /^\d+\.\d+\.\d+$/, `${label}: ${v} must be an exact version`);
+    assert.equal(e.expires, "2027-01-06", label);
+  }
+});
+
+test("the shipped versions are the ones the real lock installs, at every covered install path", () => {
+  const real = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile", "package-lock.json"), "utf8"));
+  for (const e of loadExceptions(shipped).exceptions) {
+    const at = e.nodes || [`node_modules/${e.package}`];
+    for (const p of at) {
+      const hit = real.packages[p];
+      assert.ok(hit, `${e.package}: ${p} is not in mobile/package-lock.json`);
+      assert.ok(e.versions.includes(hit.version), `${e.package} at ${p}: lock has ${hit.version}, exception lists ${e.versions}`);
+    }
+  }
+});
+
+test("control: each shipped exception passes at its listed version, path and ids", () => {
+  for (const e of shipped.exceptions) {
+    const p = nodeOf(e);
+    assert.equal(gate(report(e.package, idsOf(e), [p]), lock({ [p]: LOCKED[e.package] })), 0, `${e.package} ${idsOf(e)[0]}`);
+  }
+});
+
+test("version drift: a different installed version fails, for every shipped exception", () => {
+  for (const e of shipped.exceptions) {
+    const p = nodeOf(e);
+    for (const v of [bump(LOCKED[e.package]), "0.0.1", "99.0.0"]) {
+      assert.equal(gate(report(e.package, idsOf(e), [p]), lock({ [p]: v })), 1, `${e.package} at ${v}`);
+    }
+  }
+});
+
+test("version drift on the two exceptions the Checker named", () => {
+  assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "3.2.2" })), 0);
+  assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "3.2.3" })), 1);
+  assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "4.1.0" })), 1);
+  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "3.1.1" })), 0);
+  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "3.1.2" })), 1);
+  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "5.0.1" })), 1);
+});
+
+test("a version the lock does not know (no lock entry, or an unreadable lock) is not covered", () => {
+  const rep = report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]);
+  assert.equal(gate(rep, lock({})), 1, "no lock entry for the install path");
+  assert.equal(gate(rep, { lockfileVersion: 3 }), 1, "a lock with no packages");
+  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], []), lock({ "node_modules/plist": "3.1.1" })), 1, "a report that names no install path");
+});
+
+test("wrong package: the plist advisory id reported against another package is not excepted", () => {
+  const lk = lock({ "node_modules/plist": "3.1.1" });
+  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lk), 0);
+  assert.equal(gate(report("some-runtime-lib", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lk), 1);
+});
+
+test("wrong package: a domutils advisory id reported against another package is not excepted", () => {
+  const lk = lock({ "node_modules/domutils": "3.2.2" });
+  assert.equal(gate(report("some-runtime-lib", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lk), 1);
+});
+
+test("wrong package, every shipped exception: its ids under another package fail", () => {
+  for (const e of shipped.exceptions) {
+    const p = nodeOf(e);
+    assert.equal(gate(report("not-" + e.package, idsOf(e), [p]), lock({ [p]: LOCKED[e.package] })), 1, e.package);
+  }
+});
+
+test("another advisory in an excepted package fails, even at the listed version", () => {
+  for (const e of shipped.exceptions) {
+    const p = nodeOf(e);
+    const lk = lock({ [p]: LOCKED[e.package] });
+    assert.equal(gate(report(e.package, [...idsOf(e), "GHSA-NEW0-NEW0-NEW0"], [p]), lk), 1, e.package);
+    assert.equal(gate(report(e.package, ["GHSA-NEW0-NEW0-NEW0"], [p]), lk), 1, e.package);
+  }
+});
+
+test("expired: the shipped exceptions stop covering the day after 2027-01-06, and cover that day", () => {
+  for (const e of shipped.exceptions) {
+    const p = nodeOf(e);
+    const rep = report(e.package, idsOf(e), [p]);
+    const lk = lock({ [p]: LOCKED[e.package] });
+    assert.equal(gate(rep, lk, "2027-01-06"), 0, `${e.package} on the last day`);
+    assert.equal(gate(rep, lk, "2027-01-07"), 1, `${e.package} the day after`);
+  }
+});
+
+test("loadExceptions: an exception must carry a package, advisory ids and an exact version", () => {
+  const base = { advisory: "GHSA-AAAA-BBBB-CCCC", package: "braces", versions: ["1.0.0"], reason: "r", scope: "build", expires: "2026-12-31" };
+  assert.deepEqual(loadExceptions({ exceptions: [base] }).errors, []);
+  const bad = [
+    [{ ...base, versions: undefined }, /versions/],
+    [{ ...base, versions: [] }, /versions/],
+    [{ ...base, versions: "1.0.0" }, /versions/],
+    [{ ...base, versions: ["^1.0.0"] }, /exact/],
+    [{ ...base, versions: ["1.x"] }, /exact/],
+    [{ ...base, versions: ["*"] }, /exact/],
+    [{ ...base, versions: [">=1.0.0 <2.0.0"] }, /exact/],
+    [{ ...base, package: undefined }, /package/],
+    [{ ...base, advisory: undefined }, /advisory/],
+    [{ ...base, advisory: undefined, advisories: undefined }, /advisory/],
+  ];
+  for (const [e, pattern] of bad) {
+    const { errors } = loadExceptions({ exceptions: [e] });
+    assert.ok(errors.some((m) => pattern.test(m)), `${JSON.stringify(e)} should fail on ${pattern}: ${errors}`);
+  }
+});
