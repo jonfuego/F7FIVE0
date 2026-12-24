@@ -28,6 +28,7 @@ import { browserClientCaps } from "@/lib/playback-caps";
 import { artSized } from "@/lib/art-url";
 import { watchTitle } from "@/lib/watch-title";
 import { RoomBar } from "@/components/RoomBar";
+import { RoomPlayPrompt } from "@/components/RoomPlayPrompt";
 import { roomStore, useRoomState } from "@/lib/room-store";
 import { expectedPositionMs } from "@/lib/room-sync";
 import { routeForRoom } from "@/lib/room-view";
@@ -401,11 +402,12 @@ export default function WatchPage() {
     }
   }, [roomParam, inRoom, roomSnap, mediaFileId, router]);
 
-  useRoomPlayback({
+  const { playBlocked, playLocal } = useRoomPlayback({
     snapshot: inRoom ? roomSnap : null,
     videoEl,
     offsetSec: stream?.mode === "hls" ? (stream.timeline_offset_sec ?? stream.offset_sec ?? 0) : 0,
     playingRoomFile: inRoom && roomSnap?.state.media_file_id === mediaFileId,
+    restartAt: onSeekBeforeStart,
   });
 
   const roomTransport =
@@ -521,6 +523,8 @@ export default function WatchPage() {
         ) : (
           <LoadingBox />
         )}
+
+        <RoomPlayPrompt blocked={inRoom && playBlocked} onPlay={playLocal} />
 
         <div className="controls">
           {stream && !useDockAudio ? (

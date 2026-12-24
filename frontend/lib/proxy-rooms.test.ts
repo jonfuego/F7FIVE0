@@ -51,10 +51,24 @@ test("a cross-origin cookie POST to /api/rooms is refused before it reaches the 
   assert.equal(res.status, 403);
 });
 
-test("the cloudflared sample routes ^/api/rooms/.* and ^/api/live$ to Next above the broad API rule", () => {
+test("the cloudflared sample routes ^/api/rooms(/.*)?$ and ^/api/live$ to Next above the broad API rule", () => {
   const yml = readFileSync(new URL("../../cloudflared/config.yml", import.meta.url), "utf8");
   const at = (needle: string) => yml.indexOf(needle);
   const broad = at("path: ^/api/.*");
-  assert.ok(at("path: ^/api/rooms/.*") > 0 && at("path: ^/api/rooms/.*") < broad);
+  assert.ok(at("path: ^/api/rooms(/.*)?$") > 0 && at("path: ^/api/rooms(/.*)?$") < broad);
   assert.ok(at("path: ^/api/live$") > 0 && at("path: ^/api/live$") < broad);
+});
+
+test("the sample rooms rule matches the root (room create is POST /api/rooms) and every room path, and nothing else", () => {
+  const yml = readFileSync(new URL("../../cloudflared/config.yml", import.meta.url), "utf8");
+  // The rule is the one whose service is the Next BFF and whose path starts ^/api/rooms.
+  const m = yml.match(/^\s*path:\s*(\^\/api\/rooms\S*)\s*$/m);
+  assert.ok(m, "a ^/api/rooms path rule exists");
+  const re = new RegExp(m[1]);
+  for (const p of ["/api/rooms", "/api/rooms/", "/api/rooms/abc", "/api/rooms/abc/join", "/api/rooms/invites", "/api/rooms/people"]) {
+    assert.ok(re.test(p), `${p} must match`);
+  }
+  for (const p of ["/api/roomsx", "/api/rooms-admin", "/api/admin/rooms", "/api/room", "/x/api/rooms"]) {
+    assert.equal(re.test(p), false, `${p} must not match`);
+  }
 });

@@ -2,7 +2,7 @@
 // token the API expects and forwards to the rooms router (same path). The upstream
 // path is rebuilt from validated segments, the body is read on the stream with a
 // 4 KB cap (413, never forwarded), and only these methods answer. The tunnel must
-// route ^/api/rooms/.* to this Next server before the broad ^/api/.* rule
+// route ^/api/rooms(/.*)?$ to this Next server before the broad ^/api/.* rule
 // (cloudflared/config.yml).
 import { NextRequest } from "next/server";
 import { backend } from "@/lib/api";

@@ -27,6 +27,14 @@ export type PlayerSyncDeps = {
   clearTimeout: (id: unknown) => void;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (id: unknown) => void;
+  /** Where the element's clock 0 sits in the source (an HLS encode start; 0 for direct play). */
+  offsetSec?: () => number;
+  /** Re-request the stream from this source second (the page's onSeekBeforeStart). */
+  restartAt?: (sourceSec: number) => void;
+  /** True once the first server clock offset exists. Sync waits for it (at most 5 s). */
+  clockReady?: () => boolean;
+  /** The browser refused play() (true) or the element is playing again (false). */
+  onPlayBlocked?: (blocked: boolean) => void;
 };
 
 const TICK_MS = 250;
@@ -34,6 +42,17 @@ const DRIFT_EVERY_MS = 1000;
 // A player that is still paused this long after the room's start is waiting for a
 // click (autoplay was refused): report it as buffering so nobody is left behind.
 const AUTOPLAY_WAIT_MS = 1000;
+// A room seek to before the stream's own start (an HLS member resumed at 30 s,
+// the room goes back to 10 s) can not be done on the element: it restarts the
+// stream there. Within this many seconds of the start the element's clamp to 0
+// is close enough.
+const RESTART_TOLERANCE_SEC = 1;
+// How long a requested restart is trusted before it may be asked for again.
+const RESTART_WAIT_MS = 10_000;
+// First clock offset: start anyway after this long (every /api/time sample failed).
+const CLOCK_WAIT_MS = 5000;
+// Cap on how far a hard seek aims ahead to cover its own cost.
+const SEEK_LEAD_MAX_MS = 5000;
 
 export class RoomPlayerSync {
   private readonly d: PlayerSyncDeps;
@@ -41,26 +60,61 @@ export class RoomPlayerSync {
   private state: RoomStateData | null = null;
   private startTimer: unknown = null;
   private tickTimer: unknown = null;
-  private unsubBuffering: (() => void) | null = null;
+  private unsubs: (() => void)[] = [];
   private nudging = false;
   private graceUntil = 0;
   private lastDrift = 0;
   private lastTransition = 0;
   private lastReport: { state: ReportState; atMs: number } | null = null;
   private pausedWhilePlayingSince: number | null = null;
+  private autoplayWaiting = false;
+  /** The element's own waiting flag (waiting / playing events), not the report label. */
+  private waiting = false;
+  private blocked = false;
+  private ended = false;
+  private clockWaitSince: number | null = null;
+  private restart: { offset: number; until: number } | null = null;
+  // What the last hard seek cost (time spent waiting after it): the next one aims
+  // that far ahead so the element lands on the room, not behind it.
+  private seekAt: number | null = null;
+  private seekWaited = false;
+  private seekCostMs = 0;
 
   constructor(deps: PlayerSyncDeps) {
     this.d = deps;
   }
 
   start(initial: RoomStateData): void {
-    this.unsubBuffering = this.d.controller.on("buffering", (waiting) => {
-      this.reporter.setWaiting(waiting, this.d.now());
-    });
+    const c = this.d.controller;
+    this.unsubs.push(
+      c.on("buffering", (waiting) => {
+        this.waiting = waiting;
+        const now = this.d.now();
+        this.reporter.setWaiting(waiting, now);
+        if (this.seekAt !== null) {
+          if (waiting) this.seekWaited = true;
+          else if (this.seekWaited) {
+            this.seekCostMs = Math.min(SEEK_LEAD_MAX_MS, Math.max(0, now - this.seekAt));
+            this.seekAt = null;
+          }
+        }
+      }),
+      c.on("ended", () => {
+        this.ended = true;
+      }),
+      c.on("blocked", (b) => this.setBlocked(b)),
+    );
     this.tickTimer = this.d.setInterval(() => this.tick(), TICK_MS);
     // A join lands on the room's position with a seek of its own making: that is a
     // catch-up, never a buffering hold.
     this.reporter.beginCatchUp();
+    this.state = initial;
+    if (this.d.clockReady && !this.d.clockReady()) {
+      // The server clock is not measured yet: a position worked out with offset 0
+      // would be wrong by the device's clock error. Wait for the first sample.
+      this.clockWaitSince = this.d.now();
+      return;
+    }
     this.apply(initial);
   }
 
@@ -68,16 +122,37 @@ export class RoomPlayerSync {
     if (this.startTimer !== null) this.d.clearTimeout(this.startTimer);
     if (this.tickTimer !== null) this.d.clearInterval(this.tickTimer);
     this.startTimer = this.tickTimer = null;
-    this.unsubBuffering?.();
-    this.unsubBuffering = null;
+    for (const u of this.unsubs) u();
+    this.unsubs = [];
+    this.setBlocked(false);
     this.d.controller.setRate(1);
+  }
+
+  /** The local Play control: only starts the element, at the room's position. Never
+   * a room command. */
+  playLocal(): void {
+    const st = this.state;
+    if (st && st.playing && st.hold === null && this.d.serverNow() >= st.anchor_server_ms) {
+      this.ended = false;
+      this.seekIfOff(expectedPositionMs(st, this.d.serverNow()));
+    }
+    this.d.controller.play();
+  }
+
+  private setBlocked(b: boolean): void {
+    if (this.blocked === b) return;
+    this.blocked = b;
+    this.d.onPlayBlocked?.(b);
   }
 
   /** A new room state (an event or a snapshot). Called on every rev change. */
   apply(state: RoomStateData): void {
     this.state = state;
+    if (this.clockWaitSince !== null) return; // begins with this state once the clock is known
     this.lastTransition = this.d.now();
     this.nudging = false;
+    this.ended = false;
+    this.restart = null; // a new command has its own target
     this.d.controller.setRate(1);
     if (this.startTimer !== null) {
       this.d.clearTimeout(this.startTimer);
@@ -87,6 +162,7 @@ export class RoomPlayerSync {
     const serverNow = this.d.serverNow();
     if (!state.playing) {
       this.pausedWhilePlayingSince = null;
+      this.setBlocked(false);
       c.pause();
       this.seekIfOff(state.anchor_pos_ms);
       return;
@@ -115,7 +191,35 @@ export class RoomPlayerSync {
 
   private seekIfOff(posMs: number): void {
     if (Math.abs(this.d.controller.getPosition() * 1000 - posMs) >= DEAD_ZONE_MS) {
-      this.d.controller.seek(posMs / 1000);
+      this.seekTo(posMs);
+    }
+  }
+
+  /** Move to `posMs` (source time). The element can not go before its stream's
+   * start: for that the stream is restarted at the target instead. */
+  private seekTo(posMs: number): void {
+    const sec = posMs / 1000;
+    const offset = this.d.offsetSec?.() ?? 0;
+    if (this.d.restartAt && offset > 0 && sec < offset - RESTART_TOLERANCE_SEC) {
+      if (this.restartPending()) return; // already on its way; the drift loop fixes the rest
+      this.restart = { offset, until: this.d.now() + RESTART_WAIT_MS };
+      this.reporter.beginCatchUp();
+      this.d.restartAt(Math.max(0, Math.floor(sec)));
+      return;
+    }
+    this.d.controller.seek(sec);
+  }
+
+  private restartPending(): boolean {
+    const r = this.restart;
+    return r !== null && (this.d.offsetSec?.() ?? 0) === r.offset && this.d.now() < r.until;
+  }
+
+  private sendReport(now: number, actualMs: number): void {
+    const next = this.reporter.state(now);
+    if (shouldSendReport(this.lastReport, next, now)) {
+      this.lastReport = { state: next, atMs: now };
+      this.d.report({ state: next, has_player: true, pos_ms: Math.round(actualMs) });
     }
   }
 
@@ -125,24 +229,60 @@ export class RoomPlayerSync {
     const st = this.state;
     const c = this.d.controller;
     if (st === null) return;
-    const actualMs = c.getPosition() * 1000;
-    const expectedMs = expectedPositionMs(st, this.d.serverNow());
-    const started = this.d.serverNow() >= st.anchor_server_ms;
-    const held = st.hold !== null;
-    // Autoplay refused: still paused after the room started, with nothing buffering.
-    if (st.playing && started && c.isPaused() && !held) {
-      if (this.pausedWhilePlayingSince === null) this.pausedWhilePlayingSince = now;
-      if (now - this.pausedWhilePlayingSince >= AUTOPLAY_WAIT_MS) this.reporter.setWaiting(true, now - 1000);
-    } else if (this.pausedWhilePlayingSince !== null && !c.isPaused()) {
-      this.pausedWhilePlayingSince = null;
-      this.reporter.setWaiting(false, now);
+    if (this.clockWaitSince !== null) {
+      if (this.d.clockReady?.() !== false || now - this.clockWaitSince >= CLOCK_WAIT_MS) {
+        this.clockWaitSince = null;
+        this.apply(st);
+      } else {
+        this.sendReport(now, c.getPosition() * 1000);
+        return;
+      }
     }
-    const active = driftLoopActive({
-      playing: st.playing && started,
-      held,
-      buffering: this.reporter.state(now) === "buffering",
-      hasPlayer: true,
-    });
+    const cur = this.state ?? st;
+    const actualMs = c.getPosition() * 1000;
+    const expectedMs = expectedPositionMs(cur, this.d.serverNow());
+    const started = this.d.serverNow() >= cur.anchor_server_ms;
+    const held = cur.hold !== null;
+    const paused = c.isPaused();
+    const wantPlaying = cur.playing && started && !held;
+    if (!paused) this.ended = false;
+    // The room is playing and the element is not (a refused play(), or a stream
+    // reload paused it): ask again. The browser lets it through once the page has
+    // had a click. An ended element is not restarted from 0.
+    if (wantPlaying && paused && !this.ended) c.play();
+    if (this.blocked && (!wantPlaying || !paused)) this.setBlocked(false);
+    // Autoplay refused: still paused after the room started, with nothing buffering.
+    if (wantPlaying && paused && !this.ended) {
+      if (this.pausedWhilePlayingSince === null) this.pausedWhilePlayingSince = now;
+      if (now - this.pausedWhilePlayingSince >= AUTOPLAY_WAIT_MS) {
+        this.reporter.setWaiting(true, now - 1000);
+        this.autoplayWaiting = true;
+      }
+    } else if (this.autoplayWaiting && !paused) {
+      this.pausedWhilePlayingSince = null;
+      this.autoplayWaiting = false;
+      this.reporter.setWaiting(this.waiting, now);
+    }
+    // A requested stream restart has landed (the offset moved) or timed out.
+    if (this.restart !== null && !this.restartPending()) {
+      this.restart = null;
+      this.graceUntil = now + SEEK_GRACE_MS;
+    }
+    if (this.seekAt !== null && !this.seekWaited && !this.waiting && now - this.seekAt > 1000) {
+      this.seekCostMs = 0; // the last hard seek cost nothing
+      this.seekAt = null;
+    }
+    // The loop never runs while the element itself is waiting for data (its real
+    // waiting flag, not the report label: a catch-up reports catching_up for the
+    // whole wait) or while it is paused.
+    const active =
+      this.restart === null &&
+      driftLoopActive({
+        playing: cur.playing && started && !paused,
+        held,
+        buffering: this.waiting,
+        hasPlayer: true,
+      });
     if (now - this.lastDrift >= DRIFT_EVERY_MS) {
       this.lastDrift = now;
       const drift = actualMs - expectedMs;
@@ -152,11 +292,15 @@ export class RoomPlayerSync {
         ? driftAction(drift, { nudging: this.nudging, inGrace: now < this.graceUntil })
         : ({ kind: "none" } as const);
       if (act.kind === "seek") {
-        c.seek(expectedMs / 1000);
+        this.seekTo(expectedMs + this.seekCostMs);
         this.graceUntil = now + SEEK_GRACE_MS;
         this.nudging = false;
         c.setRate(1);
         this.reporter.beginCatchUp();
+        if (this.restart === null) {
+          this.seekAt = now;
+          this.seekWaited = false;
+        }
       } else if (act.kind === "rate") {
         this.nudging = true;
         c.setRate(act.rate);
@@ -165,10 +309,6 @@ export class RoomPlayerSync {
         c.setRate(1);
       }
     }
-    const next = this.reporter.state(now);
-    if (shouldSendReport(this.lastReport, next, now)) {
-      this.lastReport = { state: next, atMs: now };
-      this.d.report({ state: next, has_player: true, pos_ms: Math.round(actualMs) });
-    }
+    this.sendReport(now, actualMs);
   }
 }

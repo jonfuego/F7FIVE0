@@ -62,7 +62,7 @@ ingress:
   # cap). Above the broad ^/api/.* rule, or the browser reaches the API with no
   # Bearer and gets a 401.
   - hostname: media.example.com
-    path: ^/api/rooms/.*
+    path: ^/api/rooms(/.*)?$
     service: http://127.0.0.1:3001
 
   # The live SSE stream is exactly /api/live (no trailing slash), so it needs its
