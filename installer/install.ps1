@@ -100,6 +100,78 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is 10x faster without the bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+# ---------------------------------------------------------------------------
+# Early start. Nothing between here and the transcript may fail where nobody can see it.
+#
+# 1. PSModulePath. Setup.exe passes this script the environment of whatever started Setup. Started
+#    from PowerShell 7 (pwsh), that is pwsh's PSModulePath, which lists PowerShell 7's module
+#    folders first. Windows PowerShell 5.1 then resolves Microsoft.PowerShell.Security, CimCmdlets,
+#    Microsoft.PowerShell.Host and the other shared modules to PowerShell 7's copies and cannot load
+#    them ("found in the module ... but the module could not be loaded"), so Get-CimInstance,
+#    Get-Acl and Start-Transcript fail. The 1.0.26 upgrade on a server started this way ended with
+#    exit code 1 about a second in and no install log. The path is cleaned here, before any cmdlet
+#    from those modules runs.
+# 2. Early log. logs\install-early-<time>.log is written with .NET only (no module cmdlets), so
+#    it exists even when the transcript cannot start, and it holds the error of anything that
+#    stops Setup before or after the transcript begins.
+# ---------------------------------------------------------------------------
+function Get-CleanModulePath([string]$Current, [string]$ShellHome) {
+    $keep = New-Object System.Collections.Generic.List[string]
+    $keep.Add([IO.Path]::Combine($ShellHome, "Modules"))
+    $dropped = 0
+    foreach ($raw in @($Current -split ";")) {
+        $p = $raw.Trim()
+        if (-not $p) { continue }
+        # PowerShell 7 folders: ...\PowerShell\Modules, ...\PowerShell\7\Modules, ...\PowerShell\7-preview\Modules
+        # and the store package ...\Microsoft.PowerShell_7.x...\Modules. WindowsPowerShell does not match: the
+        # backslash must sit right before "PowerShell".
+        if ($p -match '(?i)\x5cPowerShell\x5c(Modules|\d)' -or $p -match '(?i)\x5cMicrosoft\.PowerShell(Preview)?_\d') { $dropped++; continue }
+        if ($keep -contains $p) { continue }
+        $keep.Add($p)
+    }
+    if ($dropped -eq 0) { return $Current }
+    return ($keep -join ";")
+}
+
+$script:EarlyLog = $null
+function Write-EarlyLog([string]$line) {
+    if (-not $script:EarlyLog) { return }
+    try { [IO.File]::AppendAllText($script:EarlyLog, ([DateTime]::Now.ToString("HH:mm:ss") + " " + $line + "`r`n")) } catch { }
+}
+function Start-EarlyLog([string]$Dir) {
+    try {
+        $logs = [IO.Path]::Combine([IO.Path]::GetFullPath($Dir), "logs")
+        [void][IO.Directory]::CreateDirectory($logs)
+        $script:EarlyLog = [IO.Path]::Combine($logs, ("install-early-{0}.log" -f ([DateTime]::Now.ToString("yyyyMMdd-HHmmss"))))
+        Write-EarlyLog ("start: Windows PowerShell " + $PSVersionTable.PSVersion + " as " + [Security.Principal.WindowsIdentity]::GetCurrent().Name + ", install folder " + $Dir)
+    } catch { $script:EarlyLog = $null }
+}
+# Logs the error that stopped Setup (message, where, call stack). -Quiet: the caller already printed it.
+function Write-EarlyFailure($ErrorRecord, [switch]$Quiet) {
+    $msg = ""
+    try { $msg = [string]$ErrorRecord.Exception.Message } catch { }
+    Write-EarlyLog ("FAILED: " + $msg)
+    try { Write-EarlyLog ("where: " + ([string]$ErrorRecord.InvocationInfo.PositionMessage -replace "\r?\n", " | ")) } catch { }
+    try { Write-EarlyLog ("stack: " + ([string]$ErrorRecord.ScriptStackTrace -replace "\r?\n", " | ")) } catch { }
+    if (-not $Quiet) {
+        Write-Host ""
+        Write-Host $msg -ForegroundColor Red
+        if ($script:EarlyLog) { Write-Host ("Early log: " + $script:EarlyLog) -ForegroundColor Yellow }
+    }
+    # Users may read Setup's own logs (Grant-SetupLogRead is in common.ps1, which may not be loaded yet).
+    try { Grant-SetupLogRead $script:EarlyLog } catch { }
+}
+# A terminating error anywhere before the main try block below ends Setup here, logged.
+trap { Write-EarlyFailure $_; exit 1 }
+
+Start-EarlyLog $InstallDir
+$cleanModulePath = if ($env:PSModulePath) { Get-CleanModulePath $env:PSModulePath $PSHOME } else { "" }
+if ($cleanModulePath -and $cleanModulePath -ne $env:PSModulePath) {
+    Write-EarlyLog ("PSModulePath listed PowerShell 7 folders; using only Windows PowerShell's. It was: " + $env:PSModulePath)
+    $env:PSModulePath = $cleanModulePath
+    Write-EarlyLog ("PSModulePath is now: " + $env:PSModulePath)
+}
+
 $ServiceNames = @("F7FIVE0-API", "F7FIVE0-Stream", "F7FIVE0-Web")
 $RemoteAccessTask = "F7FIVE0-RemoteAccess"
 $UpdateTask = "F7FIVE0-Update"
@@ -231,7 +303,10 @@ function New-Secret([int]$bytes = 48) {
 # ---------------------------------------------------------------------------
 $cfg = @{}
 if ($ConfigFile -and (Test-Path $ConfigFile)) {
-    $json = Get-Content -Raw -Path $ConfigFile | ConvertFrom-Json
+    # A JSON error message can quote part of the file (the wizard's admin password on a new install),
+    # so only the kind of error is reported.
+    try { $json = Get-Content -Raw -Path $ConfigFile | ConvertFrom-Json }
+    catch { throw ("Setup's answers file could not be read (" + $_.Exception.GetType().Name + "). Run Setup again.") }
     foreach ($p in $json.PSObject.Properties) { $cfg[$p.Name] = [string]$p.Value }
     Remove-Item -Force $ConfigFile -ErrorAction SilentlyContinue
     $NonInteractive = $true
@@ -289,7 +364,8 @@ foreach ($d in @($InstallDir, $BinDir, $RuntimeDir, $DataDir, $LogsDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d | Out-Null }
 }
 $LogFile = Join-Path $LogsDir ("install-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
-try { Start-Transcript -Path $LogFile -Append | Out-Null } catch { }
+try { Start-Transcript -Path $LogFile -Append | Out-Null; Write-EarlyLog ("transcript: " + $LogFile) }
+catch { Write-EarlyLog ("Start-Transcript failed, so this run has no install-*.log: " + $_.Exception.Message) }
 
 Write-Host ""
 Write-Host "  F7FIVE0 setup" -ForegroundColor White
@@ -354,6 +430,7 @@ Ok "service settings, the Caddyfile and Caddy's data folder are private ($locked
 # the transcript has flushed). Service logs are not touched, so they stay
 # private.
 Grant-SetupLogRead $LogFile
+Grant-SetupLogRead $script:EarlyLog
 
 # ---------------------------------------------------------------------------
 Step "Checking this PC"
@@ -1480,6 +1557,7 @@ try { Write-InstallComplete $InstallDir $VersionNow } catch { Warn "could not wr
     Write-Host $_.Exception.Message -ForegroundColor Red
     Write-Host "Full log: $LogFile" -ForegroundColor Yellow
     Write-Host "If Windows says access denied, open it from an elevated PowerShell." -ForegroundColor Yellow
+    Write-EarlyFailure $_ -Quiet
     try { Stop-Transcript | Out-Null } catch { }
     try { Grant-SetupLogRead $LogFile } catch { }
     exit 1
@@ -1487,4 +1565,5 @@ try { Write-InstallComplete $InstallDir $VersionNow } catch { Warn "could not wr
 try { Stop-Transcript | Out-Null } catch { }
 # Re-grant after the transcript is closed so Users can read the finished log.
 try { Grant-SetupLogRead $LogFile } catch { }
+try { Grant-SetupLogRead $script:EarlyLog } catch { }
 exit 0
