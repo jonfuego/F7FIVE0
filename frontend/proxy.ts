@@ -118,7 +118,7 @@ function backendFor(req: NextRequest): string | null {
   // The live SSE stream is served at exactly /api/live (no trailing slash),
   // which the /api/live/ prefix would miss; treat it as a BFF path too.
   const isBff =
-    pathname === "/api/live" || BFF_PREFIXES.some((p) => pathname.startsWith(p));
+    pathname === "/api/live" || pathname === "/api/requests" || BFF_PREFIXES.some((p) => pathname.startsWith(p));
   if (!isBff) return API_ORIGIN;
   const auth = req.headers.get("authorization") ?? "";
   if (auth.toLowerCase().startsWith("bearer ")) return API_ORIGIN;

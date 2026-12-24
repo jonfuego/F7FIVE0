@@ -544,8 +544,21 @@ export type MediaRequest = {
   note: string | null;
   created_at: string;
   resolved_at: string | null;
+  approved_at: string | null;
+  stuck: boolean;
   requested_by: string | null;
 };
+
+export type RequestNotification = {
+  id: string;
+  kind: "request_new" | "request_available" | "request_denied";
+  title: string;
+  body: string | null;
+  request_id: string | null;
+  created_at: string;
+  read: boolean;
+};
+export type RequestNotifications = { unread: number; items: RequestNotification[] };
 
 // ---- Unified overrides + Fix Match -----------------------------------------
 // Wire types that mirror backend/app/api/schemas.py. The PATCH endpoint

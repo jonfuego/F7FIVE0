@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -55,8 +55,19 @@ class Request(UUIDPKMixin, Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False,
     )
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # When it went into Radarr/Sonarr (approve, or an admin's own request). Drives
+    # the "stuck" flag: approved for more than STUCK_AFTER and still not available.
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         Index("ix_requests_user_id", "user_id"),
         Index("ix_requests_status", "status"),
+        # Mirrors migration 0018: one open (non-denied) request per title. On the
+        # model so a SQLite schema (the tests) enforces it too.
+        Index(
+            "uq_requests_kind_external_active", "kind", "external_id",
+            unique=True,
+            postgresql_where=text("status <> 'denied'"),
+            sqlite_where=text("status <> 'denied'"),
+        ),
     )

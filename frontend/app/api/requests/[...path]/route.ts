@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { backend } from "@/lib/api";
+import { parseJsonBody } from "@/lib/requests";
 
 export const dynamic = "force-dynamic";
 
@@ -27,8 +28,9 @@ async function forward(
 
   let body: unknown;
   if (method === "POST" || method === "PUT") {
-    const text = await req.text();
-    body = text.length > 0 ? JSON.parse(text) : undefined;
+    const parsed = parseJsonBody(await req.text());
+    if (!parsed.ok) return NextResponse.json({ detail: "invalid_json" }, { status: 400 });
+    body = parsed.body;
   }
 
   const res = await backend(path, { method, authed: true, body });

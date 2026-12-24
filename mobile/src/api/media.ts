@@ -3,6 +3,7 @@ import type { ApiClient } from "./client";
 import { playWithUrlRecovery, SignedStream } from "./streamUrl";
 import type { MediaMarker } from "@/video/transport";
 import type {
+  AutoPlaylistItem,
   Lyrics,
   NextEpisode,
   Loudness,
@@ -11,12 +12,13 @@ import type {
   QueueDTO,
   QueueItemDTO,
   RequestSearchResult,
+  MediaRequest,
+  NotificationList,
   StreamStart,
   StreamQuality,
   SubtitleChoice,
   Waveform,
 } from "./types";
-import type { AutoPlaylistItem } from "./types";
 
 /** Resolve an art path to a loadable URI. Remote (*arr/TMDB) URLs pass through;
  * server-relative art paths are prefixed with the API base. Returns null when
@@ -350,4 +352,28 @@ export async function fetchDownloadUrl(
   quality: StreamQuality = "original",
 ): Promise<{ url: string; container?: string | null; size_bytes?: number | null; kind?: string }> {
   return api.json(`/api/media-files/${encodeURIComponent(mediaFileId)}/download-url?quality=${quality}`);
+}
+
+/** Admin request actions. Use `api.json` so a 4xx/5xx never looks like a success. */
+export async function approveRequest(api: ApiClient, id: string): Promise<MediaRequest> {
+  return api.json<MediaRequest>(`/api/requests/${encodeURIComponent(id)}/approve`, { method: "POST" });
+}
+
+export async function denyRequest(api: ApiClient, id: string, note?: string): Promise<MediaRequest> {
+  return api.json<MediaRequest>(`/api/requests/${encodeURIComponent(id)}/deny`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ note: note ?? null }),
+  });
+}
+
+export async function retryRequestSearch(api: ApiClient, id: string): Promise<MediaRequest> {
+  return api.json<MediaRequest>(`/api/requests/${encodeURIComponent(id)}/retry-search`, { method: "POST" });
+}
+
+/** All when ids is omitted; otherwise only these notifications. */
+export async function readNotifications(api: ApiClient, ids?: string[]): Promise<NotificationList> {
+  return api.json<NotificationList>("/api/requests/notifications/read", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(ids === undefined ? {} : { ids }),
+  });
 }

@@ -10,12 +10,14 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AuthShell } from "@/components/AuthShell";
 import { apiGet, apiPost, ApiError } from "@/lib/client-api";
 import { useFeatures } from "@/lib/features";
+import { notificationBadge, requestQueueRows, requestStatusLabel } from "@/lib/requests";
 import type {
-  MediaRequest, Me, RequestKind, RequestSearchResult, RequestStatus,
+  MediaRequest, Me, RequestKind, RequestNotifications, RequestSearchResult, RequestStatus,
 } from "@/lib/types";
 
 export default function RequestsPage() {
   const [me, setMe] = useState<Me | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   const features = useFeatures();
 
   useEffect(() => {
@@ -44,9 +46,11 @@ export default function RequestsPage() {
           </p>
         ) : (
           <>
-            <SearchSection />
-            <MyRequestsSection />
-            {me?.role === "admin" ? <AdminQueueSection /> : null}
+            <SearchSection onCreated={() => setRefreshKey((n) => n + 1)} />
+            <MyRequestsSection refreshKey={refreshKey} />
+            {me?.role === "admin" ? <AdminQueueSection refreshKey={refreshKey}
+              onChanged={() => setRefreshKey((n) => n + 1)} /> : null}
+            <NotificationsSection />
           </>
         )}
       </div>
@@ -57,7 +61,7 @@ export default function RequestsPage() {
 // ---------------------------------------------------------------------------
 // Search + request
 // ---------------------------------------------------------------------------
-function SearchSection() {
+function SearchSection({ onCreated }: { onCreated: () => void }) {
   const [kind, setKind] = useState<RequestKind>("movie");
   const [q, setQ] = useState("");
   const [results, setResults] = useState<RequestSearchResult[] | null>(null);
@@ -94,6 +98,7 @@ function SearchSection() {
         year: r.year,
         poster_url: r.poster_url,
       });
+      onCreated();
       setResults((prev) =>
         prev
           ? prev.map((x) =>
@@ -217,7 +222,7 @@ function SearchSection() {
 // ---------------------------------------------------------------------------
 // My requests
 // ---------------------------------------------------------------------------
-function MyRequestsSection() {
+function MyRequestsSection({ refreshKey }: { refreshKey: number }) {
   const [rows, setRows] = useState<MediaRequest[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -232,8 +237,8 @@ function MyRequestsSection() {
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+  }, [load, refreshKey]);
 
   return (
     <section className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-6">
@@ -260,7 +265,7 @@ function MyRequestsSection() {
                 {r.year ? <span className="text-neutral-500"> ({r.year})</span> : null}
                 <span className="ml-2 text-xs text-neutral-600">{r.kind}</span>
               </span>
-              <StatusChip status={r.status} />
+              <StatusChip status={r.status} stuck={r.stuck} />
             </li>
           ))}
         </ul>
@@ -272,14 +277,14 @@ function MyRequestsSection() {
 // ---------------------------------------------------------------------------
 // Admin queue
 // ---------------------------------------------------------------------------
-function AdminQueueSection() {
+function AdminQueueSection({ refreshKey, onChanged }: { refreshKey: number; onChanged: () => void }) {
   const [rows, setRows] = useState<MediaRequest[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await apiGet<MediaRequest[]>("/api/requests?status=pending");
+      const data = await apiGet<MediaRequest[]>("/api/requests");
       setRows(data);
       setError(null);
     } catch (err) {
@@ -288,16 +293,19 @@ function AdminQueueSection() {
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+  }, [load, refreshKey]);
 
-  async function act(id: string, action: "approve" | "deny") {
+  async function act(id: string, action: "approve" | "deny" | "retry-search") {
     setActing(id);
     setError(null);
     try {
       const body = action === "deny" ? { note: null } : {};
       await apiPost(`/api/requests/${id}/${action}`, body);
-      setRows((prev) => (prev ? prev.filter((r) => r.id !== id) : prev));
+      if (action !== "retry-search") {
+        setRows((prev) => (prev ? prev.filter((r) => r.id !== id) : prev));
+      }
+      onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : `${action} failed.`);
     } finally {
@@ -308,7 +316,7 @@ function AdminQueueSection() {
   return (
     <section className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-6">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold">Pending requests</h2>
+        <h2 className="text-base font-semibold">Admin queue</h2>
         <button type="button" onClick={load} className="text-xs text-neutral-500 hover:text-neutral-200">
           Refresh
         </button>
@@ -317,22 +325,22 @@ function AdminQueueSection() {
         <p className="mt-3 text-sm text-rose-400">{error}</p>
       ) : rows === null ? (
         <div className="mt-4 h-16 animate-pulse rounded-md bg-neutral-900" />
-      ) : rows.length === 0 ? (
+      ) : requestQueueRows(rows).length === 0 ? (
         <div className="mt-4 rounded-md border border-dashed border-neutral-800 bg-neutral-900/30 px-4 py-6 text-sm text-neutral-500">
           Nothing waiting on you.
         </div>
       ) : (
         <ul className="mt-4 divide-y divide-neutral-900">
-          {rows.map((r) => (
+          {requestQueueRows(rows).map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
               <span className="min-w-0 truncate text-neutral-200">
                 {r.title}
                 {r.year ? <span className="text-neutral-500"> ({r.year})</span> : null}
                 <span className="ml-2 text-xs text-neutral-600">
-                  {r.kind} - {r.requested_by ?? "unknown"}
+                  {r.kind} - {r.requested_by ?? "unknown"} - {requestStatusLabel(r)}
                 </span>
               </span>
-              <div className="flex gap-2">
+              {r.status === "pending" ? <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => act(r.id, "approve")}
@@ -349,7 +357,12 @@ function AdminQueueSection() {
                 >
                   Deny
                 </button>
-              </div>
+              </div> : (
+                <button type="button" disabled={acting === r.id} onClick={() => act(r.id, "retry-search")}
+                  className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 hover:border-neutral-500 disabled:opacity-50">
+                  Retry search
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -358,7 +371,7 @@ function AdminQueueSection() {
   );
 }
 
-function StatusChip({ status }: { status: RequestStatus }) {
+function StatusChip({ status, stuck }: { status: RequestStatus; stuck?: boolean }) {
   const map: Record<RequestStatus, string> = {
     pending: "bg-hive-tint text-hive-text",
     approved: "bg-sky-900/40 text-sky-300",
@@ -366,8 +379,61 @@ function StatusChip({ status }: { status: RequestStatus }) {
     available: "bg-emerald-900/40 text-emerald-300",
   };
   return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${map[status]}`}>
-      {status}
+    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${stuck ? "bg-rose-900/40 text-rose-300" : map[status]}`}>
+      {requestStatusLabel({ status, stuck })}
     </span>
+  );
+}
+
+
+function NotificationsSection() {
+  const [data, setData] = useState<RequestNotifications | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setData(await apiGet<RequestNotifications>("/api/requests/notifications"));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load notifications.");
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => { void load(); }, 60_000);
+    return () => clearInterval(timer);
+  }, [load]);
+  async function read(ids?: string[]) {
+    try {
+      setData(await apiPost<RequestNotifications>("/api/requests/notifications/read", ids ? { ids } : {}));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not mark notifications read.");
+    }
+  }
+  return (
+    <section className="rounded-xl border border-neutral-800 bg-neutral-900/40 p-6">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="text-base font-semibold">Notifications
+          {notificationBadge(data?.unread) ? (
+            <span className="ml-2 rounded-full bg-sky-900 px-2 text-xs text-sky-200" aria-label={`${data?.unread} unread`}>
+              {notificationBadge(data?.unread)}
+            </span>
+          ) : null}
+        </h2>
+        <div className="flex gap-3 text-xs text-neutral-500">
+          {data?.unread ? <button type="button" onClick={() => read()} className="hover:text-neutral-200">Mark all read</button> : null}
+          <button type="button" onClick={load} className="hover:text-neutral-200">Refresh</button>
+        </div>
+      </div>
+      {error ? <p className="mt-3 text-sm text-rose-400" role="alert">{error}</p> : null}
+      {data?.items.length === 0 ? <p className="mt-3 text-sm text-neutral-500">No notifications.</p> : null}
+      {data?.items.map((n) => (
+        <button type="button" key={n.id} onClick={() => { if (!n.read) void read([n.id]); }}
+          className={`flex w-full items-start gap-3 border-t border-neutral-800 py-2 text-left text-sm ${n.read ? "text-neutral-500" : "text-neutral-100"}`}>
+          <span className="min-w-0 flex-1">{n.title}{n.body ? <span className="block text-xs text-neutral-400">{n.body}</span> : null}</span>
+          {!n.read ? <span aria-label="Unread" className="text-sky-400">●</span> : null}
+        </button>
+      ))}
+    </section>
   );
 }
