@@ -106,7 +106,9 @@ def test_one_open_room_per_host_through_the_partial_index(threaded_sessions, mon
         mf = mk_movie_file(db)
         hid, mid = h.id, mf.id
     room_limits.windows.reset()
+    # both pre-checks off, so only `uq_watch_rooms_host_open` can say no
     monkeypatch.setattr(rooms, "_already_in_a_room", lambda db, uid: False)
+    monkeypatch.setattr(rooms, "_hosts_an_open_room", lambda db, uid: False)
 
     def create():
         with threaded_sessions() as db:
@@ -114,7 +116,7 @@ def test_one_open_room_per_host_through_the_partial_index(threaded_sessions, mon
 
     results = _race([create, create])
     assert sorted(r[0] for r in results) == ["err", "ok"], results
-    assert [r[1] for r in results if r[0] == "err"][0][0] == 409
+    assert [r[1] for r in results if r[0] == "err"][0] == (409, "room_open")
 
 
 def test_mutant_without_the_joined_index_lets_a_user_sit_in_two_rooms(threaded_sessions, monkeypatch):

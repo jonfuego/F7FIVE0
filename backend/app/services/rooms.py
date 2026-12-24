@@ -529,6 +529,11 @@ def _already_in_a_room(db: Session, user_id: Any) -> bool:
         RoomMember.user_id == user_id, RoomMember.status == MEMBER_JOINED)) is not None
 
 
+def _hosts_an_open_room(db: Session, user_id: Any) -> bool:
+    return db.scalar(select(WatchRoom.id).where(
+        WatchRoom.host_user_id == user_id, WatchRoom.state == ROOM_OPEN)) is not None
+
+
 def create_room(db: Session, user: User, media_file_id: uuid.UUID,
                 start_sec: Optional[int] = None,
                 invite_user_ids: Optional[list[uuid.UUID]] = None) -> dict:
@@ -543,8 +548,7 @@ def create_room(db: Session, user: User, media_file_id: uuid.UUID,
     room_limits.hit("create_room", str(user.id), room_limits.CREATE_ROOM)
     if _already_in_a_room(db, user.id):
         raise RoomError(409, "already_in_room")
-    if db.scalar(select(WatchRoom.id).where(
-            WatchRoom.host_user_id == user.id, WatchRoom.state == ROOM_OPEN)) is not None:
+    if _hosts_an_open_room(db, user.id):
         raise RoomError(409, "room_open")
     open_rooms = db.scalar(select(func.count()).select_from(WatchRoom)
                            .where(WatchRoom.state == ROOM_OPEN)) or 0

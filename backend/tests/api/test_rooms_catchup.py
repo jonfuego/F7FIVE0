@@ -37,6 +37,33 @@ def test_a_joiner_on_a_slow_transcode_never_holds_the_room(hold_room):
     assert r.state()["playing"] is True and r.state()["hold"] is None
 
 
+def test_a_joiner_buffering_inside_the_quiet_window_never_holds(hold_room):
+    """The exemption itself, not the 2000 ms backstop: right after a seek the room is
+    inside its 5 s quiet window, where the backstop does not apply. A client that was
+    catching up and reports buffering must still not hold."""
+    r = hold_room
+    r.cmd("seek", 120_000)
+    r.clock[0] += 400
+    for s in r.streams.values():
+        drain(s)
+    r.sync("b", "catching_up", 0)                            # 120 s away from the room
+    r.sync("b", "buffering", 0)
+    assert hold_events(r) == [] and r.state()["hold"] is None
+
+
+def test_a_member_recovering_from_behind_inside_the_quiet_window_never_holds(hold_room):
+    r = hold_room
+    r.sync("b", "buffering")
+    r.clock[0] += 9_000
+    rooms.tick_all(r.db, r.clock[0])                          # b is behind
+    r.cmd("seek", 200_000)
+    r.clock[0] += 400
+    for s in r.streams.values():
+        drain(s)
+    r.sync("b", "buffering", 0)
+    assert hold_events(r) == [] and r.state()["hold"] is None
+
+
 def test_a_member_recovering_from_behind_never_holds(hold_room):
     r = hold_room
     r.sync("b", "buffering")
