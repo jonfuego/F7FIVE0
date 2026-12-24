@@ -4,7 +4,8 @@ Read only through `get()`, never raw: a small per-process cache (a few seconds, 
 turning rooms off in Admin is felt by the next ticker pass and the next request),
 replaced at once by `put()`.
 
-  rooms:enabled         bool   default OFF (Q4: rooms stay off until Jon enables them)
+  rooms:enabled         bool   default ON (Q4, Jon 2026-12-23: on at release; the admin
+                               switch stays and a stored value always wins)
   rooms:max_members     int    default 6, bounds 2..12
   rooms:retention_days  int    default 7, bounds 1..365
 """
@@ -23,6 +24,7 @@ KEY_ENABLED = "rooms:enabled"
 KEY_MAX_MEMBERS = "rooms:max_members"
 KEY_RETENTION = "rooms:retention_days"
 
+DEFAULT_ENABLED = True
 DEFAULT_MAX_MEMBERS = 6
 MAX_MEMBERS_BOUNDS = (2, 12)
 DEFAULT_RETENTION_DAYS = 7
@@ -35,7 +37,7 @@ _cache: dict = {"value": None, "loaded_at": 0.0}
 
 @dataclass(frozen=True)
 class RoomSettings:
-    enabled: bool = False
+    enabled: bool = DEFAULT_ENABLED
     max_members: int = DEFAULT_MAX_MEMBERS
     retention_days: int = DEFAULT_RETENTION_DAYS
 
@@ -53,10 +55,18 @@ def _int(row: Optional[dict], default: int, bounds: tuple[int, int]) -> int:
     return min(max(v, bounds[0]), bounds[1])
 
 
+def _enabled(row: Optional[dict]) -> bool:
+    """ON when no admin has ever chosen (no row, or a row without a value). Once a
+    value is stored only a real `True` counts: a damaged row reads as off, never as
+    the default."""
+    if not row or "value" not in row:
+        return DEFAULT_ENABLED
+    return row["value"] is True
+
+
 def _load(db: Session) -> RoomSettings:
-    en = app_settings.get(db, KEY_ENABLED)
     return RoomSettings(
-        enabled=bool((en or {}).get("value")) is True,
+        enabled=_enabled(app_settings.get(db, KEY_ENABLED)),
         max_members=_int(app_settings.get(db, KEY_MAX_MEMBERS), DEFAULT_MAX_MEMBERS,
                          MAX_MEMBERS_BOUNDS),
         retention_days=_int(app_settings.get(db, KEY_RETENTION), DEFAULT_RETENTION_DAYS,

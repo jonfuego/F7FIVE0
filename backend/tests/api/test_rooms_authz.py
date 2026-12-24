@@ -242,10 +242,10 @@ def test_clients_learn_whether_rooms_are_on(w):
     assert w.client.get("/api/client/features").json()["rooms"] == {"enabled": False}
 
 
-def test_rooms_are_off_by_default(db_session):
+def test_rooms_are_on_by_default(db_session):
     from app.services import room_settings
     room_settings.reset_cache()
-    assert room_settings.get(db_session).enabled is False
+    assert room_settings.get(db_session).enabled is True
 
 
 def test_time_endpoint_is_never_cached(w):
