@@ -1,9 +1,9 @@
-/** App client for the live channel (Server-Sent Events + command POST).
+/** App client for the live channel (Server-Sent Events, server to client only).
  *
  * React Native has no built-in EventSource and its fetch does not stream
  * reliably, so the default transport uses XMLHttpRequest (which RN implements)
  * and parses the SSE byte stream incrementally from xhr.responseText. The whole
- * module is dependency-injected (transport, command sender, timers) so it
+ * module is dependency-injected (transport, timers) so it
  * unit-tests in Node with no native modules, like the api client.
  *
  * Auth: the app holds a Bearer token (ApiClient keeps it in memory). A getter
@@ -47,8 +47,6 @@ export type LiveChannelDeps = {
   getToken: () => string | null;
   onEvent?: (event: LiveEvent) => void;
   onStatus?: (status: LiveStatus) => void;
-  /** Sends a command POST. Injected so it reuses the app's ApiClient. */
-  sendCommand?: (type: string, data: unknown) => Promise<LiveEvent | null>;
   transport?: LiveTransport;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
@@ -77,7 +75,6 @@ export class LiveChannel {
   private readonly getToken: () => string | null;
   private readonly onEvent?: (event: LiveEvent) => void;
   private readonly onStatus?: (status: LiveStatus) => void;
-  private readonly sendCommand?: (type: string, data: unknown) => Promise<LiveEvent | null>;
   private readonly transport: LiveTransport;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
@@ -90,7 +87,6 @@ export class LiveChannel {
     this.getToken = deps.getToken;
     this.onEvent = deps.onEvent;
     this.onStatus = deps.onStatus;
-    this.sendCommand = deps.sendCommand;
     this.transport = deps.transport ?? xhrTransport;
     this.baseBackoffMs = deps.baseBackoffMs ?? DEFAULTS.baseBackoffMs;
     this.maxBackoffMs = deps.maxBackoffMs ?? DEFAULTS.maxBackoffMs;
@@ -121,12 +117,6 @@ export class LiveChannel {
 
   getStatus(): LiveStatus {
     return this.status;
-  }
-
-  /** Send a command to the server over the POST half of the transport. */
-  async send(type: string, data?: unknown): Promise<LiveEvent | null> {
-    if (!this.sendCommand) return null;
-    return this.sendCommand(type, data ?? null);
   }
 
   private open(): void {

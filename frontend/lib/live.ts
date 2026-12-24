@@ -1,10 +1,10 @@
-// Web client for the live channel (Server-Sent Events + command POST).
+// Web client for the live channel (Server-Sent Events, server to client only).
 //
 // Connects to the BFF route /api/live (which swaps the session cookie for the
 // Bearer token and streams the backend's text/event-stream back). Parses the
 // typed event envelope, is heartbeat-aware (a missed heartbeat forces a
-// reconnect), and reconnects with exponential backoff. Commands go back to the
-// server over POST /api/live/command.
+// reconnect), and reconnects with exponential backoff. There is no client-to-server
+// publish route; a feature that needs one gets its own typed route.
 //
 // Transport rationale (WebSocket vs SSE) is in docs/realtime.md: the
 // EventSource goes through the cookie-to-Bearer BFF route, which cannot
@@ -37,8 +37,6 @@ export type LiveChannelOptions = {
   heartbeatTimeoutMs?: number;
   // Injectable for tests. Defaults to the global EventSource.
   eventSourceFactory?: (url: string) => EventSourceLike;
-  // Injectable for tests. Defaults to the global fetch.
-  fetchImpl?: typeof fetch;
 };
 
 // The slice of EventSource the channel uses, so tests can supply a fake.
@@ -63,11 +61,10 @@ export class LiveChannel {
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private readonly opts: Required<
-    Omit<LiveChannelOptions, "onEvent" | "onStatus" | "eventSourceFactory" | "fetchImpl">
+    Omit<LiveChannelOptions, "onEvent" | "onStatus" | "eventSourceFactory">
   > &
     Pick<LiveChannelOptions, "onEvent" | "onStatus">;
   private readonly makeES: (url: string) => EventSourceLike;
-  private readonly fetchImpl: typeof fetch;
 
   constructor(options: LiveChannelOptions = {}) {
     this.opts = {
@@ -80,7 +77,6 @@ export class LiveChannel {
     this.makeES =
       options.eventSourceFactory ??
       ((url: string) => new EventSource(url) as unknown as EventSourceLike);
-    this.fetchImpl = options.fetchImpl ?? ((...a) => fetch(...a));
   }
 
   /** Open the channel. Safe to call once; use close() to tear down. */
@@ -102,21 +98,6 @@ export class LiveChannel {
 
   getStatus(): LiveStatus {
     return this.status;
-  }
-
-  /** Send a command to the server over the POST half of the transport. */
-  async send(type: string, data?: unknown): Promise<LiveEvent | null> {
-    try {
-      const res = await this.fetchImpl("/api/live/command", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ type, data: data ?? null }),
-      });
-      if (!res.ok) return null;
-      return (await res.json()) as LiveEvent;
-    } catch {
-      return null;
-    }
   }
 
   private open(): void {
