@@ -56,6 +56,20 @@ both send it; do not remove it.
   (`backend/app/scheduler.py`) to prove the hub end to end.
 - Web client: `frontend/lib/live.ts` (EventSource + reconnect backoff +
   heartbeat watchdog; `fetchServerClock`). BFF: `frontend/app/api/live/`.
+  - The server names every frame (`event: <type>`) and an EventSource hands a named
+    event only to a listener for that name, so the channel registers a listener per
+    type in `LIVE_EVENT_TYPES` (`onmessage` alone sees nothing).
+  - It opens `/api/live?client_id=<uuid>` (random per page load, kept in memory). The
+    BFF forwards a FIXED upstream URL and only `client_id`, and only when it is a UUID
+    (`frontend/lib/live-bff.ts`); the raw query string never goes upstream.
+  - Before every reconnect it runs `GET /api/session/me` (client-api.ts refreshes an
+    expired cookie), so a reconnect after the 15 minute token expiry does not loop on 401.
+  - `hub.bye {reason}`: `token_expired` refreshes and reconnects at once;
+    `session_ended`, `user_inactive` and `replaced` do not reconnect; `overflow` (the
+    stream fell 256 events behind and was dropped) reconnects with backoff, then the
+    room store fetches a snapshot on `hub.hello`.
+  - One channel per tab (`liveManager`), opened while something listens and rooms are
+    on and the visitor is past the login page.
 - App client: `mobile/src/live/liveChannel.ts` (XMLHttpRequest SSE transport,
   incremental frame parsing, reconnect backoff, heartbeat watchdog).
 

@@ -240,4 +240,88 @@
       ]
     }
   ]
+  ,
+  "estimate_offset": [
+    {"name": "no samples gives no offset", "samples": [], "expect": null},
+    {"name": "the lowest round trip wins", "samples": [{"rtt_ms": 300, "offset_ms": 100}, {"rtt_ms": 40, "offset_ms": 20}, {"rtt_ms": 120, "offset_ms": 60}], "expect": 20},
+    {"name": "an asymmetric slow outlier is ignored", "samples": [{"rtt_ms": 50, "offset_ms": 10}, {"rtt_ms": 900, "offset_ms": 400}], "expect": 10},
+    {"name": "a sample over 2000 ms is dropped", "samples": [{"rtt_ms": 2500, "offset_ms": 5}, {"rtt_ms": 1900, "offset_ms": 7}], "expect": 7},
+    {"name": "only samples over 2000 ms gives no offset", "samples": [{"rtt_ms": 2001, "offset_ms": 5}], "expect": null},
+    {"name": "exactly 2000 ms is kept", "samples": [{"rtt_ms": 2000, "offset_ms": 9}], "expect": 9},
+    {"name": "negative offsets pass through", "samples": [{"rtt_ms": 30, "offset_ms": -250}], "expect": -250}
+  ],
+  "smooth_offset": [
+    {"name": "the first measurement is taken as is", "prev": null, "next": 200, "expect": 200},
+    {"name": "EMA 0.3 moves 30 percent of the way", "prev": 100, "next": 200, "expect": 130},
+    {"name": "EMA 0.3 downwards", "prev": 100, "next": 0, "expect": 70}
+  ],
+  "drift_action": [
+    {"name": "in sync does nothing", "drift_ms": 0, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "none"}},
+    {"name": "149 ms is inside the dead zone", "drift_ms": 149, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "none"}},
+    {"name": "-149 ms is inside the dead zone", "drift_ms": -149, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "none"}},
+    {"name": "150 ms ahead slows down", "drift_ms": 150, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "rate", "rate": 0.97}},
+    {"name": "150 ms behind speeds up", "drift_ms": -150, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "rate", "rate": 1.03}},
+    {"name": "the nudge clamps at 0.95", "drift_ms": 1000, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "rate", "rate": 0.95}},
+    {"name": "the nudge clamps at 1.05", "drift_ms": -1000, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "rate", "rate": 1.05}},
+    {"name": "2000 ms still nudges", "drift_ms": 2000, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "rate", "rate": 0.95}},
+    {"name": "2001 ms ahead is a hard seek", "drift_ms": 2001, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "seek"}},
+    {"name": "2001 ms behind is a hard seek", "drift_ms": -2001, "ctx": {"nudging": false, "in_grace": false}, "expect": {"kind": "seek"}},
+    {"name": "hysteresis: nudging continues at 100 ms", "drift_ms": 100, "ctx": {"nudging": true, "in_grace": false}, "expect": {"kind": "rate", "rate": 0.98}},
+    {"name": "hysteresis: nudging continues at 80 ms", "drift_ms": 80, "ctx": {"nudging": true, "in_grace": false}, "expect": {"kind": "rate", "rate": 0.984}},
+    {"name": "hysteresis: nudging stops under 80 ms", "drift_ms": 79, "ctx": {"nudging": true, "in_grace": false}, "expect": {"kind": "restore"}},
+    {"name": "the 3 s after a hard seek apply no correction", "drift_ms": 5000, "ctx": {"nudging": false, "in_grace": true}, "expect": {"kind": "none"}},
+    {"name": "grace also holds while nudging", "drift_ms": 300, "ctx": {"nudging": true, "in_grace": true}, "expect": {"kind": "none"}}
+  ],
+  "reporter": [
+    {
+      "name": "waiting under 400 ms is not buffering",
+      "steps": [
+        {"t": 0, "op": "waiting", "value": true},
+        {"t": 399, "op": "state", "expect": "ready"},
+        {"t": 400, "op": "state", "expect": "buffering"},
+        {"t": 450, "op": "waiting", "value": false},
+        {"t": 451, "op": "state", "expect": "ready"}
+      ]
+    },
+    {
+      "name": "a catch-up is never buffering, and ends after 1 s inside the dead zone",
+      "steps": [
+        {"t": 0, "op": "begin_catch_up"},
+        {"t": 100, "op": "waiting", "value": true},
+        {"t": 1000, "op": "state", "expect": "catching_up"},
+        {"t": 1000, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 1999, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 1999, "op": "state", "expect": "catching_up"},
+        {"t": 2000, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 2000, "op": "state", "expect": "buffering"}
+      ]
+    },
+    {
+      "name": "leaving the dead zone restarts the quiet second",
+      "steps": [
+        {"t": 0, "op": "begin_catch_up"},
+        {"t": 1000, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 1500, "op": "sample", "drift_ms": 400, "since_transition_ms": 9000},
+        {"t": 2000, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 2999, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 2999, "op": "state", "expect": "catching_up"},
+        {"t": 3000, "op": "sample", "drift_ms": 100, "since_transition_ms": 9000},
+        {"t": 3000, "op": "state", "expect": "ready"}
+      ]
+    },
+    {
+      "name": "a drift over 2 s outside the 5 s after a transition starts a catch-up",
+      "steps": [
+        {"t": 0, "op": "sample", "drift_ms": 2500, "since_transition_ms": 5001},
+        {"t": 0, "op": "state", "expect": "catching_up"}
+      ]
+    },
+    {
+      "name": "a drift over 2 s inside the 5 s after a transition is not a catch-up of its own making",
+      "steps": [
+        {"t": 0, "op": "sample", "drift_ms": 2500, "since_transition_ms": 4999},
+        {"t": 0, "op": "state", "expect": "ready"}
+      ]
+    }
+  ]
 }
