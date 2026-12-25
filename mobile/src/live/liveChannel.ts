@@ -13,6 +13,17 @@
  * Features: parses the typed envelope, is heartbeat-aware (a missed heartbeat
  * forces a reconnect), and reconnects with exponential backoff. The transport
  * rationale (SSE over WebSockets) is in docs/realtime.md.
+ *
+ * Watch Together (spec section 9, amendment A1), all opt-in through deps so a
+ * channel without them behaves as before:
+ *   - `clientId` is sent as `/api/live?client_id=` on every (re)connect;
+ *   - `refresh` is the ApiClient token refresh. It runs before the reconnect that
+ *     follows a 401 (once per attempt, and that attempt still backs off, so a
+ *     refresh that does not help can not loop) and after `hub.bye token_expired`;
+ *   - `hub.bye {reason}`: `token_expired` refreshes then reconnects at once (no
+ *     backoff); `session_ended`, `user_inactive` and `replaced` stop (no
+ *     reconnect; the signed-out flow or the user takes over); `overflow` and any
+ *     unknown reason reconnect with backoff and no refresh, like a network error.
  */
 
 // The typed event envelope. Mirrors services/live_hub.LiveEvent on the server.
@@ -26,6 +37,25 @@ export type LiveEvent<T = unknown> = {
 };
 
 export type LiveStatus = "connecting" | "open" | "reconnecting" | "closed";
+
+export type ByeReason = "token_expired" | "session_ended" | "user_inactive" | "replaced" | "overflow";
+
+/** What the channel does after `hub.bye {reason}`. Same table as the web's
+ * frontend/lib/live.ts. An unknown reason is treated like a dropped network. */
+export type ByeAction = "refresh_reconnect_now" | "reconnect_backoff" | "stop";
+
+export function byeAction(reason: unknown): ByeAction {
+  switch (reason) {
+    case "token_expired":
+      return "refresh_reconnect_now";
+    case "session_ended":
+    case "user_inactive":
+    case "replaced":
+      return "stop";
+    default:
+      return "reconnect_backoff";
+  }
+}
 
 /** A single SSE connection. Resolves (or rejects) only when the stream ends;
  * calls onFrame for every raw SSE `data:` payload while open. The default
@@ -55,6 +85,12 @@ export type LiveChannelDeps = {
   heartbeatTimeoutMs?: number;
   setTimeoutImpl?: typeof setTimeout;
   clearTimeoutImpl?: typeof clearTimeout;
+  /** Watch Together: this app run's client id, sent on every (re)connect. */
+  clientId?: string;
+  /** Watch Together: the ApiClient token refresh (see the header). */
+  refresh?: () => Promise<unknown>;
+  /** Called once per `hub.bye`, after the channel decided what to do. */
+  onBye?: (reason: string, action: ByeAction) => void;
 };
 
 const DEFAULTS = {
@@ -70,6 +106,9 @@ export class LiveChannel {
   private stopped = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped whenever the current stream is left, so a late close or frame from
+   * an old stream (the server closes right after a bye) does nothing. */
+  private generation = 0;
 
   private readonly baseUrlSource: string | (() => string);
   private readonly getToken: () => string | null;
@@ -81,6 +120,9 @@ export class LiveChannel {
   private readonly heartbeatTimeoutMs: number;
   private readonly setTimeoutImpl: typeof setTimeout;
   private readonly clearTimeoutImpl: typeof clearTimeout;
+  private readonly clientId?: string;
+  private readonly refresh?: () => Promise<unknown>;
+  private readonly onBye?: (reason: string, action: ByeAction) => void;
 
   constructor(deps: LiveChannelDeps) {
     this.baseUrlSource = deps.baseUrl;
@@ -93,6 +135,9 @@ export class LiveChannel {
     this.heartbeatTimeoutMs = deps.heartbeatTimeoutMs ?? DEFAULTS.heartbeatTimeoutMs;
     this.setTimeoutImpl = deps.setTimeoutImpl ?? setTimeout;
     this.clearTimeoutImpl = deps.clearTimeoutImpl ?? clearTimeout;
+    this.clientId = deps.clientId;
+    this.refresh = deps.refresh;
+    this.onBye = deps.onBye;
   }
 
   private get baseUrl(): string {
@@ -107,6 +152,7 @@ export class LiveChannel {
 
   close(): void {
     this.stopped = true;
+    this.generation += 1;
     this.clearTimers();
     if (this.conn) {
       this.conn.close();
@@ -122,15 +168,19 @@ export class LiveChannel {
   private open(): void {
     this.clearTimers();
     this.setStatus(this.attempt === 0 ? "connecting" : "reconnecting");
+    const gen = ++this.generation;
+    const query = this.clientId ? `?client_id=${encodeURIComponent(this.clientId)}` : "";
     const conn = this.transport.open({
-      url: `${this.baseUrl}/api/live`,
+      url: `${this.baseUrl}/api/live${query}`,
       token: this.getToken(),
       onOpen: () => {
+        if (gen !== this.generation) return;
         this.attempt = 0;
         this.setStatus("open");
         this.armHeartbeat();
       },
       onFrame: (data: string) => {
+        if (gen !== this.generation) return;
         this.armHeartbeat();
         let parsed: LiveEvent | null = null;
         try {
@@ -138,26 +188,65 @@ export class LiveChannel {
         } catch {
           return;
         }
-        if (parsed) this.onEvent?.(parsed);
+        if (!parsed) return;
+        this.onEvent?.(parsed);
+        if (parsed.type === "hub.bye") this.handleBye(parsed.data);
       },
-      onClose: () => {
-        this.scheduleReconnect();
+      onClose: ({ status }) => {
+        if (gen !== this.generation) return;
+        // A 401: the access token expired under the stream. Refresh once, then
+        // reconnect (still with backoff, so a refresh that does not help can not loop).
+        this.scheduleReconnect({ refreshFirst: status === 401 });
       },
     });
     this.conn = conn;
   }
 
-  private scheduleReconnect(): void {
+  private handleBye(data: unknown): void {
+    const reason = String((data as { reason?: unknown } | null)?.reason ?? "");
+    const action = byeAction(reason);
+    if (action === "stop") {
+      this.close();
+    } else if (action === "refresh_reconnect_now") {
+      this.attempt = 0;
+      this.scheduleReconnect({ refreshFirst: true, immediate: true });
+    } else {
+      this.scheduleReconnect();
+    }
+    this.onBye?.(reason, action);
+  }
+
+  private scheduleReconnect(opts: { refreshFirst?: boolean; immediate?: boolean } = {}): void {
     if (this.stopped) return;
     this.clearTimers();
+    this.generation += 1;
     if (this.conn) {
       this.conn.close();
       this.conn = null;
     }
-    const delay = Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** this.attempt);
+    const delay = opts.immediate ? 0 : Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** this.attempt);
     this.attempt += 1;
     this.setStatus("reconnecting");
-    this.reconnectTimer = this.setTimeoutImpl(() => this.open(), delay);
+    const refreshFirst = !!opts.refreshFirst && !!this.refresh;
+    this.reconnectTimer = this.setTimeoutImpl(() => {
+      this.reconnectTimer = null;
+      if (refreshFirst) void this.refreshThenOpen();
+      else this.open();
+    }, delay);
+  }
+
+  private async refreshThenOpen(): Promise<void> {
+    const gen = this.generation;
+    try {
+      await this.refresh?.();
+    } catch {
+      // The refresh failed (network, or the session is gone and the signed-out
+      // flow takes over). Try again later without another refresh.
+      if (gen === this.generation) this.scheduleReconnect();
+      return;
+    }
+    if (this.stopped || gen !== this.generation) return;
+    this.open();
   }
 
   private armHeartbeat(): void {

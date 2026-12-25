@@ -110,6 +110,17 @@ export class ApiClient {
     return this.baseUrl;
   }
 
+  /** The current access token (memory only), for the live stream's Bearer header. */
+  accessTokenValue(): string | null {
+    return this.accessToken;
+  }
+
+  /** Refresh the access token now, through the same single-flight path a 401 takes
+   * (the live channel calls it after `hub.bye token_expired` or a 401 on the stream). */
+  refreshNow(): Promise<string> {
+    return this.refreshAccess();
+  }
+
   /** Adopt a refresh token already in the store (app launch): try one refresh
    * so we start with a valid access token. A network failure here is not a
    * logout; it just means we start offline and retry lazily. */
