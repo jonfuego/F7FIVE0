@@ -125,6 +125,8 @@ describe("foreground and background", () => {
   });
 
   it("30 s in the background closes the stream and marks this client away; not before", async () => {
+    // Pin the value itself (Checker S-3): the steps below read the constant, so a changed one would pass.
+    expect(AWAY_AFTER_MS).toBe(30_000);
     const h = await started();
     h.app("background");
     h.advance(AWAY_AFTER_MS - 1);
