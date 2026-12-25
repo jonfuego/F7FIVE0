@@ -1,0 +1,47 @@
+// The room context: what screens read (the current room, invites, whether rooms are on) and the
+// actions they call. Kept apart from RoomProvider so a component (and its render test) can import the
+// hook without the provider's native imports.
+import { createContext, useContext } from "react";
+
+import type { RoomClient } from "./roomClient";
+import type { RoomSessionState } from "./roomSession";
+import type { CommandType, RoomSnapshot } from "./rooms";
+
+export type RoomActions = {
+  create(mediaFileId: string, opts?: { startSec?: number; inviteUserIds?: string[] }): Promise<RoomSnapshot>;
+  join(roomId: string): Promise<RoomSnapshot>;
+  decline(roomId: string): Promise<void>;
+  leave(): Promise<void>;
+  dismissToast(): void;
+  command(type: CommandType, posMs?: number): Promise<void>;
+  report(r: { state: "ready" | "buffering" | "catching_up"; has_player: boolean; pos_ms: number }): void;
+  applySnapshot(snapshot: RoomSnapshot): void;
+};
+
+export type RoomContextValue = RoomSessionState & {
+  /** `rooms.enabled` from /api/client/features, and signed in. */
+  enabled: boolean;
+  actions: RoomActions | null;
+  /** The rooms HTTP API for host actions and the invite list (null while rooms are off). */
+  api: RoomClient["rooms"] | null;
+};
+
+export const ROOM_OFF: RoomContextValue = {
+  view: { snapshot: null, lastRev: null, invites: [], toast: null },
+  away: false,
+  live: false,
+  enabled: false,
+  actions: null,
+  api: null,
+};
+
+export const RoomContext = createContext<RoomContextValue>(ROOM_OFF);
+
+export function useRoom(): RoomContextValue {
+  return useContext(RoomContext);
+}
+
+/** The open room, if this user is in one. */
+export function useCurrentRoom(): RoomSnapshot | null {
+  return useContext(RoomContext).view.snapshot;
+}
