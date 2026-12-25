@@ -79,7 +79,9 @@ function MemberMenu({ label, children }: { label: string; children: ReactNode })
       onToggle={(e) => (e.currentTarget.open ? place() : setPos(null))}
       onKeyDown={(e) => {
         if (e.key === "Escape" && detailsRef.current?.open) {
+          // close only the menu: the watch page's window Escape handler leaves the player
           e.preventDefault();
+          e.stopPropagation();
           detailsRef.current.open = false;
           summaryRef.current?.focus();
         }
