@@ -11,8 +11,7 @@ import { TVFocusZone } from "@/tv/TVFocusZone";
 import { TVInfoPanel } from "@/tv/TVInfoPanel";
 import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard.tv";
 import { PosterCard } from "@/ui/PosterCard.tv";
-import { useRoom } from "@/room/RoomContext";
-import { TVInviteBanner } from "@/room/TVInviteBanner";
+import { TVRoomInviteBanner } from "@/room/TVRoomInviteBanner";
 import { QueryState } from "@/ui/QueryState";
 import { Tile } from "@/ui/Tile.tv";
 
@@ -40,27 +39,10 @@ export default function TvBrowse(): React.ReactElement {
   const settled = queries.some((q) => q.data !== undefined);
   const refetchAll = () => queries.forEach((q) => void q.refetch());
   const focus = initialFocus(rails);
-  const router = useRouter();
-  const room = useRoom();
-  // Watch Together: the newest invite (or the first still open) as a banner over the rows.
-  const invite = room.enabled ? room.view.toast ?? room.view.invites[0] ?? null : null;
-
   return (
     <TVFocusZone>
-      {invite && room.actions ? (
-        <TVInviteBanner
-          invite={invite}
-          onJoin={() => {
-            void room.actions
-              ?.join(invite.room_id)
-              .then((snap) => {
-                if (snap.state.media_file_id) router.push(`/watch/${snap.state.media_file_id}`);
-              })
-              .catch(() => undefined);
-          }}
-          onDecline={() => void room.actions?.decline(invite.room_id).catch(() => undefined)}
-        />
-      ) : null}
+      {/* Watch Together: an open invite as a focusable banner over the rows. */}
+      <TVRoomInviteBanner />
       <TVInfoPanel store={store} fallbackTitle="Home" />
       <QueryState
         isLoading={!settled && queries.some((q) => q.isLoading)}

@@ -49,7 +49,8 @@ describe("wiring", () => {
 
   it("TV: header invite count and the Home banner", () => {
     expect(read("src/tv/TVNavBar.tsx")).toContain("inviteCount(room.view.invites.length)");
-    expect(read("app-tv/browse.tv.tsx")).toContain("<TVInviteBanner");
+    expect(read("app-tv/browse.tv.tsx")).toContain("<TVRoomInviteBanner />");
+    expect(read("src/room/TVRoomInviteBanner.tsx")).toContain("<TVInviteBanner");
   });
 
   it("Watch together beside Play on the movie page and on episode rows", () => {
