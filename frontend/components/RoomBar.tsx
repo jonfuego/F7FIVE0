@@ -5,7 +5,10 @@
 // and only ever rendered as text nodes.
 
 import { Hourglass, WifiOff } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/Icon";
+import type { Placement } from "@/lib/menu-position";
+import { placeRoomMemberMenu, ROOM_MENU_DEFAULT_PLACEMENT } from "@/lib/room-menu";
 import { cleanName, cleanTitle } from "@/lib/room-text";
 import type { RoomMember, RoomSnapshot } from "@/lib/rooms";
 import { memberActions, memberStatus, STATUS_LABEL } from "@/lib/room-view";
@@ -30,6 +33,74 @@ function StatusIcon({ member }: { member: RoomMember }) {
   );
 }
 
+// The per-member menu. The bar sits at the bottom of the watch page, so the panel
+// opens UP by default (CSS, before anything is measured); once open it is placed
+// from the button's rect with fixed coordinates (lib/room-menu.ts), flipping down
+// only when there is no room above, and clamped inside the viewport. A native
+// <details>/<summary>, so Enter/Space toggle it and Tab reaches the items; Escape
+// closes it and returns focus to the button.
+function MemberMenu({ label, children }: { label: string; children: ReactNode }) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const summaryRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; placement: Placement } | null>(null);
+
+  const place = useCallback(() => {
+    const s = summaryRef.current;
+    const p = panelRef.current;
+    if (!s || !p || !detailsRef.current?.open) return;
+    const a = s.getBoundingClientRect();
+    const r = p.getBoundingClientRect();
+    setPos(
+      placeRoomMemberMenu(
+        { left: a.left, top: a.top, right: a.right, bottom: a.bottom },
+        { width: r.width, height: r.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, []);
+
+  const open = pos !== null;
+  useEffect(() => {
+    if (!open) return;
+    const again = () => place();
+    window.addEventListener("resize", again);
+    window.addEventListener("scroll", again, true);
+    return () => {
+      window.removeEventListener("resize", again);
+      window.removeEventListener("scroll", again, true);
+    };
+  }, [open, place]);
+
+  return (
+    <details
+      ref={detailsRef}
+      className="relative"
+      onToggle={(e) => (e.currentTarget.open ? place() : setPos(null))}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && detailsRef.current?.open) {
+          e.preventDefault();
+          detailsRef.current.open = false;
+          summaryRef.current?.focus();
+        }
+      }}
+    >
+      <summary ref={summaryRef} className="cursor-pointer list-none px-1" aria-label={label}>
+        ⋯
+      </summary>
+      <div
+        ref={panelRef}
+        data-testid="room-member-menu"
+        data-placement={pos?.placement ?? ROOM_MENU_DEFAULT_PLACEMENT}
+        style={pos ? { position: "fixed", left: pos.left, top: pos.top } : undefined}
+        className={`${pos ? "" : "absolute bottom-full right-0 mb-1 "}z-30 flex min-w-[10rem] flex-col gap-1 border border-line bg-surface-2 p-2`}
+      >
+        {children}
+      </div>
+    </details>
+  );
+}
+
 function MemberRow({ snapshot, member, actions }: { snapshot: RoomSnapshot; member: RoomMember; actions: RoomBarActions }) {
   const can = memberActions(snapshot, member);
   const name = cleanName(member.display_name);
@@ -39,11 +110,7 @@ function MemberRow({ snapshot, member, actions }: { snapshot: RoomSnapshot; memb
       {member.role === "host" ? <span className="caption text-ink-3">Host</span> : null}
       <StatusIcon member={member} />
       {can.canToggleControl || can.canMakeHost || can.canRemove ? (
-        <details className="relative">
-          <summary className="cursor-pointer list-none px-1" aria-label={`Menu for ${name}`}>
-            ⋯
-          </summary>
-          <div className="absolute right-0 z-10 flex min-w-[10rem] flex-col gap-1 border border-line bg-surface-2 p-2">
+        <MemberMenu label={`Menu for ${name}`}>
             {can.canToggleControl ? (
               <label className="flex items-center gap-2">
                 <input
@@ -64,8 +131,7 @@ function MemberRow({ snapshot, member, actions }: { snapshot: RoomSnapshot; memb
                 Remove
               </button>
             ) : null}
-          </div>
-        </details>
+        </MemberMenu>
       ) : null}
     </li>
   );
