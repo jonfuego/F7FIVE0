@@ -63,6 +63,7 @@ import { createHoldSeek, runRemoteAction, type HoldSeek, type RemoteIO } from ".
 import { panelSections, panelTitle, playerBackLayers, preferredRowKey, trackSummary, type PanelPick, type TvPanel } from "./tvPlayerModel";
 import { TVOptionsPanel, TVPlayerControls, TVPlayerError, TVUpNextCard, useTVPlayerBack } from "./tvPlayerUi";
 import { activeMarker, clampSeek, formatClock, hlsBaseOffset, upNextState } from "./transport";
+import { skipButton, upNextAllowed, type SkipAction } from "./roomPlayerGate";
 import { videoController } from "@/player/playerController";
 import { RoomMemberStrip } from "@/room/RoomMemberStrip";
 import { useRoomPlayback } from "@/room/useRoomPlayback";
@@ -364,7 +365,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
     ready: !!stream && !casting && !error,
     onFollowMedia: onPlayNext,
   });
-  const inRoom = room.inRoom;
+  // Any open room counts (even one still on another title, which this player is about to follow): the
+  // player's own surfaces then never advance or seek it locally (Checker B-1; roomPlayerGate.ts).
+  const inRoom = room.bound;
   const inRoomRef = useRef(inRoom);
   inRoomRef.current = inRoom;
   const roomRef = useRef(room);
@@ -389,11 +392,14 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
   }, []);
 
   const next = nextEp.data ?? null;
-  const upNext = upNextState(position, markers.data, !!next && !!onPlayNext);
+  // In a room there is no Up Next card and nothing advances by itself (A7): the countdown never starts.
+  const roomGate = { bound: inRoom, hasControl: room.mode === "room_control" };
+  const upNext = upNextState(position, markers.data, upNextAllowed(roomGate) && !!next && !!onPlayNext);
   const marker = activeMarker(position, markers.data);
 
+  /** The local Up Next advance. Never in a room: there the room's `next` moves everyone. */
   const advance = useCallback(() => {
-    if (advanced.current || !next || !onPlayNext) return;
+    if (inRoomRef.current || advanced.current || !next || !onPlayNext) return;
     advanced.current = true;
     onPlayNext(next.media_file_id);
   }, [next, onPlayNext]);
@@ -609,6 +615,20 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
   // (src/video/tvPlayerModel.ts). The phone's stub does nothing and leaves Back to the navigator.
   const upNextVisible = upNext.show && !upNextDismissed && !!next;
   upNextShowingRef.current = IS_TV && upNextVisible;
+  // Skip intro / Skip credits (phone and TV): local outside a room, a room command with control, not
+  // rendered without control (roomPlayerGate.ts).
+  const skip = skipButton(marker, roomGate, {
+    hasNext: !!next,
+    canAdvanceLocally: !!next && !!onPlayNext,
+    upNextShowing: upNextVisible,
+  });
+  const runSkip = (a: SkipAction): void => {
+    if (a.kind === "roomSeek") room.command("seek", a.sec);
+    else if (a.kind === "roomNext") room.command("next");
+    else if (inRoomRef.current) return;
+    else if (a.kind === "advance") advance();
+    else seekAbs(a.sec);
+  };
   useTVPlayerBack(
     playerBackLayers({
       panel: tvPanel,
@@ -717,7 +737,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           onBuffer={({ isBuffering }) => controller.emitter.emit("buffering", isBuffering)}
           onEnd={() => {
             controller.emitter.emit("ended", undefined);
-            // In a room the host's Next (or the room's own advance) moves everyone.
+            // In a room the controller's Skip credits sends the room's `next`, which moves everyone.
             if (!inRoomRef.current) advance();
           }}
           rate={rate}
@@ -748,18 +768,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           position={position}
           duration={duration}
           summary={trackSummary(tvPanelState)}
-          skip={
-            marker && marker.kind === "intro"
-              ? { label: "Skip intro", onPress: () => seekAbs(marker.end_sec) }
-              : marker && marker.kind === "credits" && !upNextVisible
-                ? { label: "Skip credits", onPress: () => (next && onPlayNext ? advance() : seekAbs(marker.end_sec)) }
-                : null
-          }
+          skip={skip ? { label: skip.label, onPress: () => runSkip(skip.action) } : null}
           returnFocusTo={returnFocusTo}
-          onTogglePause={() => {
-            userTogglePause();
-            scheduleHide();
-          }}
+          onTogglePause={room.mode === "room_readonly" ? null : () => { userTogglePause(); scheduleHide(); }}
           onOpenPanel={openTvPanel}
           onSeekZoneChange={(inZone) => {
             seekZoneRef.current = inZone;
@@ -825,14 +836,17 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           </View>
           )}
           <View style={styles.bottomBar}>
-            <Scrubber
-              position={position}
-              duration={duration}
-              onSeek={(sec) => {
-                userSeek(sec);
-                scheduleHide();
-              }}
-            />
+            {/* Without control no seek control is rendered at all (spec 3.7); the times stay. */}
+            {room.mode === "room_readonly" ? null : (
+              <Scrubber
+                position={position}
+                duration={duration}
+                onSeek={(sec) => {
+                  userSeek(sec);
+                  scheduleHide();
+                }}
+              />
+            )}
             <View style={styles.timeRow}>
               <Text style={styles.time} accessibilityLabel={`Elapsed ${formatClock(position)}`}>
                 {formatClock(position)}
@@ -845,24 +859,14 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         </View>
       ) : null}
 
-      {!IS_TV && marker && marker.kind === "intro" ? (
+      {!IS_TV && skip ? (
         <Pressable
-          onPress={() => seekAbs(marker.end_sec)}
+          onPress={() => runSkip(skip.action)}
           accessibilityRole="button"
-          accessibilityLabel="Skip intro"
+          accessibilityLabel={skip.label}
           style={styles.skipBtn}
         >
-          <Text style={styles.skipTxt}>Skip intro</Text>
-        </Pressable>
-      ) : null}
-      {!IS_TV && marker && marker.kind === "credits" && !(upNext.show && !upNextDismissed) ? (
-        <Pressable
-          onPress={() => (next && onPlayNext ? advance() : seekAbs(marker.end_sec))}
-          accessibilityRole="button"
-          accessibilityLabel="Skip credits"
-          style={styles.skipBtn}
-        >
-          <Text style={styles.skipTxt}>Skip credits</Text>
+          <Text style={styles.skipTxt}>{skip.label}</Text>
         </Pressable>
       ) : null}
 
@@ -879,7 +883,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         />
       ) : null}
 
-      {!IS_TV && upNext.show && !upNextDismissed && next ? (
+      {!IS_TV && upNextVisible && next ? (
         <View style={styles.upNext} accessibilityLabel={`Up Next ${next.title}, playing in ${upNext.secondsLeft} seconds`}>
           <Text style={styles.upNextLabel}>UP NEXT</Text>
           <Text style={styles.upNextTitle} numberOfLines={2}>

@@ -35,7 +35,7 @@ describe("wiring", () => {
     const src = read("src/video/VideoPlayer.tsx");
     expect(src).toContain("{inRoom ? null : <CastButton");
     expect(src).toContain("useRoomPlayback(");
-    expect(src).toMatch(/onTogglePause=\{\(\) => \{ userTogglePause\(\);/);
+    expect(src).toMatch(/onTogglePause=\{room\.mode === "room_readonly" \? null : \(\) => \{ userTogglePause\(\);/);
     expect(src).toContain("room: inRoomRef.current ? { hasControl:");
     expect(src).toContain('room.mode === "room_readonly" ? null');
     expect(src).toContain("<RoomMemberStrip");

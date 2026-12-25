@@ -20,6 +20,8 @@ const CLOCK_EVERY_MS = 60_000;
 export type RoomPlayback = {
   /** In a room that is playing this title. */
   inRoom: boolean;
+  /** A room is open for this user, whatever it plays. The player never advances or seeks locally then. */
+  bound: boolean;
   /** `local` outside a room; in a room, whether this member may drive the transport. */
   mode: TransportMode;
   snapshot: RoomSnapshot | null;
@@ -44,8 +46,11 @@ export function useRoomPlayback(opts: {
   const room = useRoom();
   const api = useApi();
   const snapshot = room.view.snapshot;
-  const inRoom = !!snapshot && snapshot.room.state === "open" && snapshot.state.media_file_id === opts.mediaFileId;
-  const mode = transportMode(inRoom && snapshot ? { hasControl: snapshot.me.has_control } : null);
+  const bound = !!snapshot && snapshot.room.state === "open";
+  const inRoom = bound && snapshot.state.media_file_id === opts.mediaFileId;
+  // A room open on another title is about to move this player there (follow below): until it does,
+  // the player is read-only, never local.
+  const mode = transportMode(bound ? { hasControl: inRoom && snapshot.me.has_control } : null);
 
   // ---- server clock ----------------------------------------------------------------------
   const offsetRef = useRef<number | null>(null);
@@ -144,5 +149,5 @@ export function useRoomPlayback(opts: {
     [hasControl],
   );
 
-  return { inRoom, mode, snapshot: inRoom ? snapshot : null, command };
+  return { inRoom, bound, mode, snapshot: inRoom ? snapshot : null, command };
 }
