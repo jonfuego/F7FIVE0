@@ -260,6 +260,19 @@ test("errorLabel: short, honest labels", () => {
   assert.equal(errorLabel(new Error("x")), "Something went wrong");
 });
 
+test("store: a rate-limited room create (429) returns no room and leaves a plain error for the invite dialog", async () => {
+  for (const detail of ["rate_limited", "too_many_rooms", null]) {
+    const k = storeKit();
+    k.f.http.post = async () => {
+      throw new ApiError(429, detail, "HTTP 429");
+    };
+    const out = await k.store.create("m1", { inviteUserIds: ["u1"] });
+    assert.equal(out, null, `${detail}: no room`);
+    assert.equal(k.store.getState().view.snapshot, null);
+    assert.equal(k.store.getState().error, "Too many tries, wait a moment", `${detail}: label`);
+  }
+});
+
 // ---- view rules ------------------------------------------------------------------------------------------
 
 test("transportMode: local, room with control, room without", () => {
