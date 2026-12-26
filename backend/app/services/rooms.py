@@ -31,7 +31,7 @@ from app.models.movie import Movie
 from app.models.music import Album, Artist, MusicVideo, Track
 from app.models.room import (
     MEMBER_DECLINED, MEMBER_INVITED, MEMBER_JOINED, MEMBER_LEFT, MEMBER_REMOVED,
-    ROOM_ENDED, ROOM_OPEN, RoomMember, WatchRoom,
+    ROOM_ENDED, ROOM_OPEN, RoomMember, RoomMessage, WatchRoom,
 )
 from app.models.tv import Episode, Series
 from app.models.user import User, UserRole
@@ -356,10 +356,14 @@ def members_payload(db: Session, room: WatchRoom, rt: RoomRuntime) -> list[dict]
     return out
 
 
-def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime) -> dict:
+def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
+             chat: bool = False) -> dict:
+    """The room as one member sees it. `chat=True` (reads, create, join) adds the
+    last 50 messages and the room's message seq; command and control replies
+    leave it out."""
     brain = _load_brain(db, rt, room)
     member = _member_row(db, room.id, user.id)
-    return {
+    snap = {
         "room": {
             "id": str(room.id),
             "host_user_id": str(room.host_user_id),
@@ -378,6 +382,11 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime) -> dict:
             "has_control": bool(member and has_control(room, member)),
         },
     }
+    if chat:
+        from app.services import room_chat  # room_chat imports this module
+
+        snap["chat"] = room_chat.recent(db, room)
+    return snap
 
 
 def _publish_members(db: Session, room: WatchRoom, rt: RoomRuntime, out: Outbox) -> None:
@@ -584,7 +593,7 @@ def create_room(db: Session, user: User, media_file_id: uuid.UUID,
             _invite(db, room, user, list(invite_user_ids), mf, out)
         rt = runtime(room.id)
         rt.last_here[str(user.id)] = clock_ms()
-        snap = snapshot(db, room, user, rt)
+        snap = snapshot(db, room, user, rt, chat=True)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -650,7 +659,7 @@ def join_room(db: Session, user: User, room_id: uuid.UUID) -> dict:
             row.last_activity_at = utcnow()
             rt.last_here[str(user.id)] = clock_ms()
             _publish_members(db, row, rt, out)
-        snap = snapshot(db, row, user, rt)
+        snap = snapshot(db, row, user, rt, chat=True)
         db.commit()
     out.flush()
     return snap
@@ -880,7 +889,7 @@ def get_snapshot(db: Session, user: User, room_id: uuid.UUID) -> dict:
     out = Outbox()
     with room_lock(db, room_id) as (rt, row):
         room, _m = _require_member(db, rt, row, user, out)
-        snap = snapshot(db, room, user, rt)
+        snap = snapshot(db, room, user, rt, chat=True)
         db.commit()
     return snap
 
@@ -1101,6 +1110,8 @@ def admin_list(db: Session) -> list[dict]:
         ended = _utc(room.ended_at)
         members = db.scalar(select(func.count()).select_from(RoomMember).where(
             RoomMember.room_id == room.id, RoomMember.status == MEMBER_JOINED)) or 0
+        messages = db.scalar(select(func.count()).select_from(RoomMessage).where(
+            RoomMessage.room_id == room.id, RoomMessage.deleted_at.is_(None))) or 0
         out.append({
             "id": str(room.id),
             "host": {"id": str(host.id), "display_name": clean_name(host.display_name)},
@@ -1109,6 +1120,7 @@ def admin_list(db: Session) -> list[dict]:
             "state": room.state,
             "ended_reason": room.ended_reason,
             "members": members,
+            "messages": messages,
             "created_at": _utc(room.created_at),
             "ended_at": ended,
         })

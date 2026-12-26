@@ -1,4 +1,4 @@
-"""Watch Together routes (non-chat). Spec section 5.
+"""Watch Together routes, chat and reactions included. Spec section 5.
 
 Everything is under `/api/rooms`, all behind `current_user`. A non-member gets 404,
 never 403, so a room id does not confirm it exists. The body cap (4 KB, counted on
@@ -13,12 +13,14 @@ import uuid
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
+)
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_admin, current_user
 from app.models.user import User
-from app.services import room_settings, rooms
+from app.services import room_chat, room_settings, rooms
 from app.services.room_limits import RateLimited
 
 router = APIRouter()
@@ -79,7 +81,19 @@ class SyncBody(_Body):
     rev: StrictInt = Field(ge=0)
 
 
+class MessageBody(_Body):
+    # The cleaner (`room_chat.clean_body`) enforces 500 code points / 2000 bytes;
+    # this bound and the 4 KB body cap are the outer layers.
+    body: StrictStr = Field(max_length=4000)
+
+
+class ReactionBody(_Body):
+    emoji_id: Literal[room_chat.REACTIONS]  # type: ignore[valid-type]
+
+
 CurrentUser = Annotated[User, Depends(current_user)]
+AfterSeq = Annotated[int, Query(ge=0, le=2 ** 31)]
+Limit = Annotated[int, Query(ge=1, le=room_chat.PAGE_MAX)]
 Db = Annotated[Session, Depends(get_db)]
 
 
@@ -165,6 +179,28 @@ def sync(room_id: uuid.UUID, body: SyncBody, user: CurrentUser, db: Db):
                 state=body.state, has_player=body.has_player, pos_ms=body.pos_ms, rev=body.rev)
 
 
+@router.get("/{room_id}/messages")
+def list_messages(room_id: uuid.UUID, user: CurrentUser, db: Db, after_seq: AfterSeq = 0,
+                  limit: Limit = room_chat.SNAPSHOT_MESSAGES):
+    return _run(room_chat.list_messages, db, user, room_id, after_seq, limit)
+
+
+@router.post("/{room_id}/messages", status_code=201)
+def send_message(room_id: uuid.UUID, body: MessageBody, user: CurrentUser, db: Db):
+    return _run(room_chat.send_message, db, user, room_id, body.body)
+
+
+@router.delete("/{room_id}/messages/{message_id}", status_code=204)
+def delete_message(room_id: uuid.UUID, message_id: uuid.UUID, user: CurrentUser,
+                   db: Db) -> None:
+    _run(room_chat.delete_own_message, db, user, room_id, message_id)
+
+
+@router.post("/{room_id}/reactions", status_code=204)
+def react(room_id: uuid.UUID, body: ReactionBody, user: CurrentUser, db: Db) -> None:
+    _run(room_chat.send_reaction, db, user, room_id, body.emoji_id)
+
+
 # ---- admin ----------------------------------------------------------------------------
 class SettingsBody(_Body):
     enabled: Optional[StrictBool] = None
@@ -205,3 +241,22 @@ def admin_list_rooms(_admin: Annotated[User, Depends(require_admin)], db: Db):
 def admin_end_room(room_id: uuid.UUID, _admin: Annotated[User, Depends(require_admin)],
                    db: Db) -> None:
     _run(rooms.admin_end, db, room_id)
+
+
+
+@admin_router.delete("/{room_id}", status_code=204)
+def admin_delete_room(room_id: uuid.UUID, admin: Annotated[User, Depends(require_admin)],
+                      db: Db) -> None:
+    _run(room_chat.admin_delete_room, db, admin, room_id)
+
+
+@admin_router.get("/{room_id}/messages")
+def admin_list_messages(room_id: uuid.UUID, admin: Annotated[User, Depends(require_admin)],
+                        db: Db, after_seq: AfterSeq = 0, limit: Limit = room_chat.PAGE_MAX):
+    return _run(room_chat.admin_messages, db, admin, room_id, after_seq, limit)
+
+
+@admin_router.delete("/{room_id}/messages/{message_id}", status_code=204)
+def admin_delete_message(room_id: uuid.UUID, message_id: uuid.UUID,
+                         admin: Annotated[User, Depends(require_admin)], db: Db) -> None:
+    _run(room_chat.admin_delete_message, db, admin, room_id, message_id)

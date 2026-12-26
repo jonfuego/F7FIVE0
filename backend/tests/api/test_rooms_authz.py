@@ -1,5 +1,5 @@
-"""Authorization matrix for every non-chat room route (spec 10.1, Range A acceptance 1
-and 16): routes x identities, each cell an exact status. Real access tokens against
+"""Authorization matrix for every room route, chat included (spec 10.1, Range A
+acceptance 1 and 16, Range D): routes x identities, each cell an exact status. Real access tokens against
 real session rows (no `current_user` override), so anonymous, disabled and revoked
 identities are genuinely refused by the real dependency."""
 from __future__ import annotations
@@ -62,6 +62,10 @@ def w(db_session):
             hdr, _ = auth_for(db, u)
         w.headers[name] = hdr
     w.headers["anonymous"] = {}
+    from app.services import room_chat
+    w.msg_id = room_chat.send_message(db, users["member"], w.rid, "matrix line")["id"]
+    from app.services import room_limits
+    room_limits.windows.reset()
     w.cid = {}
     for name in ("host", "member", "controller"):
         _s, cid = open_stream(users[name])
@@ -133,6 +137,28 @@ def _routes(w):
         "POST /{id}/sync": ("POST", f"/api/rooms/{rid}/sync", sync, {
             A: 401, "non_member": 404, "invitee": 404, "member": 200, "controller": 200,
             "host": 200, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "GET /{id}/messages": ("GET", f"/api/rooms/{rid}/messages", None, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 200, "controller": 200,
+            "host": 200, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "POST /{id}/messages": ("POST", f"/api/rooms/{rid}/messages", {"body": "hi"}, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 201, "controller": 201,
+            "host": 201, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "DELETE /{id}/messages/{mid}": ("DELETE", f"/api/rooms/{rid}/messages/{w.msg_id}", None, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 204, "controller": 403,
+            "host": 403, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "POST /{id}/reactions": ("POST", f"/api/rooms/{rid}/reactions", {"emoji_id": "heart"}, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 204, "controller": 204,
+            "host": 204, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "GET /admin/rooms/{id}/messages": ("GET", f"/api/admin/rooms/{rid}/messages", None, {
+            A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
+            "host": 403, "admin": 200, "hidden_library": 403, "disabled": 401, "revoked": 401}),
+        "DELETE /admin/rooms/{id}/messages/{mid}": (
+            "DELETE", f"/api/admin/rooms/{rid}/messages/{w.msg_id}", None, {
+                A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
+                "host": 403, "admin": 204, "hidden_library": 403, "disabled": 401, "revoked": 401}),
+        "DELETE /admin/rooms/{id}": ("DELETE", f"/api/admin/rooms/{rid}", None, {
+            A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
+            "host": 403, "admin": 409, "hidden_library": 403, "disabled": 401, "revoked": 401}),
         "GET /admin/rooms": ("GET", "/api/admin/rooms", None, {
             A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
             "host": 403, "admin": 200, "hidden_library": 403, "disabled": 401, "revoked": 401}),
@@ -151,6 +177,7 @@ def _routes(w):
 def _all_route_names():
     class _W:
         rid = uuid.uuid4()
+        msg_id = uuid.uuid4()
         file = type("F", (), {"id": uuid.uuid4()})()
         users = {n: type("U", (), {"id": uuid.uuid4()})() for n in
                  ("member", "non_member")}
@@ -169,11 +196,12 @@ def test_status_matrix(w, route, identity):
 
 def test_every_route_in_section_5_is_in_the_matrix():
     names = set(_all_route_names())
-    # every registered non-chat route has a row (path params normalised). The
+    # every registered room route, chat included, has a row (path params normalised). The
     # route table comes from the OpenAPI spec: this FastAPI wraps included routers.
     def norm(p):
         return (p.replace("/api/rooms", "").replace("/api/admin/rooms", "/admin/rooms")
-                 .replace("{room_id}", "{id}").replace("{user_id}", "{uid}") or "/")
+                 .replace("{room_id}", "{id}").replace("{user_id}", "{uid}")
+                 .replace("{message_id}", "{mid}") or "/")
     registered = {f"{m.upper()} {norm(path)}" for path, item in app.openapi()["paths"].items()
                   if path.startswith(("/api/rooms", "/api/admin/rooms")) for m in item}
     assert registered == names, (registered - names, names - registered)
