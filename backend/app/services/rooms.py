@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1098,13 +1098,26 @@ def _presence_pass(db: Session, room: WatchRoom, rt: RoomRuntime, brain: RoomBra
 
 
 # ---- admin ----------------------------------------------------------------------
-def admin_list(db: Session) -> list[dict]:
-    """Every room, open or ended, newest first. Nothing expires (Q5): an ended room
-    stays until an admin deletes it."""
-    rows = db.execute(
-        select(WatchRoom, User).join(User, User.id == WatchRoom.host_user_id)
-        .order_by(WatchRoom.created_at.desc())
-    ).all()
+ADMIN_LIST_DEFAULT = 100
+ADMIN_LIST_MAX = 500
+
+
+def admin_list(db: Session, *, limit: int = ADMIN_LIST_DEFAULT,
+               before: uuid.UUID | None = None) -> list[dict]:
+    """Rooms, open or ended, newest first, one page. Nothing expires (Q5): an ended
+    room stays until an admin deletes it, so the list pages (A6): `limit` rows
+    (default 100, max 500), and `before` = the id of the last room of the previous
+    page. Keyset on (created_at, id), so a page never repeats or skips a room."""
+    limit = max(1, min(int(limit), ADMIN_LIST_MAX))
+    q = (select(WatchRoom, User).join(User, User.id == WatchRoom.host_user_id)
+         .order_by(WatchRoom.created_at.desc(), WatchRoom.id.desc()))
+    if before is not None:
+        anchor = db.get(WatchRoom, before)
+        if anchor is None:
+            return []
+        q = q.where(or_(WatchRoom.created_at < anchor.created_at,
+                        and_(WatchRoom.created_at == anchor.created_at, WatchRoom.id < anchor.id)))
+    rows = db.execute(q.limit(limit)).all()
     out = []
     for room, host in rows:
         ended = _utc(room.ended_at)

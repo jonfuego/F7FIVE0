@@ -8,20 +8,26 @@ import { AdminRoomChat, RoomsCard, type AdminChat, type AdminRoom, type RoomSett
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/client-api";
 import type { ChatPage } from "@/lib/rooms";
 
+const ROOMS_PAGE = 100;
+
 export default function AdminRoomsPage() {
   const [rooms, setRooms] = useState<AdminRoom[] | null>(null);
   const [settings, setSettings] = useState<RoomSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [chat, setChat] = useState<AdminChat | null>(null);
+  // The list pages (A6): the first ROOMS_PAGE rooms, then Show older adds a page.
+  const [older, setOlder] = useState<AdminRoom[]>([]);
+  const [hasOlder, setHasOlder] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const [list, s] = await Promise.all([
-        apiGet<AdminRoom[]>("/api/admin/rooms"),
+        apiGet<AdminRoom[]>(`/api/admin/rooms?limit=${ROOMS_PAGE}`),
         apiGet<RoomSettings>("/api/admin/rooms/settings"),
       ]);
       setRooms(list);
+      setHasOlder((h) => h || list.length === ROOMS_PAGE);
       setSettings(s);
       setError(null);
     } catch {
@@ -34,6 +40,21 @@ export default function AdminRoomsPage() {
     const id = window.setInterval(() => void load(), 15_000);
     return () => window.clearInterval(id);
   }, [load]);
+
+  async function loadOlder() {
+    const all = [...(rooms ?? []), ...older];
+    const last = all[all.length - 1];
+    if (!last) return;
+    try {
+      const page = await apiGet<AdminRoom[]>(
+        `/api/admin/rooms?limit=${ROOMS_PAGE}&before=${encodeURIComponent(last.id)}`,
+      );
+      setOlder((cur) => [...cur, ...page.filter((r) => !all.some((x) => x.id === r.id))]);
+      setHasOlder(page.length === ROOMS_PAGE);
+    } catch {
+      setError("Could not load rooms");
+    }
+  }
 
   async function save(next: RoomSettings) {
     setBusy(true);
@@ -99,6 +120,7 @@ export default function AdminRoomsPage() {
     try {
       await apiDelete(`/api/admin/rooms/${encodeURIComponent(roomId)}`);
       if (chat?.roomId === roomId) setChat(null);
+      setOlder((cur) => cur.filter((r) => r.id !== roomId));
       await load();
     } catch {
       setError("Could not delete the room");
@@ -117,7 +139,7 @@ export default function AdminRoomsPage() {
       ) : null}
       {rooms && settings ? (
         <RoomsCard
-          rooms={rooms}
+          rooms={[...rooms, ...older.filter((o) => !rooms.some((r) => r.id === o.id))]}
           settings={settings}
           busy={busy}
           onSettings={(n) => void save(n)}
@@ -125,6 +147,11 @@ export default function AdminRoomsPage() {
           onMessages={(id) => void openChat(id)}
           onDeleteRoom={(id) => void deleteRoom(id)}
         />
+      ) : null}
+      {rooms && hasOlder ? (
+        <button type="button" className="self-start rounded-md border border-line px-3 py-1 text-sm" onClick={() => void loadOlder()}>
+          Show older
+        </button>
       ) : null}
       {chat ? (
         <AdminRoomChat chat={chat} busy={busy} onDelete={(id) => void deleteMessage(id)} onClose={() => setChat(null)} />

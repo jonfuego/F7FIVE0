@@ -173,3 +173,37 @@ def test_admin_list_counts_live_messages(w):
     w.client.delete(f"/api/admin/rooms/{w.rid}/messages/{w.msgs[0]['id']}", headers=w.h["admin"])
     items = w.client.get("/api/admin/rooms", headers=w.h["admin"]).json()
     assert items[0]["messages"] == 2
+
+
+def test_admin_list_pages_by_limit_and_before(w):
+    """A6: ended rooms accumulate, so the list pages (limit default 100, max 500)."""
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    w.db.query(WatchRoom).filter(WatchRoom.id == w.rid).update({"created_at": base})
+    for i in range(1, 5):
+        room_limits.windows.reset()
+        u = mk_user(w.db, f"pager{i}")
+        rid = uuid.UUID(rooms.create_room(w.db, u, w.mf.id)["room"]["id"])
+        rooms.end_room(w.db, u, rid)
+        # two rooms share one created_at, so the id breaks the tie
+        w.db.query(WatchRoom).filter(WatchRoom.id == rid).update(
+            {"created_at": base + timedelta(minutes=min(i, 3))})
+    w.db.commit()
+    everything = [r["id"] for r in w.client.get("/api/admin/rooms", headers=w.h["admin"]).json()]
+    assert len(everything) == 5
+    got, before = [], None
+    while True:
+        q = "/api/admin/rooms?limit=2" + (f"&before={before}" if before else "")
+        page = w.client.get(q, headers=w.h["admin"]).json()
+        if not page:
+            break
+        assert len(page) <= 2
+        got += [r["id"] for r in page]
+        before = page[-1]["id"]
+    assert got == everything and len(set(got)) == 5
+    assert got[-1] == str(w.rid)
+    for bad in ("limit=0", "limit=501", "before=nope"):
+        assert w.client.get(f"/api/admin/rooms?{bad}", headers=w.h["admin"]).status_code == 422
+    assert w.client.get(f"/api/admin/rooms?before={uuid.uuid4()}", headers=w.h["admin"]).json() == []
+    assert len(rooms.admin_list(w.db, limit=10_000)) == 5           # the service clamps too
+    assert rooms.ADMIN_LIST_DEFAULT == 100 and rooms.ADMIN_LIST_MAX == 500

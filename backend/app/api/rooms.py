@@ -233,8 +233,10 @@ def put_settings(body: SettingsBody, _admin: Annotated[User, Depends(require_adm
 
 
 @admin_router.get("")
-def admin_list_rooms(_admin: Annotated[User, Depends(require_admin)], db: Db):
-    return rooms.admin_list(db)
+def admin_list_rooms(_admin: Annotated[User, Depends(require_admin)], db: Db,
+                     limit: Annotated[int, Query(ge=1, le=rooms.ADMIN_LIST_MAX)] = rooms.ADMIN_LIST_DEFAULT,
+                     before: uuid.UUID | None = None):
+    return rooms.admin_list(db, limit=limit, before=before)
 
 
 @admin_router.post("/{room_id}/end", status_code=204)

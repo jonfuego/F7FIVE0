@@ -257,6 +257,7 @@ test("grep gate: no HTML-injection API anywhere under components, app or lib", (
   const hits: string[] = [];
   for (const top of ["components", "app", "lib"]) {
     for (const file of walk(join(root, top))) {
+      // lib/room-chat.ts and components/RoomChat.tsx (Range D) are in this tree.
       if (/dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML/.test(readFileSync(file, "utf8"))) {
         hits.push(relative(root, file));
       }
@@ -268,7 +269,7 @@ test("grep gate: no HTML-injection API anywhere under components, app or lib", (
 test("grep gate: the room components exist and are in the scanned tree", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const files = walk(join(root, "components")).map((f) => relative(root, f).replace(/\\/g, "/"));
-  for (const f of ["components/RoomBar.tsx", "components/RoomInviteToast.tsx", "components/RoomInvitesList.tsx", "components/admin/RoomsCard.tsx", "components/GearMenu.tsx"]) {
+  for (const f of ["components/RoomBar.tsx", "components/RoomInviteToast.tsx", "components/RoomInvitesList.tsx", "components/admin/RoomsCard.tsx", "components/GearMenu.tsx", "components/RoomChat.tsx"]) {
     assert.ok(files.includes(f), f);
   }
 });
