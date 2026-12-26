@@ -45,6 +45,21 @@ test("queue panel: a controller gets Move up, Move down and Remove per row, ever
   assert.equal(formatDuration(59_400), "0:59");
 });
 
+test("queue panel: a hidden item reads Hidden song with no duration, whatever the row carries", () => {
+  const queue: QueueItem[] = [
+    q("1", "Now", true),
+    { id: "2", media_file_id: null, title: "Leaked Artist - Leaked Title", duration_ms: 123_000, added_by: null, current: false, hidden: true },
+    q("3", "After"),
+  ];
+  const html = renderToStaticMarkup(h(RoomQueuePanel, { queue, editable: false, actions: { remove: noop, move: noop } }));
+  assert.equal((html.match(/Hidden song/g) ?? []).length, 1);
+  assert.equal(html.includes("Leaked"), false, "a client never shows the title a server sent for a hidden row");
+  assert.equal(html.includes("2:03"), false, "nor its duration");
+  assert.equal((html.match(/3:05/g) ?? []).length, 2, "the visible rows keep theirs");
+  const edit = renderToStaticMarkup(h(RoomQueuePanel, { queue, editable: true, actions: { remove: noop, move: noop } }));
+  assert.equal((edit.match(/aria-label="Remove"/g) ?? []).length, 3, "a controller can still remove it");
+});
+
 function trackSnap(hasControl: boolean): RoomSnapshot {
   return {
     room: { id: "r1", host_user_id: "u1", media_file_id: "fa", media_kind: "track", title: "Band - Song", state: "open", everyone_controls: false, max_members: 6 },

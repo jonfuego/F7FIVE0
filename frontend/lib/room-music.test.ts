@@ -253,7 +253,7 @@ function rig(opts: { preloadLeadMs?: number; resolveMs?: number } = {}) {
   const clock = new Clock();
   const els: FakeAudio[] = [];
   const requested: { id: string; at: number }[] = [];
-  const reports: { state: string; at: number }[] = [];
+  const reports: { state: string; at: number; hasPlayer: boolean }[] = [];
   const engine = new RoomAudioEngine({
     createAudio: () => {
       const e = new FakeAudio(clock, `el${els.length}`);
@@ -277,7 +277,7 @@ function rig(opts: { preloadLeadMs?: number; resolveMs?: number } = {}) {
     },
     serverNow: () => clock.t,
     now: () => clock.t,
-    report: (r) => reports.push({ state: r.state, at: clock.t }),
+    report: (r) => reports.push({ state: r.state, at: clock.t, hasPlayer: r.has_player }),
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clear,
     setInterval: clock.setInterval,
@@ -387,4 +387,74 @@ test("mutant: without the preload the boundary measurement fails (the gap is the
 
 test("engine constants: the swap leads the boundary, the old element retires right after it", () => {
   assert.ok(PROMOTE_LEAD_MS > 0 && PROMOTE_LEAD_MS < PRELOAD_LEAD_MS && RETIRE_MS > 0);
+});
+
+// ---- hidden items (Checker B1, Jon 12-26): no stream request, silent, on the room clock ------------------
+const HID_MS = 123_000;
+const hiddenRow = (id: string): QueueItem => item(id, null, { title: "Hidden song", duration_ms: 0, hidden: true });
+
+/** A plays; the next item is hidden from this member (the state names none). At A's boundary the
+ * server's `load` for the hidden item arrives with no file id, and its own next item is C. */
+async function hiddenScenario(mutate?: (e: RoomAudioEngine) => void) {
+  const r = rig();
+  if (mutate) mutate(r.engine);
+  r.engine.start(stateAt({ anchor_server_ms: r.start, next_media_file_id: null, handover_at_ms: null }), [
+    item("qA", "A", { current: true, duration_ms: DUR }), hiddenRow("qH"), item("qC", "C"),
+  ]);
+  await r.clock.advance(r.at - r.clock.t + 300);
+  const at2 = r.at + HID_MS;
+  r.engine.update(
+    stateAt({ rev: 2, cmd: "load", media_file_id: null, anchor_server_ms: r.at, next_media_file_id: "C", handover_at_ms: at2 }),
+    [{ ...hiddenRow("qH"), current: true }, item("qC", "C")],
+  );
+  const justAfter = r.clock.t;
+  await r.clock.advance(at2 - 11_000 - r.clock.t);
+  const before = r.requested.map((x) => x.id);
+  await r.clock.advance(11_000 + 1500);
+  const c = r.els.find((e) => e.src === "/s/C") ?? null;
+  return { ...r, at2, justAfter, before, c };
+}
+
+test("engine: a hidden item asks for no stream, is silent, and the next visible item starts on the room clock", async () => {
+  const g = await hiddenScenario();
+  assert.deepEqual(g.before, ["A"], "nothing was requested for the hidden item or for C ahead of its window");
+  assert.deepEqual(g.requested.map((x) => x.id), ["A", "C"], "no request ever named a hidden item");
+  assert.equal(g.els.find((e) => e.src === "/s/A") ?? null, null, "A's element was released");
+  assert.ok(g.c !== null && !g.c.paused, "C plays");
+  assert.ok((g.c?.audibleAt() ?? Infinity) - g.at2 <= 100, `C started ${(g.c?.audibleAt() ?? Infinity) - g.at2} ms after the boundary`);
+  assert.ok(Math.abs((g.c?.currentTime ?? 0) - 1.5) < 0.3, "and sits where the room clock says");
+  const gone = g.reports.filter((x) => x.at >= g.justAfter);
+  assert.equal(gone[0].hasPlayer, false, "the member leaves the wait-set the moment the item is hidden");
+  assert.ok(gone.every((x) => x.state !== "buffering"), "a hidden item never reads as buffering");
+});
+
+test("engine: a hidden item is skipped even when the member starts on it (a reconnect snapshot)", async () => {
+  const r = rig();
+  r.engine.start(stateAt({ media_file_id: null, anchor_server_ms: r.start, next_media_file_id: null, handover_at_ms: null }), [
+    { ...hiddenRow("qH"), current: true },
+  ]);
+  await r.clock.advance(30_000);
+  assert.deepEqual(r.requested, []);
+  assert.ok(r.els.every((e) => e.paused && e.playCalls.length === 0));
+  assert.deepEqual(r.reports.map((x) => [x.state, x.hasPlayer]), [["ready", false]]);
+});
+
+test("engine: a stale re-delivery of the hidden state does not silence the track that just took over", async () => {
+  const g = await hiddenScenario();
+  const playing = g.c?.currentTime ?? 0;
+  g.engine.update(
+    stateAt({ rev: 2, cmd: "load", media_file_id: null, anchor_server_ms: g.at, next_media_file_id: "C", handover_at_ms: g.at2 }),
+    [{ ...hiddenRow("qH"), current: true }, item("qC", "C")],
+  );
+  await g.clock.advance(500);
+  assert.equal(g.c?.paused, false);
+  assert.ok((g.c?.currentTime ?? 0) > playing);
+});
+
+test("mutant: an engine that ignores a state with no file keeps playing the old track and fails the hidden scenario", async () => {
+  const g = await hiddenScenario((e) => {
+    (e as unknown as { skipHidden: () => void }).skipHidden = () => {};
+  });
+  assert.notEqual(g.els.find((e) => e.src === "/s/A") ?? null, null, "the mutant still holds A");
+  assert.ok(!g.reports.some((x) => x.at >= g.justAfter && x.hasPlayer === false), "and never leaves the wait-set");
 });

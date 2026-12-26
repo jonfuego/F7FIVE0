@@ -35,7 +35,7 @@ export function RoomQueuePanel({
     <ol className="m-0 flex list-none flex-col gap-1 p-0" data-testid="room-queue">
       {queue.map((q, i) => {
         const can = queueRowActions(queue, i, editable);
-        const title = cleanTitle(q.title);
+        const title = q.hidden ? "Hidden song" : cleanTitle(q.title);
         return (
           <li
             key={q.id}
@@ -47,7 +47,7 @@ export function RoomQueuePanel({
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]" data-testid="room-queue-title">
               {title}
             </span>
-            <span className="caption text-ink-3">{formatDuration(q.duration_ms)}</span>
+            {q.hidden ? null : <span className="caption text-ink-3">{formatDuration(q.duration_ms)}</span>}
             {can.canMoveUp ? (
               <button type="button" aria-label="Move up" className="px-1" onClick={() => actions.move(q.id, i - 1)}>
                 <Icon icon={ArrowUp} size={14} />

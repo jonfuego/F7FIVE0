@@ -77,6 +77,11 @@ export class RoomAudioEngine {
   private retireTimer: unknown = null;
   private handoverFor: number | null = null;
   private joined = false;
+  /** The playing item is one this member cannot see: the state names no file, so there is
+   * nothing to request or play. The room clock keeps running; the next visible item
+   * starts on it (preloaded when the state names it, a cold catch-up otherwise). */
+  private hidden = false;
+  private cold = false;
 
   constructor(deps: RoomAudioDeps) {
     this.d = deps;
@@ -111,14 +116,41 @@ export class RoomAudioEngine {
     this.state = state;
     this.queue = queue;
     const id = state.media_file_id;
-    if (id === null) return;
-    if (this.cur === null || this.cur.id !== id) {
+    if (id === null) {
+      this.skipHidden(state);
+    } else if (this.cur === null || this.cur.id !== id) {
       this.switchTo(id, state);
     } else if (state.rev !== this.syncRev) {
       this.syncRev = state.rev;
       this.sync?.apply(state);
     }
     this.d.onNowPlaying?.(queue.find((q) => q.current) ?? null);
+  }
+
+  /** The state names no file: the playing item is hidden from this member. Silence the
+   * player, leave the wait-set (a member with no player never holds the room) and ask
+   * for nothing. A state at or below the rev already played is a stale re-delivery. */
+  private skipHidden(state: RoomStateData): void {
+    if (this.hidden) return;
+    if (this.cur !== null && this.syncRev !== null && state.rev <= this.syncRev) return;
+    this.hidden = true;
+    this.cold = true;
+    this.syncRev = state.rev;
+    this.stopSync();
+    if (this.retireTimer !== null) {
+      this.d.clearTimeout(this.retireTimer);
+      this.retireTimer = null;
+    }
+    const old = this.cur;
+    this.cur = null;
+    this.handoverFor = null;
+    if (old) {
+      old.el.pause();
+      this.d.detach(old.el);
+      old.id = null;
+      old.attached = false;
+    }
+    this.d.report({ state: "ready", has_player: false, pos_ms: 0 });
   }
 
   stop(): void {
@@ -175,6 +207,7 @@ export class RoomAudioEngine {
     }
     this.cur = target;
     this.handoverFor = null;
+    this.hidden = false;
     if (old && old !== target) old.el.pause();
     this.startSync(state);
   }
@@ -197,9 +230,11 @@ export class RoomAudioEngine {
     });
     this.sync = sync;
     this.syncRev = state.rev;
-    // Only the join is a catch-up of our own making. A track change keeps this member in
-    // the wait-set: still loading at the boundary, it holds the room like anyone else.
-    sync.start(state, { catchUp: !this.joined });
+    // Only the join is a catch-up of our own making, and a start after a hidden item (no
+    // player was in the room's wait-set for it). A track change keeps this member in the
+    // wait-set: still loading at the boundary, it holds the room like anyone else.
+    sync.start(state, { catchUp: !this.joined || this.cold });
+    this.cold = false;
     this.joined = true;
   }
 
@@ -211,7 +246,7 @@ export class RoomAudioEngine {
   // ---- preload and the handover on this client's own clock -------------------------------
   tick(): void {
     const st = this.state;
-    if (st === null || this.cur === null) return;
+    if (st === null || (this.cur === null && !this.hidden)) return;
     const nextId = st.next_media_file_id ?? null;
     const at = st.handover_at_ms ?? null;
     // Handed over for this boundary: the state is still the old one until the server's `load`.
@@ -241,6 +276,8 @@ export class RoomAudioEngine {
     };
     this.stopSync();
     this.cur = next;
+    this.hidden = false;
+    this.cold = false;                 // preloaded: a scheduled start, not a cold one
     this.startSync(predicted);
     if (old) {
       const wait = Math.max(0, at - this.d.serverNow()) + RETIRE_MS;

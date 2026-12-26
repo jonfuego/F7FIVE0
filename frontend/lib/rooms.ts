@@ -56,6 +56,9 @@ export type QueueItem = {
   duration_ms: number;
   added_by: string | null;
   current: boolean;
+  /** An item in a library hidden from this member: the title reads "Hidden song" and there is
+   * no file id and no duration. */
+  hidden?: boolean;
 };
 
 /** What the queue routes answer and the `room.queue` event carries. */
