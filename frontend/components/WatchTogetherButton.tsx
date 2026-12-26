@@ -1,6 +1,9 @@
 "use client";
 
-// "Watch together" beside Play on a movie page and an episode row. Opens a small
+// "Watch together" beside Play on a movie page and an episode row, and "Listen together" on
+// music (an album, a track row, the dock's queue: `kind="track"` with the track ids; the room
+// starts on the first and the rest are queued, and nobody is navigated, the room's audio
+// plays in place). Opens a small
 // picker of the people who can see the title (GET /api/rooms/people), creates the
 // room with the chosen invites and opens the player in it. Shown only while rooms
 // are on, for a kind a room supports, and when the visitor is not already in one.
@@ -16,11 +19,14 @@ import type { Person } from "@/lib/rooms";
 
 export function WatchTogetherButton({
   mediaFileId,
+  mediaFileIds,
   kind,
   className = "btn ghost",
   wrapperClass = "",
 }: {
   mediaFileId: string;
+  /** Music: every track to play, in order (the first is `mediaFileId`). */
+  mediaFileIds?: string[];
   kind: string;
   className?: string;
   wrapperClass?: string;
@@ -45,15 +51,22 @@ export function WatchTogetherButton({
 
   async function go() {
     setBusy(true);
-    const snap = await roomStore.create(mediaFileId, { inviteUserIds: [...chosen] });
+    const invite = { inviteUserIds: [...chosen] };
+    const snap =
+      kind === "track"
+        ? await roomStore.createMusic(mediaFileIds?.length ? mediaFileIds : [mediaFileId], invite)
+        : await roomStore.create(mediaFileId, invite);
     setBusy(false);
-    if (snap) router.push(`/watch/${mediaFileId}?room=${snap.room.id}`);
+    if (snap) {
+      setOpen(false);
+      if (kind !== "track") router.push(`/watch/${mediaFileId}?room=${snap.room.id}`);
+    }
   }
 
   return (
     <span className={`relative inline-block ${wrapperClass}`.trim()}>
       <button type="button" className={className} onClick={() => void openPicker()} aria-expanded={open}>
-        <Icon icon={Users} size={16} /> Watch together
+        <Icon icon={Users} size={16} /> {kind === "track" ? "Listen together" : "Watch together"}
       </button>
       {open ? (
         <div role="dialog" aria-label="Invite" className="absolute left-0 top-full z-20 mt-2 min-w-[14rem] border border-line bg-surface-2 p-3 text-sm text-ink">

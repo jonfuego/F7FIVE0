@@ -273,7 +273,8 @@ test("view rules: cast hidden in a room, entries only for room kinds, member sta
   assert.equal(castHidden(true), true);
   assert.equal(castHidden(false), false);
   assert.equal(canOfferWatchTogether(true, "movie"), true);
-  assert.equal(canOfferWatchTogether(true, "track"), false);
+  assert.equal(canOfferWatchTogether(true, "track"), true);                       // Range E: music rooms (Listen together)
+  assert.equal(canOfferWatchTogether(true, "podcast_episode"), false);
   assert.equal(canOfferWatchTogether(false, "movie"), false);
   assert.equal(memberStatus(member()), null);
   assert.equal(memberStatus(member({ sync: "behind" })), "buffering");

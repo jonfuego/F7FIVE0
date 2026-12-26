@@ -27,6 +27,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { GripVertical, X } from "lucide-react";
 import { Icon } from "@/components/Icon";
+import { WatchTogetherButton } from "@/components/WatchTogetherButton";
 import { apiGet } from "@/lib/client-api";
 import {
   useQueue,
@@ -87,6 +88,7 @@ export function QueuePanel({ open, onClose }: Props) {
   };
 
   const ids = items.map((item, i) => rowKey(item, i));
+  const songs = items.filter((i) => i.kind !== "podcast");
 
   return (
     <div className="fixed inset-0 z-50">
@@ -127,6 +129,14 @@ export function QueuePanel({ open, onClose }: Props) {
             >
               Repeat: {repeatLabel}
             </button>
+            {songs.length > 0 ? (
+              <WatchTogetherButton
+                kind="track"
+                mediaFileId={songs[0].media_file_id}
+                mediaFileIds={songs.map((i) => i.media_file_id)}
+                className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 transition hover:border-neutral-600 hover:text-white"
+              />
+            ) : null}
             <button
               type="button"
               onClick={clear}

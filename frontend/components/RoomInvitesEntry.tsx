@@ -8,6 +8,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { RoomInvitesList } from "@/components/RoomInvitesList";
 import { roomStore, useRoomState } from "@/lib/room-store";
+import { roomWatchHref } from "@/lib/room-view";
 
 export function RoomInvitesEntry({ onNavigate }: { onNavigate: () => void }) {
   const st = useRoomState();
@@ -18,10 +19,9 @@ export function RoomInvitesEntry({ onNavigate }: { onNavigate: () => void }) {
 
   async function join(roomId: string) {
     const snap = await roomStore.join(roomId);
-    if (snap?.state.media_file_id) {
-      onNavigate();
-      router.push(`/watch/${snap.state.media_file_id}?room=${snap.room.id}`);
-    }
+    const href = snap ? roomWatchHref(snap) : null;
+    if (snap) onNavigate();                      // a music room plays in place: nothing to open
+    if (href) router.push(href);
   }
 
   return (

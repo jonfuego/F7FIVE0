@@ -106,7 +106,7 @@ export function RoomBar({
             Everyone can control
           </label>
         ) : null}
-        {snapshot.me.has_control && snapshot.room.media_kind === "episode" && actions.next ? (
+        {snapshot.me.has_control && (snapshot.room.media_kind === "episode" || snapshot.room.media_kind === "track") && actions.next ? (
           <button type="button" className="rounded-md border border-line px-3 py-1 text-sm" onClick={actions.next}>
             Next
           </button>

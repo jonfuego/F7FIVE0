@@ -69,7 +69,7 @@ export function routeForRoom(snapshot: RoomSnapshot | null, currentMediaFileId: 
 
 /** Entry points show "Watch together" only for kinds a room supports, when rooms are on. */
 export function canOfferWatchTogether(enabled: boolean, kind: string | null | undefined): boolean {
-  return enabled && (kind === "movie" || kind === "episode" || kind === "music_video");
+  return enabled && (kind === "movie" || kind === "episode" || kind === "music_video" || kind === "track");
 }
 
 /** A music room (Range E): its audio is driven by `RoomMusic`, not a /watch page. */
