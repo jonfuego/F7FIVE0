@@ -420,7 +420,7 @@ def test_unplayable_items_are_skipped_and_dropped_at_the_handover(w):
     assert [i["current"] for i in s["queue"]] == [True]
 
 
-def test_a_member_who_cannot_access_the_next_track_is_removed_at_the_handover(w):
+def test_a_member_who_cannot_see_the_next_track_stays_and_is_not_removed_at_the_handover(w):
     secret = mk_track_file(w.db, title="Secret", library=w.lib)
     hide_library(w.db, w.b, w.lib)
     add(w, w.host, secret, w.C)
@@ -428,10 +428,11 @@ def test_a_member_who_cannot_access_the_next_track_is_removed_at_the_handover(w)
     for s in w.streams.values():
         drain(s)
     tick(w, anchor + 200_000 + 100)
-    assert [(e.data["reason"]) for e in events(w, "b", "room.removed")] == ["no_access"]
+    assert events(w, "b", "room.removed") == []              # Jon, 12-26: the member stays
     members = [m["id"] for m in snap(w)["members"]]
-    assert str(w.b.id) not in members and str(w.c.id) in members
+    assert str(w.b.id) in members and str(w.c.id) in members
     assert snap(w)["room"]["media_file_id"] == str(secret.id)
+    assert snap(w, w.b)["room"]["media_file_id"] is None     # but is not told which file
 
 
 def test_a_joiner_mid_track_lands_inside_the_window_and_a_joiner_at_the_boundary_gets_the_new_track(w):

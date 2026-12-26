@@ -33,7 +33,7 @@ from app.models.media_file import MediaFile, MediaKind, ScanState
 from app.models.music import Album, Artist, Track
 from app.models.room import MEMBER_LEFT, ROOM_OPEN, RoomQueueItem, WatchRoom
 from app.models.user import User
-from app.services import room_clock, room_limits, rooms
+from app.services import library_access, room_clock, room_limits, rooms
 from app.services.room_clock import Emit, RoomBrain, RoomState
 from app.services.room_text import clean_title
 
@@ -60,42 +60,68 @@ def _current(db: Session, room: WatchRoom) -> Optional[RoomQueueItem]:
     return it if it is not None and it.room_id == room.id else None
 
 
-def _labels(db: Session, file_ids: list[Any]) -> dict[Any, tuple[str, int]]:
-    """File id -> (display title, duration ms), one query for the whole queue."""
+HIDDEN_TITLE = "Hidden song"
+
+
+class Viewer:
+    """One member's view of a music room (Jon, 12-26). An item whose file sits in a
+    library hidden from this member is shown as `HIDDEN_TITLE` with no title, artist,
+    file id or duration, and the member's player skips it without asking for a stream.
+    Everything a room sends about its queue or its playing file goes through this."""
+
+    def __init__(self, db: Session, user: User) -> None:
+        self.user_id = user.id
+        self._hidden = library_access.hidden_library_ids(db, user)     # empty for admins
+
+    def hides(self, library_id: Any) -> bool:
+        return library_id is not None and library_id in self._hidden
+
+    def hides_file(self, db: Session, file_id: Any) -> bool:
+        if file_id is None or not self._hidden:
+            return False
+        return self.hides(db.scalar(select(MediaFile.library_id).where(MediaFile.id == file_id)))
+
+
+def _labels(db: Session, file_ids: list[Any]) -> dict[Any, tuple[str, int, Any]]:
+    """File id -> (display title, duration ms, library id), one query for the queue."""
     ids = [f for f in file_ids if f is not None]
     if not ids:
         return {}
     rows = db.execute(
-        select(MediaFile.id, MediaFile.duration_sec, Track.title, Artist.name)
+        select(MediaFile.id, MediaFile.duration_sec, Track.title, Artist.name, MediaFile.library_id)
         .select_from(MediaFile)
         .outerjoin(Track, Track.id == MediaFile.ref_id)
         .outerjoin(Album, Album.id == Track.album_id)
         .outerjoin(Artist, Artist.id == Album.artist_id)
         .where(MediaFile.id.in_(ids))).all()
-    out: dict[Any, tuple[str, int]] = {}
-    for fid, dur, title, artist in rows:
+    out: dict[Any, tuple[str, int, Any]] = {}
+    for fid, dur, title, artist, lib in rows:
         if title and artist:
             label = f"{artist} - {title}"
         else:
             label = title or "Untitled"
-        out[fid] = (label, int((dur or 0) * 1000))
+        out[fid] = (label, int((dur or 0) * 1000), lib)
     return out
 
 
-def queue_view(db: Session, room: WatchRoom) -> list[dict]:
+def queue_view(db: Session, room: WatchRoom, viewer: Viewer) -> list[dict]:
     items = _items(db, room.id)
     labels = _labels(db, [i.media_file_id for i in items])
     out = []
     for it in items:
-        label, dur = labels.get(it.media_file_id, ("Untitled", 0))
-        out.append({
-            "id": str(it.id),
+        label, dur, lib = labels.get(it.media_file_id, ("Untitled", 0, None))
+        row = {
+            "id": str(it.id),                      # opaque per-item id, never the file's
             "media_file_id": str(it.media_file_id) if it.media_file_id else None,
             "title": clean_title(label),
             "duration_ms": dur,
             "added_by": str(it.added_by) if it.added_by else None,
             "current": it.id == room.queue_current_id,
-        })
+            "hidden": False,
+        }
+        if viewer.hides(lib):
+            row.update(media_file_id=None, title=HIDDEN_TITLE, duration_ms=0, hidden=True)
+        out.append(row)
     return out
 
 
@@ -116,27 +142,38 @@ def next_item(db: Session, room: WatchRoom) -> Optional[RoomQueueItem]:
         .order_by(RoomQueueItem.position).limit(1)).first()
 
 
-def derived(db: Session, room: WatchRoom, st: RoomState) -> dict:
-    """`next_media_file_id` and `handover_at_ms` for the state payload."""
+def derived(db: Session, room: WatchRoom, st: RoomState, viewer: Viewer) -> dict:
+    """`next_media_file_id` and `handover_at_ms` for one member's state payload. A next
+    item hidden from this member is withheld (both fields null): their player has
+    nothing to preload and the server's `load` for it names no file to them."""
     nxt = next_item(db, room)
+    if nxt is not None and viewer.hides_file(db, nxt.media_file_id):
+        return {"next_media_file_id": None, "handover_at_ms": None}
     return {
         "next_media_file_id": str(nxt.media_file_id) if nxt is not None else None,
         "handover_at_ms": room_clock.handover_at(st, nxt is not None),
     }
 
 
-def queue_payload(db: Session, room: WatchRoom, st: RoomState) -> dict:
+def current_hidden(db: Session, room: WatchRoom, viewer: Viewer) -> bool:
+    """The playing file is one this member cannot see (it shows as `HIDDEN_TITLE`)."""
+    return is_music_room(room) and viewer.hides_file(db, room.media_file_id)
+
+
+def queue_payload(db: Session, room: WatchRoom, st: RoomState, viewer: Viewer) -> dict:
     return {
         "room_id": str(room.id),
         "queue_rev": int(room.queue_rev or 0),
-        "queue": queue_view(db, room),
-        **derived(db, room, st),
+        "queue": queue_view(db, room, viewer),
+        **derived(db, room, st, viewer),
         "server_ms": rooms.clock_ms(),
     }
 
 
 def publish(db: Session, room: WatchRoom, st: RoomState, out: "rooms.Outbox") -> None:
-    out.to(rooms._joined_ids(db, room.id), "room.queue", queue_payload(db, room, st))
+    """`room.queue` to each joined member, built for that member."""
+    for _m, u in rooms._joined_rows(db, room.id):
+        out.to([u.id], "room.queue", queue_payload(db, room, st, Viewer(db, u)))
 
 
 # ---- writing (always inside the room lock) -------------------------------------------
@@ -182,8 +219,8 @@ def advance(db: Session, rt: "rooms.RoomRuntime", room: WatchRoom, brain: RoomBr
 
     `at_ms` set: the scheduled handover (the new item starts exactly there). None: a
     manual `next` or removal of the playing item (`load`, LEAD applied). Items whose file
-    is gone or no longer plays are dropped on the way. A member who cannot watch the new
-    file leaves with `no_access` (3.8). Returns the emits to apply, or [] when nothing is
+    is gone or no longer plays are dropped on the way. A member whose library hides the new
+    file stays and plays nothing for it (see `Viewer`). Returns the emits to apply, or [] when nothing is
     playable after the playing item (the caller decides: `no_next`, or end of queue).
     Nothing is committed here."""
     cur = _current(db, room)
@@ -208,7 +245,9 @@ def advance(db: Session, rt: "rooms.RoomRuntime", room: WatchRoom, brain: RoomBr
             out.queue_dirty = True
         return []
     for m, u in rooms._joined_rows(db, room.id):
-        if not rooms.can_watch(db, u, nf):
+        # A member whose library hides the new item stays (Jon, 12-26): their player
+        # skips it. Only an account that may not use rooms at all leaves.
+        if not rooms.may_stay(db, u, room, nf):
             rooms._leave_member(db, room, rt, m, MEMBER_LEFT, out, removed_reason="no_access")
             if room.state != ROOM_OPEN:
                 return []
@@ -257,8 +296,8 @@ def settle(db: Session, rt: "rooms.RoomRuntime", room: WatchRoom, now: int,
 
 
 # ---- the routes' operations ------------------------------------------------------------
-def _response(db: Session, room: WatchRoom, st: RoomState) -> dict:
-    p = queue_payload(db, room, st)
+def _response(db: Session, room: WatchRoom, st: RoomState, user: User) -> dict:
+    p = queue_payload(db, room, st, Viewer(db, user))
     p.pop("server_ms", None)
     p.pop("room_id", None)
     return p
@@ -309,7 +348,7 @@ def add(db: Session, user: User, room_id: uuid.UUID, media_file_ids: list[uuid.U
         room.last_activity_at = rooms.utcnow()
         out.queue_dirty = True
         rooms._apply_emits(db, room, rt, [], out)
-        result = _response(db, room, brain.state)
+        result = _response(db, room, brain.state, user)
         db.commit()
     out.flush()
     return result
@@ -344,7 +383,7 @@ def remove(db: Session, user: User, room_id: uuid.UUID, item_id: uuid.UUID) -> d
             room.last_activity_at = rooms.utcnow()
             out.queue_dirty = True
             rooms._apply_emits(db, room, rt, [], out)
-        result = _response(db, room, brain.state)
+        result = _response(db, room, brain.state, user)
         db.commit()
     out.flush()
     return result
@@ -381,7 +420,7 @@ def move(db: Session, user: User, room_id: uuid.UUID, item_id: uuid.UUID, to_ind
             room.last_activity_at = rooms.utcnow()
             out.queue_dirty = True
             rooms._apply_emits(db, room, rt, [], out)
-        result = _response(db, room, brain.state)
+        result = _response(db, room, brain.state, user)
         db.commit()
     out.flush()
     return result

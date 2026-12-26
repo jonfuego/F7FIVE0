@@ -223,6 +223,16 @@ def can_watch(db: Session, user: User, mf: Optional[MediaFile]) -> bool:
     return watch_denial(db, user, mf) is None
 
 
+def may_stay(db: Session, user: User, room: WatchRoom, mf: Optional[MediaFile]) -> bool:
+    """Whether a joined member may remain in the room given the file it is playing.
+    A video room keeps spec 3.8: whoever cannot watch the file leaves. A music room does
+    not: a member whose library hides the playing track stays, sees "Hidden song" and
+    plays nothing for it (Jon, 12-26); only an account that may not use rooms leaves."""
+    if room.media_kind == "track":
+        return bool(user.is_active) and user.role != UserRole.system
+    return can_watch(db, user, mf)
+
+
 def media_title(db: Session, mf: MediaFile) -> str:
     """Display title snapshot for a room (cleaned by the caller's `clean_title`).
 
@@ -291,19 +301,29 @@ def _store_state(row: WatchRoom, st: RoomState) -> None:
 
 
 def state_payload(room: WatchRoom, st: RoomState, cmd: Optional[str] = None,
-                  by: Optional[str] = None, *, db: Optional[Session] = None) -> dict:
+                  by: Optional[str] = None, *, db: Optional[Session] = None,
+                  viewer: Optional[User] = None) -> dict:
+    """The room clock as one member sees it. A music room's payload is built per member
+    (`viewer` is required there, a missing one is a bug): the playing file and the next
+    one are withheld from a member whose library hides them."""
     nxt: dict = {"next_media_file_id": None, "handover_at_ms": None}
-    if db is not None and room.media_kind == "track":
+    media_file_id = st.media_file_id
+    if room.media_kind == "track":
         from app.services import room_queue  # room_queue imports this module
 
-        nxt = room_queue.derived(db, room, st)
+        if db is None or viewer is None:
+            raise ValueError("a music room's state is built for one member")
+        v = room_queue.Viewer(db, viewer)
+        nxt = room_queue.derived(db, room, st, v)
+        if room_queue.current_hidden(db, room, v):
+            media_file_id = None
     return {
         "room_id": str(room.id),
         "rev": st.rev,
         "playing": st.playing,
         "anchor_pos_ms": st.anchor_pos_ms,
         "anchor_server_ms": st.anchor_server_ms,
-        "media_file_id": st.media_file_id,
+        "media_file_id": media_file_id,
         "hold": ({"reason": st.hold_reason, "since_ms": st.hold_since_ms}
                  if st.hold_reason else None),
         "cmd": cmd,
@@ -395,7 +415,7 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
             "everyone_controls": bool(room.everyone_controls),
             "max_members": room.max_members,
         },
-        "state": state_payload(room, brain.state, db=db),
+        "state": state_payload(room, brain.state, db=db, viewer=user),
         "queue": [],
         "queue_rev": int(room.queue_rev or 0),
         "members": members_payload(db, room, rt),
@@ -408,7 +428,11 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
     if music:
         from app.services import room_queue  # room_queue imports this module
 
-        snap["queue"] = room_queue.queue_view(db, room)
+        v = room_queue.Viewer(db, user)
+        snap["queue"] = room_queue.queue_view(db, room, v)
+        if room_queue.current_hidden(db, room, v):
+            snap["room"]["media_file_id"] = None
+            snap["room"]["title"] = room_queue.HIDDEN_TITLE
     if chat:
         from app.services import room_chat  # room_chat imports this module
 
@@ -432,8 +456,14 @@ def _apply_emits(db: Session, room: WatchRoom, rt: RoomRuntime, emits: list[Emit
         if touch:
             room.last_activity_at = utcnow()
         last = emits[-1]
-        out.to(_joined_ids(db, room.id), "room.state",
-               state_payload(room, brain.state, last.cmd, last.by_user_id, db=db))
+        if room.media_kind == "track":
+            # A music room's state goes out built for each member (hidden items).
+            for _m, u in _joined_rows(db, room.id):
+                out.to([u.id], "room.state",
+                       state_payload(room, brain.state, last.cmd, last.by_user_id, db=db, viewer=u))
+        else:
+            out.to(_joined_ids(db, room.id), "room.state",
+                   state_payload(room, brain.state, last.cmd, last.by_user_id, db=db))
     if out.queue_dirty and brain is not None:
         from app.services import room_queue  # room_queue imports this module
 
@@ -507,7 +537,7 @@ def _require_member(db: Session, rt: RoomRuntime, room: Optional[WatchRoom], use
     if member is None or member.status != MEMBER_JOINED:
         raise _not_found()
     mf = db.get(MediaFile, room.media_file_id) if room.media_file_id else None
-    if not can_watch(db, user, mf):
+    if not may_stay(db, user, room, mf):
         _load_brain(db, rt, room)
         _leave_member(db, room, rt, member, MEMBER_LEFT, out, removed_reason="no_access")
         db.commit()
@@ -905,6 +935,13 @@ def report_sync(db: Session, user: User, room_id: uuid.UUID, *, client_id: str, 
         if not hub.is_bound(user.id, client_id):
             raise RoomError(409, "unknown_client")
         brain = _settle(db, rt, room, out)
+        if room.media_kind == "track":
+            # A member who cannot see the playing track has no player for it: it can
+            # never hold the room, whatever the client reports.
+            from app.services import room_queue  # room_queue imports this module
+
+            if room_queue.current_hidden(db, room, room_queue.Viewer(db, user)):
+                has_player, state = False, "ready"
         uid = str(user.id)
         known = brain.clients.get(client_id)
         if has_player and (known is None or not known.has_player):
@@ -922,7 +959,7 @@ def report_sync(db: Session, user: User, room_id: uuid.UUID, *, client_id: str, 
         if after != before:
             out.to(_joined_ids(db, room.id), "room.member_sync",
                    {"room_id": str(room.id), "user_id": uid, "sync": after})
-        result = {"rev": brain.state.rev, "state": state_payload(room, brain.state, db=db)}
+        result = {"rev": brain.state.rev, "state": state_payload(room, brain.state, db=db, viewer=user)}
         db.commit()
     out.flush()
     return result
@@ -1072,7 +1109,7 @@ def _check_access(db: Session, room: WatchRoom, rt: RoomRuntime, out: Outbox) ->
         _end_room(db, room, rt, "media_gone", out)
         return True
     for m, u in _joined_rows(db, room.id):
-        if not can_watch(db, u, mf):
+        if not may_stay(db, u, room, mf):
             _leave_member(db, room, rt, m, MEMBER_LEFT, out, removed_reason="no_access")
             if room.state != ROOM_OPEN:
                 return True
