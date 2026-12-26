@@ -66,6 +66,6 @@ from app.models.collection import Collection, CollectionItem  # noqa: F401
 from app.models.organizer import OrganizerJournal, OrganizerJournalItem  # noqa: F401
 
 # Watch Together rooms and members
-from app.models.room import RoomMember, WatchRoom  # noqa: F401
+from app.models.room import RoomMember, RoomMessage, WatchRoom  # noqa: F401
 
 __all__ = ["Base"]

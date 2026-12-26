@@ -1,5 +1,5 @@
 """Watch Together rooms: a room (one media file, one host, persisted playback
-state) and its members. Migration 0038. Chat messages come with 0039."""
+state) and its members (migration 0038), and the room's chat messages (0039)."""
 from __future__ import annotations
 
 import uuid
@@ -7,7 +7,8 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text,
+    BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text,
+    UniqueConstraint, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -52,7 +53,7 @@ class WatchRoom(UUIDPKMixin, Base):
     anchor_server_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     hold_reason: Mapped[Optional[str]] = mapped_column(String(16))
     hold_since_ms: Mapped[Optional[int]] = mapped_column(BigInteger)
-    # Chat order (0039 adds the messages table): bumped only by one atomic
+    # Chat order (`room_messages`, 0039): bumped only by one atomic
     # UPDATE ... RETURNING in the same transaction as the message insert.
     last_msg_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -89,4 +90,32 @@ class RoomMember(UUIDPKMixin, Base):
             postgresql_where=text("status = 'joined'"), sqlite_where=text("status = 'joined'"),
         ),
         Index("ix_room_members_user_status", "user_id", "status"),
+    )
+
+
+
+class RoomMessage(UUIDPKMixin, Base):
+    """One chat line. `seq` is the room's `last_msg_seq` taken by the atomic
+    UPDATE ... RETURNING in the insert transaction (`services/room_chat.py`).
+    A delete is a tombstone: `deleted_at` and `deleted_by` set, `body` emptied.
+    Nothing deletes rows on a schedule (Q5); an admin room delete cascades."""
+    __tablename__ = "room_messages"
+
+    room_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("watch_rooms.id", ondelete="CASCADE"), nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"),
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("room_id", "seq", name="uq_room_messages_room_seq"),
+        CheckConstraint("length(body) <= 2000", name="ck_room_messages_body_len"),
     )

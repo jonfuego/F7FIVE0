@@ -28,7 +28,7 @@ def test_0038_follows_0037_in_one_chain():
     script = ScriptDirectory.from_config(_config("sqlite://"))
     assert len(list(script.get_heads())) == 1
     assert script.get_revision("0038").down_revision == "0037"
-    assert script.get_current_head() == "0038"
+    assert "0038" in {r.revision for r in script.walk_revisions()}
 
 
 def _scratch(tmp_path, monkeypatch):
