@@ -6,6 +6,7 @@ import { createContext, useContext } from "react";
 import type { RoomClient } from "./roomClient";
 import type { RoomSessionState } from "./roomSession";
 import type { CommandType, RoomSnapshot } from "./rooms";
+import { EMPTY_CHAT, type ReactionId } from "./roomChat";
 
 export type RoomActions = {
   create(mediaFileId: string, opts?: { startSec?: number; inviteUserIds?: string[] }): Promise<RoomSnapshot>;
@@ -16,6 +17,10 @@ export type RoomActions = {
   command(type: CommandType, posMs?: number): Promise<void>;
   report(r: { state: "ready" | "buffering" | "catching_up"; has_player: boolean; pos_ms: number }): void;
   applySnapshot(snapshot: RoomSnapshot): void;
+  sendMessage(text: string): Promise<boolean>;
+  deleteMessage(messageId: string): Promise<void>;
+  react(emojiId: ReactionId): Promise<void>;
+  pruneReactions(): void;
 };
 
 export type RoomContextValue = RoomSessionState & {
@@ -27,9 +32,10 @@ export type RoomContextValue = RoomSessionState & {
 };
 
 export const ROOM_OFF: RoomContextValue = {
-  view: { snapshot: null, lastRev: null, invites: [], toast: null },
+  view: { snapshot: null, lastRev: null, invites: [], toast: null, chat: EMPTY_CHAT },
   away: false,
   live: false,
+  chatError: null,
   enabled: false,
   actions: null,
   api: null,

@@ -5,6 +5,7 @@
 import { memberStatus, STATUS_LABEL } from "./roomView";
 import type { RoomInvite, RoomMember, RoomSnapshot } from "./rooms";
 import { cleanName, cleanTitle } from "./roomText";
+import type { ChatMessage, ChatView } from "./roomChat";
 
 export const LABELS = {
   watchTogether: "Watch together",
@@ -57,4 +58,20 @@ export function memberStrip(snapshot: Pick<RoomSnapshot, "members">): StripItem[
 /** The room's title line. */
 export function roomTitle(snapshot: Pick<RoomSnapshot, "room">): string {
   return cleanTitle(snapshot.room.title);
+}
+
+export const CHAT_LABELS = {
+  chat: "Chat",
+  close: "Close",
+  send: "Send",
+  delete: "Delete",
+  deleted: "Message deleted",
+  message: "Message",
+  empty: "No messages",
+  reactions: "Reactions",
+} as const;
+
+/** The TV strip's lines (Q7): the last 3 messages, oldest first. */
+export function tvChatLines(chat: Pick<ChatView, "messages">): ChatMessage[] {
+  return chat.messages.slice(-3);
 }

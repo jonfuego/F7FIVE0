@@ -19,7 +19,9 @@ import {
   type RoomSnapshot,
   type RoomView,
   type SyncReport,
+  type ChatPage,
 } from "./rooms";
+import { chatErrorLabel, chatWithPage, checkBody, pruneReactions, type ChatMessage, type ReactionId } from "./roomChat";
 
 /** How long in the background before the stream is closed (the server's `away` window). */
 export const AWAY_AFTER_MS = 30_000;
@@ -41,6 +43,10 @@ export interface SessionClient {
     join(id: string): Promise<RoomSnapshot>;
     decline(id: string): Promise<void>;
     leave(id: string): Promise<void>;
+    messages(id: string, afterSeq?: number, limit?: number): Promise<ChatPage>;
+    sendMessage(id: string, body: string): Promise<ChatMessage>;
+    deleteMessage(id: string, messageId: string): Promise<void>;
+    react(id: string, emojiId: ReactionId): Promise<void>;
   };
 }
 
@@ -50,6 +56,8 @@ export type RoomSessionState = {
   away: boolean;
   /** The live stream is wanted (started, not closed for the background). */
   live: boolean;
+  /** The last chat send or delete error, as a short label. */
+  chatError: string | null;
 };
 
 export type RoomSessionDeps = {
@@ -57,6 +65,8 @@ export type RoomSessionDeps = {
   setTimeout: (fn: () => void, ms: number) => unknown;
   clearTimeout: (id: unknown) => void;
   onChange?: (state: RoomSessionState) => void;
+  /** Wall clock for reactions (how long one stays on screen). */
+  now?: () => number;
 };
 
 /** A snapshot read that answers 403 or 404: the room ended or this user is no longer in it. */
@@ -67,7 +77,7 @@ function isGone(e: unknown): boolean {
 
 export class RoomSession {
   private readonly d: RoomSessionDeps;
-  private st: RoomSessionState = { view: EMPTY_VIEW, away: false, live: false };
+  private st: RoomSessionState = { view: EMPTY_VIEW, away: false, live: false, chatError: null };
   private started = false;
   private awayTimer: unknown = null;
   /** Bumped by every snapshot request, so an older answer never replaces a newer one. */
@@ -105,18 +115,88 @@ export class RoomSession {
     this.clearAwayTimer();
     this.d.client.close();
     this.snapSeq += 1;
-    this.set({ view: EMPTY_VIEW, live: false, away: false });
+    this.set({ view: EMPTY_VIEW, live: false, away: false, chatError: null });
   }
 
   /** One live event (RoomProvider passes every event from the client). */
   handleEvent(ev: Pick<LiveEvent, "type" | "data">): void {
     if (!this.started) return;
-    const { view, effect } = reduceEvent(this.st.view, ev);
+    const { view, effect, afterSeq } = reduceEvent(this.st.view, ev, this.now());
     if (view !== this.st.view) this.set({ view });
     // The stream (re)opened: anything may have changed while it was down.
     if (ev.type === "hub.hello") void this.refreshInvites();
     if (effect === "snapshot") void this.refreshSnapshot();
     else if (effect === "invites") void this.refreshInvites();
+    else if (effect === "chat") void this.fetchChat(afterSeq ?? 0);
+  }
+
+  private now(): number {
+    return this.d.now ? this.d.now() : Date.now();
+  }
+
+  /** Messages after `afterSeq` (a seq gap after a reconnect). */
+  async fetchChat(afterSeq: number): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (!id) return;
+    try {
+      const page = await this.d.client.rooms.messages(id, afterSeq, 100);
+      if (!this.started) return;
+      this.set({ view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, page) } });
+    } catch {
+      // the next snapshot or gap fills it
+    }
+  }
+
+  /** Send one message; checked here first, so an empty or too-long one never leaves the app. */
+  async sendMessage(text: string): Promise<boolean> {
+    const id = this.st.view.snapshot?.room.id;
+    if (!id) return false;
+    const check = checkBody(text);
+    if (!check.ok) {
+      this.set({ chatError: chatErrorLabel(check.code) });
+      return false;
+    }
+    try {
+      const msg = await this.d.client.rooms.sendMessage(id, check.body);
+      this.set({
+        view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, { items: [msg], last_seq: msg.seq }) },
+        chatError: null,
+      });
+      return true;
+    } catch (e) {
+      this.set({ chatError: chatErrorLabel(errDetail(e), (e as { status?: number } | null)?.status) });
+      return false;
+    }
+  }
+
+  async deleteMessage(messageId: string): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (!id) return;
+    try {
+      await this.d.client.rooms.deleteMessage(id, messageId);
+      const chat = this.st.view.chat;
+      const messages = chat.messages.map((m) => (m.id === messageId ? { ...m, body: "", deleted: true } : m));
+      this.set({ view: { ...this.st.view, chat: { ...chat, messages } } });
+    } catch (e) {
+      this.set({ chatError: chatErrorLabel(errDetail(e), (e as { status?: number } | null)?.status) });
+    }
+  }
+
+  /** A reaction. A failure (a rate limit) is dropped: a reaction is a moment. */
+  async react(emojiId: ReactionId): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (!id) return;
+    try {
+      await this.d.client.rooms.react(id, emojiId);
+    } catch {
+      // see above
+    }
+  }
+
+  /** Drop reactions that have been on screen long enough (the player calls this on a timer). */
+  pruneReactions(): void {
+    const chat = pruneReactions(this.st.view.chat, this.now());
+    if (chat !== this.st.view.chat) this.set({ view: { ...this.st.view, chat } });
   }
 
   /** React Native AppState changes. */
@@ -226,4 +306,10 @@ export class RoomSession {
   applySnapshot(snap: RoomSnapshot): void {
     if (this.st.view.snapshot?.room.id === snap.room.id) this.adopt(snap);
   }
+}
+
+/** The `detail` code from an ApiError body ({"detail": "chat_full"}), if any. */
+function errDetail(e: unknown): string | null {
+  const body = (e as { body?: unknown } | null)?.body as { detail?: unknown } | undefined;
+  return typeof body?.detail === "string" ? body.detail : null;
 }

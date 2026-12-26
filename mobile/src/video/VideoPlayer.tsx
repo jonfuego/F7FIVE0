@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
+  MessageCircle,
   Pause,
   Play,
   SkipBack,
@@ -66,6 +67,9 @@ import { activeMarker, clampSeek, formatClock, hlsBaseOffset, upNextState } from
 import { skipButton, upNextAllowed, type SkipAction } from "./roomPlayerGate";
 import { videoController } from "@/player/playerController";
 import { RoomMemberStrip } from "@/room/RoomMemberStrip";
+import { ReactionBurst, RoomChatSheet } from "@/room/RoomChatSheet";
+import { useRoom } from "@/room/RoomContext";
+import { TVRoomChatStrip } from "@/room/TVRoomChatStrip";
 import { useRoomPlayback } from "@/room/useRoomPlayback";
 
 interface VideoPlayerProps {
@@ -368,6 +372,23 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
   // Any open room counts (even one still on another title, which this player is about to follow): the
   // player's own surfaces then never advance or seek it locally (Checker B-1; roomPlayerGate.ts).
   const inRoom = room.bound;
+  // Chat and reactions (Range D): the phone's sheet and the TV's read-only strip.
+  const roomCtx = useRoom();
+  const [chatOpen, setChatOpen] = useState(false);
+  const roomChat = roomCtx.view.chat;
+  const roomNames = useMemo(
+    () => new Map((room.snapshot?.members ?? []).map((m) => [m.id, m.display_name])),
+    [room.snapshot?.members],
+  );
+  const pruneReactions = roomCtx.actions?.pruneReactions;
+  useEffect(() => {
+    if (!inRoom || !pruneReactions) return;
+    const t = setInterval(() => pruneReactions(), 1000);
+    return () => clearInterval(t);
+  }, [inRoom, pruneReactions]);
+  useEffect(() => {
+    if (!inRoom) setChatOpen(false);
+  }, [inRoom]);
   const inRoomRef = useRef(inRoom);
   inRoomRef.current = inRoom;
   const roomRef = useRef(room);
@@ -761,6 +782,16 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           <RoomMemberStrip snapshot={room.snapshot} size={IS_TV ? "tv" : "phone"} />
         </View>
       ) : null}
+      {inRoom && room.snapshot && IS_TV && controlsVisible && roomCtx.actions ? (
+        <View style={styles.roomChatTv} pointerEvents="box-none">
+          <TVRoomChatStrip chat={roomChat} names={roomNames} onReact={(id) => void roomCtx.actions?.react(id)} />
+        </View>
+      ) : null}
+      {inRoom && !IS_TV && !chatOpen ? (
+        <View style={styles.roomBurst} pointerEvents="none">
+          <ReactionBurst chat={roomChat} names={roomNames} />
+        </View>
+      ) : null}
       {controlsVisible && IS_TV && TVPlayerControls ? (
         <TVPlayerControls
           title={stream.title ?? "Now playing"}
@@ -785,6 +816,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
               {stream.title ?? "Now playing"}
             </Text>
             {inRoom ? null : <CastButton tintColor="#fff" />}
+            {inRoom ? (
+              <IconButton icon={MessageCircle} onPress={() => setChatOpen(true)} accessibilityLabel="Chat" color="#fff" />
+            ) : null}
             <IconButton
               icon={SlidersHorizontal}
               onPress={() => setPickerOpen(true)}
@@ -907,6 +941,21 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         </View>
       ) : null}
 
+      {!IS_TV && inRoom && room.snapshot && roomCtx.actions ? (
+        <Modal visible={chatOpen} transparent animationType="slide" onRequestClose={() => setChatOpen(false)}>
+          <View style={styles.chatBackdrop}>
+            <RoomChatSheet
+              chat={roomChat}
+              me={room.snapshot.me.user_id}
+              error={roomCtx.chatError}
+              onSend={(text) => roomCtx.actions!.sendMessage(text)}
+              onDelete={(id) => void roomCtx.actions?.deleteMessage(id)}
+              onReact={(id) => void roomCtx.actions?.react(id)}
+              onClose={() => setChatOpen(false)}
+            />
+          </View>
+        </Modal>
+      ) : null}
       <Modal visible={pickerOpen} transparent animationType="slide" onRequestClose={() => setPickerOpen(false)}>
         <View style={styles.sheetBackdrop}>
           <View style={styles.sheet}>
@@ -1011,6 +1060,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
 const styles = StyleSheet.create({
   roomStrip: { position: "absolute", left: spacing.md, right: spacing.md, top: 64 },
   roomStripTv: { position: "absolute", left: 48, right: 48, top: 32 },
+  roomChatTv: { position: "absolute", right: 48, top: 96, width: 560 },
+  roomBurst: { position: "absolute", left: spacing.md, right: spacing.md, bottom: 140 },
+  chatBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.4)" },
   fill: { flex: 1, backgroundColor: "#000" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#000", gap: spacing.md },
   castPanel: {

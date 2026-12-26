@@ -63,6 +63,12 @@ function harness(Session: typeof RoomSession = RoomSession) {
       join: async () => snap(rev),
       decline: async () => undefined,
       leave: async () => undefined,
+      messages: async () => ({ items: [], last_seq: 0 }),
+      sendMessage: async () => {
+        throw new Error("unused");
+      },
+      deleteMessage: async () => undefined,
+      react: async () => undefined,
     },
   };
   const s = new Session({

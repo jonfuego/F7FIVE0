@@ -30,7 +30,7 @@ async function readJson<T>(res: Response): Promise<T> {
     }
     throw new ApiError(res.status, `request_failed_${res.status}`, body);
   }
-  // Decline, leave and end answer 204 with no body.
+  // Decline, leave, end, a message delete and a reaction answer 204 with no body.
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
@@ -50,6 +50,7 @@ export function httpFromApi(api: Pick<RoomApiClient, "request">): Http {
     get: <T>(path: string) => send<T>("GET", path),
     post: <T>(path: string, body?: unknown) => send<T>("POST", path, body),
     patch: <T>(path: string, body?: unknown) => send<T>("PATCH", path, body),
+    del: <T>(path: string) => send<T>("DELETE", path),
   };
 }
 

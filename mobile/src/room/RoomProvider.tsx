@@ -76,6 +76,10 @@ export function RoomProvider({ children }: { children: React.ReactNode }): React
         void clientRef.current?.report(id, { ...r, rev }).catch(() => undefined);
       },
       applySnapshot: (snap) => sessionRef.current?.applySnapshot(snap),
+      sendMessage: (text) => need(sessionRef.current).sendMessage(text),
+      deleteMessage: (id) => need(sessionRef.current).deleteMessage(id),
+      react: (id) => need(sessionRef.current).react(id),
+      pruneReactions: () => sessionRef.current?.pruneReactions(),
     }),
     [],
   );
