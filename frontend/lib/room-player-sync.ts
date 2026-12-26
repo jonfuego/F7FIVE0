@@ -35,6 +35,8 @@ export type PlayerSyncDeps = {
   clockReady?: () => boolean;
   /** The browser refused play() (true) or the element is playing again (false). */
   onPlayBlocked?: (blocked: boolean) => void;
+  /** How far the rate nudge may leave 1 (default 0.05; a music room passes 0.02). */
+  nudgeLimit?: number;
 };
 
 const TICK_MS = 250;
@@ -84,7 +86,9 @@ export class RoomPlayerSync {
     this.d = deps;
   }
 
-  start(initial: RoomStateData): void {
+  /** `catchUp: false` skips the join's catch-up report (a music room changing track keeps
+   * its member in the wait-set; only the first start of a client is a join). */
+  start(initial: RoomStateData, opts: { catchUp?: boolean } = {}): void {
     const c = this.d.controller;
     this.unsubs.push(
       c.on("buffering", (waiting) => {
@@ -107,7 +111,7 @@ export class RoomPlayerSync {
     this.tickTimer = this.d.setInterval(() => this.tick(), TICK_MS);
     // A join lands on the room's position with a seek of its own making: that is a
     // catch-up, never a buffering hold.
-    this.reporter.beginCatchUp();
+    if (opts.catchUp !== false) this.reporter.beginCatchUp();
     this.state = initial;
     if (this.d.clockReady && !this.d.clockReady()) {
       // The server clock is not measured yet: a position worked out with offset 0
@@ -289,7 +293,7 @@ export class RoomPlayerSync {
       // Sampled while paused or held too, so a catch-up can end in a quiet room.
       this.reporter.sample(drift, now, now - this.lastTransition);
       const act = active
-        ? driftAction(drift, { nudging: this.nudging, inGrace: now < this.graceUntil })
+        ? driftAction(drift, { nudging: this.nudging, inGrace: now < this.graceUntil, nudgeLimit: this.d.nudgeLimit })
         : ({ kind: "none" } as const);
       if (act.kind === "seek") {
         this.seekTo(expectedMs + this.seekCostMs);

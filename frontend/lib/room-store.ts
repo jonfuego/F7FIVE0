@@ -14,6 +14,7 @@ import {
   EMPTY_VIEW,
   reduceEvent,
   withInvites,
+  withQueue,
   withSnapshot,
   type CommandType,
   type RoomView,
@@ -53,6 +54,8 @@ export function errorLabel(err: unknown): string {
       return "This title is not ready";
     case "room_ended":
       return "Room ended";
+    case "queue_full":
+      return "Queue is full";
     case "no_control":
     case "host_only":
       return "You cannot do that";
@@ -296,6 +299,33 @@ export function createRoomStore(deps: RoomStoreDeps) {
       const snap = await act(() => deps.api.command(id, type, posMs));
       if (snap) applySnapshot(snap);
       return snap;
+    },
+    /** Music rooms: a room on the first track with the rest queued (50 a call). */
+    async createMusic(mediaFileIds: string[], opts: { inviteUserIds?: string[] } = {}) {
+      const [first, ...rest] = mediaFileIds;
+      if (!first) return null;
+      const snap = await this.create(first, opts);
+      if (snap && rest.length > 0) await this.queueAdd(rest);
+      return snap;
+    },
+    async queueAdd(mediaFileIds: string[]) {
+      const id = roomId();
+      if (!id) return;
+      for (let i = 0; i < mediaFileIds.length; i += 50) {
+        const q = await act(() => deps.api.queueAdd(id, mediaFileIds.slice(i, i + 50)));
+        if (!q) return;
+        setView(withQueue(state.view, q));
+      }
+    },
+    async queueRemove(itemId: string) {
+      const id = roomId();
+      const q = id ? await act(() => deps.api.queueRemove(id, itemId)) : null;
+      if (q) setView(withQueue(state.view, q));
+    },
+    async queueMove(itemId: string, toIndex: number) {
+      const id = roomId();
+      const q = id ? await act(() => deps.api.queueMove(id, itemId, toIndex)) : null;
+      if (q) setView(withQueue(state.view, q));
     },
     async setControl(userId: string, canControl: boolean) {
       const id = roomId();

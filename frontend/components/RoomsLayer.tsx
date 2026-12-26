@@ -9,6 +9,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { RoomInviteToast } from "@/components/RoomInviteToast";
 import { useFeatures } from "@/lib/features";
 import { roomStore, useRoomState } from "@/lib/room-store";
+import { isMusicRoom, roomWatchHref } from "@/lib/room-view";
+import { RoomMusic } from "@/components/RoomMusic";
 
 export function RoomsLayer() {
   const features = useFeatures();
@@ -23,20 +25,26 @@ export function RoomsLayer() {
   }, [on]);
 
   const toast = st.active ? st.view.toast : null;
-  if (!toast) return null;
+  const music = st.active && isMusicRoom(st.view.snapshot);
   return (
-    <RoomInviteToast
-      invite={toast}
-      onJoin={() => {
-        roomStore.dismissToast();
-        void roomStore.join(toast.room_id).then((snap) => {
-          if (snap?.state.media_file_id) router.push(`/watch/${snap.state.media_file_id}?room=${snap.room.id}`);
-        });
-      }}
-      onDecline={() => {
-        roomStore.dismissToast();
-        void roomStore.decline(toast.room_id);
-      }}
-    />
+    <>
+      {music ? <RoomMusic /> : null}
+      {toast ? (
+        <RoomInviteToast
+          invite={toast}
+          onJoin={() => {
+            roomStore.dismissToast();
+            void roomStore.join(toast.room_id).then((snap) => {
+              const href = snap ? roomWatchHref(snap) : null;
+              if (href) router.push(href);
+            });
+          }}
+          onDecline={() => {
+            roomStore.dismissToast();
+            void roomStore.decline(toast.room_id);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
