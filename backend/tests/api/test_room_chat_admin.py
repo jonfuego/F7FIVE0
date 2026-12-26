@@ -110,11 +110,12 @@ def test_admin_delete_on_an_ended_room_sends_nothing(w):
 def test_admin_chat_routes_refuse_non_admins(w, who):
     mid = w.msgs[0]["id"]
     rooms.end_room(w.db, w.host, w.rid)
-    for method, path in (("GET", f"/api/admin/rooms/{w.rid}/messages"),
-                         ("DELETE", f"/api/admin/rooms/{w.rid}/messages/{mid}"),
-                         ("DELETE", f"/api/admin/rooms/{w.rid}")):
+    for method, path, expected in (("GET", f"/api/admin/rooms/{w.rid}/messages", 403),
+                                   ("DELETE", f"/api/admin/rooms/{w.rid}/messages/{mid}", 403),
+                                   # A6: the room delete is 404 for a non-admin
+                                   ("DELETE", f"/api/admin/rooms/{w.rid}", 404)):
         r = w.client.request(method, path, headers=w.h[who])
-        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.status_code == expected, (method, path, r.status_code)
         assert w.client.request(method, path).status_code == 401
     assert w.db.get(RoomMessage, uuid.UUID(mid)).body == "line 0 private"
     assert w.db.get(WatchRoom, w.rid) is not None

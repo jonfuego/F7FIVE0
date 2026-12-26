@@ -148,11 +148,13 @@ def send_message(db: Session, user: User, room_id: uuid.UUID, body: object) -> d
         text = clean_body(body)
     except BodyError as exc:
         raise _bad_body(exc)
-    room_limits.hit("msg_short", str(user.id), MESSAGES_SHORT)
-    room_limits.hit("msg_long", str(user.id), MESSAGES_LONG)
     out = rooms.Outbox()
     with rooms.room_lock(db, room_id) as (rt, row):
         room, _m = rooms._require_member(db, rt, row, user, out)
+        # Authorize first (non-member is a 404 whatever the traffic), then spend the
+        # rate-limit slots: an outsider can never burn a slot or read a 429.
+        room_limits.hit("msg_short", str(user.id), MESSAGES_SHORT)
+        room_limits.hit("msg_long", str(user.id), MESSAGES_LONG)
         if _live_count(db, room.id) >= MAX_LIVE_MESSAGES:
             raise rooms.RoomError(409, "chat_full")
         seq = _next_seq(db, room.id)
@@ -221,10 +223,10 @@ def send_reaction(db: Session, user: User, room_id: uuid.UUID, emoji_id: str) ->
     rooms.require_enabled(db)
     if emoji_id not in REACTIONS:
         raise rooms.RoomError(422, "unknown_reaction")
-    room_limits.hit("reaction", str(user.id), REACTIONS_RATE)
     out = rooms.Outbox()
     with rooms.room_lock(db, room_id) as (rt, row):
         room, _m = rooms._require_member(db, rt, row, user, out)
+        room_limits.hit("reaction", str(user.id), REACTIONS_RATE)   # after authorization
         out.to(rooms._joined_ids(db, room.id), "room.reaction",
                {"room_id": str(room.id), "user_id": str(user.id), "emoji_id": emoji_id,
                 "server_ms": rooms.clock_ms()})

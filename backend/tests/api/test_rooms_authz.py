@@ -157,8 +157,8 @@ def _routes(w):
                 A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
                 "host": 403, "admin": 204, "hidden_library": 403, "disabled": 401, "revoked": 401}),
         "DELETE /admin/rooms/{id}": ("DELETE", f"/api/admin/rooms/{rid}", None, {
-            A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
-            "host": 403, "admin": 409, "hidden_library": 403, "disabled": 401, "revoked": 401}),
+            A: 401, "non_member": 404, "invitee": 404, "member": 404, "controller": 404,
+            "host": 404, "admin": 409, "hidden_library": 404, "disabled": 401, "revoked": 401}),
         "GET /admin/rooms": ("GET", "/api/admin/rooms", None, {
             A: 401, "non_member": 403, "invitee": 403, "member": 403, "controller": 403,
             "host": 403, "admin": 200, "hidden_library": 403, "disabled": 401, "revoked": 401}),

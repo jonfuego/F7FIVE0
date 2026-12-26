@@ -19,7 +19,7 @@ from pydantic import (
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_admin, current_user
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.services import room_chat, room_settings, rooms
 from app.services.room_limits import RateLimited
 
@@ -42,6 +42,15 @@ def _run(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except (rooms.RoomError, RateLimited) as exc:
         raise _fail(exc)
+
+
+def require_admin_hidden(user: Annotated[User, Depends(current_user)]) -> User:
+    """Admin only, and a non-admin gets 404 (A6: the room delete does not admit the
+    route exists). Anonymous, disabled and revoked callers are still refused by
+    `current_user` with 401 first."""
+    if user.role != UserRole.admin:
+        raise HTTPException(status_code=404, detail="not_found")
+    return user
 
 
 class _Body(BaseModel):
@@ -247,7 +256,7 @@ def admin_end_room(room_id: uuid.UUID, _admin: Annotated[User, Depends(require_a
 
 
 @admin_router.delete("/{room_id}", status_code=204)
-def admin_delete_room(room_id: uuid.UUID, admin: Annotated[User, Depends(require_admin)],
+def admin_delete_room(room_id: uuid.UUID, admin: Annotated[User, Depends(require_admin_hidden)],
                       db: Db) -> None:
     _run(room_chat.admin_delete_room, db, admin, room_id)
 

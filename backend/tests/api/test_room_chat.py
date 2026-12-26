@@ -429,3 +429,68 @@ def test_member_message_routes_are_404_for_an_admin_and_an_outsider(http):
         assert w.client.post(f"/api/rooms/{w.rid}/messages", headers=w.h[who],
                              json={"body": "x"}).status_code == 404
     assert w.db.get(RoomMessage, uuid.UUID(m["id"])).body == "x"
+
+
+# ---- Fix round 1: authorize before the rate limit (Checker B3b), tombstone defence (M5) ----
+def _slots(user):
+    """How many rate-limit slots this user has consumed, across every chat window."""
+    return sum(len(q) for (name, key), q in room_limits.windows._hits.items()
+               if key == str(user.id))
+
+
+def test_repeated_outsider_sends_and_reactions_stay_404_and_spend_no_slot(w):
+    """A valid message or reaction from a non-member is 404 every time, never 429: the
+    membership check runs before a rate-limit slot is taken."""
+    room_limits.windows.reset()
+    for who in (w.out, w.c):                                         # outsider, invitee
+        for i in range(40):
+            for fn, args in ((room_chat.send_message, (f"valid {i}",)),
+                             (room_chat.send_reaction, ("heart",))):
+                with pytest.raises(rooms.RoomError) as e:
+                    fn(w.db, who, w.rid, *args)
+                assert (e.value.status, e.value.code) == (404, "room_not_found"), (who, i, fn)
+        assert _slots(who) == 0
+    # the member's own limits are untouched by the refusals above
+    for i in range(5):
+        room_chat.send_message(w.db, w.b, w.rid, f"m{i}")
+    with pytest.raises(room_limits.RateLimited):
+        room_chat.send_message(w.db, w.b, w.rid, "sixth")
+
+
+def test_repeated_outsider_http_is_404_not_429(http):
+    w = http
+    room_limits.windows.reset()
+    for who in ("out", "c", "admin"):
+        for i in range(12):
+            r = w.client.post(f"/api/rooms/{w.rid}/messages", headers=w.h[who],
+                              json={"body": f"valid {i}"})
+            assert r.status_code == 404, (who, i, r.status_code)
+            r = w.client.post(f"/api/rooms/{w.rid}/reactions", headers=w.h[who],
+                              json={"emoji_id": "heart"})
+            assert r.status_code == 404, (who, i, r.status_code)
+    # members are still limited (429 with Retry-After) after the same traffic
+    for i in range(5):
+        assert w.client.post(f"/api/rooms/{w.rid}/messages", headers=w.h["b"],
+                             json={"body": f"m{i}"}).status_code == 201
+    r = w.client.post(f"/api/rooms/{w.rid}/messages", headers=w.h["b"], json={"body": "m6"})
+    assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1
+
+
+def test_a_stored_body_on_a_tombstoned_row_is_never_served(http):
+    """Defence in depth: tombstoning clears the stored body, but if a row is ever
+    deleted with a body still in the column (an old row, a manual edit), every
+    serializer still hides it: member list, snapshot, admin read."""
+    w = http
+    m = room_chat.send_message(w.db, w.b, w.rid, "must not leak")
+    row = w.db.get(RoomMessage, uuid.UUID(m["id"]))
+    row.deleted_at = datetime.now(timezone.utc)          # deleted, but the body stays
+    row.deleted_by = w.b.id
+    w.db.commit()
+    assert w.db.get(RoomMessage, uuid.UUID(m["id"])).body == "must not leak"
+    listed = room_chat.list_messages(w.db, w.host, w.rid)["items"]
+    snap = rooms.get_snapshot(w.db, w.host, w.rid)["chat"]["messages"]
+    admin = room_chat.admin_messages(w.db, w.admin, w.rid)["items"]
+    for items in (listed, snap, admin):
+        assert len(items) == 1 and items[0]["deleted"] is True
+        assert items[0]["body"] == "", items
+        assert "must not leak" not in repr(items)
