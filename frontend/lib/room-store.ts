@@ -7,7 +7,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { ApiError, apiGet, apiPatch, apiPost } from "./client-api.ts";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from "./client-api.ts";
 import { fetchServerClock, liveManager, type LiveEvent, type LiveManager } from "./live.ts";
 import {
   createRoomsApi,
@@ -19,6 +19,7 @@ import {
   type RoomView,
   type SyncReport,
 } from "./rooms.ts";
+import { chatErrorLabel, chatWithPage, checkBody, pruneReactions, type ReactionId } from "./room-chat.ts";
 import { estimateOffset, smoothOffset, type OffsetSample } from "./room-sync.ts";
 
 export type RoomStoreState = {
@@ -29,9 +30,11 @@ export type RoomStoreState = {
   offsetMs: number | null;
   /** The last action error, as a short label for the UI. */
   error: string | null;
+  /** The last chat send or delete error (shown in the chat drawer). */
+  chatError: string | null;
 };
 
-const INITIAL: RoomStoreState = { active: false, view: EMPTY_VIEW, offsetMs: null, error: null };
+const INITIAL: RoomStoreState = { active: false, view: EMPTY_VIEW, offsetMs: null, error: null, chatError: null };
 
 /** Short, honest labels for the errors a person can hit (spec 11). */
 export function errorLabel(err: unknown): string {
@@ -81,6 +84,7 @@ export function createRoomStore(deps: RoomStoreDeps) {
   let unsubLive: (() => void) | null = null;
   let unsubForeground: (() => void) | null = null;
   let timer: unknown = null;
+  let reactionTimer: unknown = null;
   let measuring = false;
 
   function set(patch: Partial<RoomStoreState>): void {
@@ -131,12 +135,24 @@ export function createRoomStore(deps: RoomStoreDeps) {
     await Promise.all([refreshSnapshot(), refreshInvites()]);
   }
 
+  async function fetchChat(afterSeq: number): Promise<void> {
+    const id = state.view.snapshot?.room.id;
+    if (!id) return;
+    try {
+      const page = await deps.api.messages(id, afterSeq, 100);
+      setView({ ...state.view, chat: chatWithPage(state.view.chat, id, page) });
+    } catch {
+      /* the next snapshot or gap fetch fills it */
+    }
+  }
+
   function onEvent(ev: LiveEvent): void {
-    const { view, effect } = reduceEvent(state.view, ev);
+    const { view, effect, afterSeq } = reduceEvent(state.view, ev, deps.now());
     if (view !== state.view) setView(view);
     if (ev.type === "hub.hello") void measureOffset(4);
     if (effect === "snapshot") void refreshAll();
     else if (effect === "invites") void refreshInvites();
+    else if (effect === "chat") void fetchChat(afterSeq ?? 0);
   }
 
   async function act<T>(fn: () => Promise<T>): Promise<T | null> {
@@ -176,6 +192,10 @@ export function createRoomStore(deps: RoomStoreDeps) {
       timer = deps.setInterval(() => {
         if (state.view.snapshot) void measureOffset(4);
       }, OFFSET_RESAMPLE_MS);
+      reactionTimer = deps.setInterval(() => {
+        const chat = pruneReactions(state.view.chat, deps.now());
+        if (chat !== state.view.chat) setView({ ...state.view, chat });
+      }, 1000);
       void measureOffset(5);
       void refreshAll();
     },
@@ -186,7 +206,8 @@ export function createRoomStore(deps: RoomStoreDeps) {
       unsubForeground?.();
       unsubLive = unsubForeground = null;
       if (timer !== null) deps.clearInterval(timer);
-      timer = null;
+      if (reactionTimer !== null) deps.clearInterval(reactionTimer);
+      timer = reactionTimer = null;
       deps.live.setEnabled(false);
       set({ active: false, view: EMPTY_VIEW });
     },
@@ -261,6 +282,52 @@ export function createRoomStore(deps: RoomStoreDeps) {
       const snap = id ? await act(() => deps.api.remove(id, userId)) : null;
       if (snap) setView(withSnapshot(state.view, snap));
     },
+    /** Send one chat message. Checked here first (same rules as the server) so an
+     * empty or too-long message never leaves the tab. */
+    async sendMessage(text: string): Promise<boolean> {
+      const id = roomId();
+      if (!id) return false;
+      const check = checkBody(text);
+      if (!check.ok) {
+        set({ chatError: chatErrorLabel(check.code) });
+        return false;
+      }
+      try {
+        const msg = await deps.api.sendMessage(id, check.body);
+        setView({ ...state.view, chat: chatWithPage(state.view.chat, id, { items: [msg], last_seq: msg.seq }) });
+        set({ chatError: null });
+        return true;
+      } catch (err) {
+        const e = err instanceof ApiError ? err : null;
+        set({ chatError: chatErrorLabel(e?.detail, e?.status) });
+        return false;
+      }
+    },
+    async deleteMessage(messageId: string): Promise<void> {
+      const id = roomId();
+      if (!id) return;
+      try {
+        await deps.api.deleteMessage(id, messageId);
+        const messages = state.view.chat.messages.map((m) => (m.id === messageId ? { ...m, body: "", deleted: true } : m));
+        setView({ ...state.view, chat: { ...state.view.chat, messages } });
+      } catch (err) {
+        const e = err instanceof ApiError ? err : null;
+        set({ chatError: chatErrorLabel(e?.detail, e?.status) });
+      }
+    },
+    /** A reaction. Failures (a rate limit) are dropped: a reaction is a moment. */
+    async react(emojiId: ReactionId): Promise<void> {
+      const id = roomId();
+      if (!id) return;
+      try {
+        await deps.api.react(id, emojiId);
+      } catch {
+        /* see above */
+      }
+    },
+    clearChatError: () => set({ chatError: null }),
+    fetchChat,
+
     /** A sync report. Failures are dropped: the next one carries the same truth. */
     async report(r: Omit<SyncReport, "client_id" | "rev">) {
       const id = roomId();
@@ -281,6 +348,7 @@ const http = {
   get: <T,>(path: string) => apiGet<T>(path),
   post: <T,>(path: string, body?: unknown) => apiPost<T>(path, body),
   patch: <T,>(path: string, body?: unknown) => apiPatch<T>(path, body),
+  del: <T,>(path: string) => apiDelete<T>(path),
 };
 
 export const roomsApi = createRoomsApi(http);

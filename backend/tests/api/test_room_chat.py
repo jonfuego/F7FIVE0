@@ -98,6 +98,23 @@ def test_clean_body_payloads(name):
         assert room_chat.clean_body(PAYLOADS[name]) == CLEANED[name]
 
 
+def test_shared_vectors_match_the_server_cleaner():
+    """frontend/lib/room-chat.cases.json is read by the web and mobile mirrors too."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[3] / "frontend" / "lib" / "room-chat.cases.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    assert len(cases) >= 25
+    for case in cases:
+        if "error" in case:
+            with pytest.raises(room_chat.BodyError) as e:
+                room_chat.clean_body(case["in"])
+            assert e.value.code == case["error"], case
+        else:
+            assert room_chat.clean_body(case["in"]) == case["out"], case
+
+
 def test_clean_body_newlines_controls_and_nfc():
     assert room_chat.clean_body("  a\r\n\r\n\n  b\n\n\nc  ") == "a\nb\nc"
     assert room_chat.clean_body("a\tb\x07c\x1bd") == "abcd"

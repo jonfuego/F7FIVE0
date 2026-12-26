@@ -75,6 +75,7 @@ function fakeHttp() {
     get: async <T,>(path: string) => (calls.push({ method: "GET", path }), (replies[path] ?? {}) as T),
     post: async <T,>(path: string, body?: unknown) => (calls.push({ method: "POST", path, body }), (replies[path] ?? {}) as T),
     patch: async <T,>(path: string, body?: unknown) => (calls.push({ method: "PATCH", path, body }), (replies[path] ?? {}) as T),
+    del: async <T,>(path: string) => (calls.push({ method: "DELETE", path }), (replies[path] ?? undefined) as T),
   };
   return { http, calls, replies };
 }

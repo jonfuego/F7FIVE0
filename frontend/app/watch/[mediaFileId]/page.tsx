@@ -28,6 +28,7 @@ import { browserClientCaps } from "@/lib/playback-caps";
 import { artSized } from "@/lib/art-url";
 import { watchTitle } from "@/lib/watch-title";
 import { RoomBar } from "@/components/RoomBar";
+import { RoomChat } from "@/components/RoomChat";
 import { RoomPlayPrompt } from "@/components/RoomPlayPrompt";
 import { roomStore, useRoomState } from "@/lib/room-store";
 import { expectedPositionMs } from "@/lib/room-sync";
@@ -114,6 +115,7 @@ export default function WatchPage() {
   const roomParam = useSearchParams()?.get("room") ?? null;
   const roomState = useRoomState();
   const roomSnap = roomState.view.snapshot;
+  const [chatOpen, setChatOpen] = useState(false);
   const inRoom = !!roomParam && !!roomSnap && roomSnap.room.id === roomParam && roomSnap.room.state === "open";
   const wasInRoom = useRef(false);
   // The dock owns the only <audio> element. If the queue is already
@@ -592,6 +594,21 @@ export default function WatchPage() {
             makeHost: (id) => void roomStore.makeHost(id),
             remove: (id) => void roomStore.remove(id),
             next: () => void roomStore.command("next"),
+          }}
+        />
+      ) : null}
+      {inRoom && roomSnap ? (
+        <RoomChat
+          chat={roomState.view.chat}
+          me={roomSnap.me.user_id}
+          names={new Map(roomSnap.members.map((m) => [m.id, m.display_name]))}
+          error={roomState.chatError}
+          open={chatOpen}
+          onToggle={() => setChatOpen((v) => !v)}
+          actions={{
+            send: (text) => roomStore.sendMessage(text),
+            remove: (id) => void roomStore.deleteMessage(id),
+            react: (id) => void roomStore.react(id),
           }}
         />
       ) : null}

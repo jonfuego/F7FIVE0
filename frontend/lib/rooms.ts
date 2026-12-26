@@ -7,6 +7,14 @@
 
 import { cleanName, cleanTitle } from "./room-text.ts";
 import { revAction } from "./room-sync.ts";
+import {
+  chatFromSnapshot,
+  EMPTY_CHAT,
+  reduceChatEvent,
+  type ChatMessage,
+  type ChatView,
+  type ReactionId,
+} from "./room-chat.ts";
 
 export type SyncLabel = "ready" | "buffering" | "catching_up" | "behind" | "away";
 export type Presence = "here" | "away";
@@ -52,7 +60,11 @@ export type RoomSnapshot = {
   state: RoomStateData;
   members: RoomMember[];
   me: { user_id: string; is_host: boolean; has_control: boolean };
+  /** Reads, create and join carry the last 50 messages; command replies do not. */
+  chat?: { messages: ChatMessage[]; last_seq: number };
 };
+
+export type ChatPage = { items: ChatMessage[]; last_seq: number };
 
 export type RoomInvite = {
   room_id: string;
@@ -101,6 +113,7 @@ export type Http = {
   get<T>(path: string): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
   patch<T>(path: string, body?: unknown): Promise<T>;
+  del<T>(path: string): Promise<T>;
 };
 
 export function createRoomsApi(http: Http) {
@@ -164,6 +177,18 @@ export function createRoomsApi(http: Http) {
     async sync(id: string, report: SyncReport) {
       await http.post<unknown>(`${r(id)}/sync`, report);
     },
+    async messages(id: string, afterSeq = 0, limit = 50): Promise<ChatPage> {
+      return http.get<ChatPage>(`${r(id)}/messages?after_seq=${Math.max(0, Math.floor(afterSeq))}&limit=${limit}`);
+    },
+    async sendMessage(id: string, body: string): Promise<ChatMessage> {
+      return http.post<ChatMessage>(`${r(id)}/messages`, { body });
+    },
+    async deleteMessage(id: string, messageId: string) {
+      await http.del<void>(`${r(id)}/messages/${encodeURIComponent(messageId)}`);
+    },
+    async react(id: string, emojiId: ReactionId) {
+      await http.post<void>(`${r(id)}/reactions`, { emoji_id: emojiId });
+    },
   };
 }
 
@@ -182,17 +207,24 @@ export type RoomView = {
   invites: RoomInvite[];
   /** The newest invite that has not been dismissed (drives the toast). */
   toast: RoomInvite | null;
+  /** The room's chat (kept across command replies, which carry none). */
+  chat: ChatView;
 };
 
-export const EMPTY_VIEW: RoomView = { snapshot: null, lastRev: null, invites: [], toast: null };
+export const EMPTY_VIEW: RoomView = { snapshot: null, lastRev: null, invites: [], toast: null, chat: EMPTY_CHAT };
 
-export type Effect = "none" | "snapshot" | "invites";
+/** "chat": fetch messages after `afterSeq` (a seq gap after a reconnect). */
+export type Effect = "none" | "snapshot" | "invites" | "chat";
 
 type Ev = { type: string; data: unknown };
 
 /** One live event in, the next view and what the caller must fetch (if anything)
  * out. Pure: no I/O. Events for another room are ignored. */
-export function reduceEvent(view: RoomView, ev: Ev): { view: RoomView; effect: Effect } {
+export function reduceEvent(
+  view: RoomView,
+  ev: Ev,
+  nowMs = 0,
+): { view: RoomView; effect: Effect; afterSeq?: number } {
   const snap = view.snapshot;
   const d = (ev.data ?? {}) as Record<string, unknown>;
   switch (ev.type) {
@@ -237,6 +269,17 @@ export function reduceEvent(view: RoomView, ev: Ev): { view: RoomView; effect: E
       const members = snap.members.map((m) => (m.id === d.user_id ? { ...m, sync: d.sync as SyncLabel } : m));
       return { view: { ...view, snapshot: { ...snap, members } }, effect: "none" };
     }
+    case "room.message":
+    case "room.message_deleted":
+    case "room.reaction": {
+      if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
+      const out = reduceChatEvent(view.chat, ev, nowMs);
+      return {
+        view: out.view === view.chat ? view : { ...view, chat: out.view },
+        effect: out.effect === "fetch" ? "chat" : "none",
+        afterSeq: out.afterSeq,
+      };
+    }
     case "room.ended":
     case "room.removed": {
       const gone = d.room_id as string;
@@ -248,6 +291,7 @@ export function reduceEvent(view: RoomView, ev: Ev): { view: RoomView; effect: E
           lastRev: inRoom ? null : view.lastRev,
           invites,
           toast: view.toast?.room_id === gone ? null : view.toast,
+          chat: inRoom ? EMPTY_CHAT : view.chat,
         },
         effect: "invites",
       };
@@ -260,9 +304,12 @@ export function reduceEvent(view: RoomView, ev: Ev): { view: RoomView; effect: E
 /** Replace the room from a fresh snapshot (join, `GET /{id}`, `GET /current`, a
  * command's reply). */
 export function withSnapshot(view: RoomView, snapshot: RoomSnapshot | null): RoomView {
-  if (snapshot === null) return { ...view, snapshot: null, lastRev: null };
+  if (snapshot === null) return { ...view, snapshot: null, lastRev: null, chat: EMPTY_CHAT };
   const invites = view.invites.filter((i) => i.room_id !== snapshot.room.id);
-  return { ...view, snapshot, lastRev: snapshot.state.rev, invites };
+  const chat = chatFromSnapshot(snapshot.room.id, snapshot.chat, view.chat);
+  const { chat: _dropped, ...rest } = snapshot;
+  void _dropped;
+  return { ...view, snapshot: rest, lastRev: snapshot.state.rev, invites, chat };
 }
 
 export function withInvites(view: RoomView, invites: RoomInvite[]): RoomView {
