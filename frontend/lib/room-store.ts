@@ -123,9 +123,19 @@ export function createRoomStore(deps: RoomStoreDeps) {
     }
   }
 
+  // Counts the snapshots that replaced the chat window (join, create, current, a
+  // reconnect). A page requested under an older count is from before that snapshot
+  // and is dropped (Range D NIT: a delete lost during an outage must not come back
+  // through a slow reply).
+  let chatGen = 0;
+  function applySnapshot(snap: Parameters<typeof withSnapshot>[1]): void {
+    if (snap && snap.chat) chatGen += 1;
+    setView(withSnapshot(state.view, snap));
+  }
+
   async function refreshSnapshot(): Promise<void> {
     try {
-      setView(withSnapshot(state.view, await deps.api.current()));
+      applySnapshot(await deps.api.current());
     } catch {
       /* same */
     }
@@ -155,8 +165,10 @@ export function createRoomStore(deps: RoomStoreDeps) {
         if (!id) return;
         for (let i = 0; i < CHAT_MAX_PAGES; i++) {
           const cursor = state.view.chat.lastSeq;
+          const gen = chatGen;
           const page = await deps.api.messages(id, cursor, CHAT_PAGE);
           if (state.view.snapshot?.room.id !== id) return;
+          if (gen !== chatGen) break;                  // a snapshot landed meanwhile: this reply is older than it
           setView({ ...state.view, chat: chatWithPage(state.view.chat, id, page) });
           const now = state.view.chat.lastSeq;
           if (page.items.length < CHAT_PAGE || now <= cursor || now >= page.last_seq) break;
@@ -243,7 +255,7 @@ export function createRoomStore(deps: RoomStoreDeps) {
     async create(mediaFileId: string, opts: { startSec?: number; inviteUserIds?: string[] } = {}) {
       const snap = await act(() => deps.api.create(mediaFileId, opts));
       if (snap) {
-        setView(withSnapshot(state.view, snap));
+        applySnapshot(snap);
         void measureOffset(5);
       }
       return snap;
@@ -251,7 +263,7 @@ export function createRoomStore(deps: RoomStoreDeps) {
     async join(id: string) {
       const snap = await act(() => deps.api.join(id));
       if (snap) {
-        setView(withSnapshot(state.view, snap));
+        applySnapshot(snap);
         void measureOffset(5);
       } else {
         void refreshInvites();
@@ -282,28 +294,28 @@ export function createRoomStore(deps: RoomStoreDeps) {
       const id = roomId();
       if (!id) return null;
       const snap = await act(() => deps.api.command(id, type, posMs));
-      if (snap) setView(withSnapshot(state.view, snap));
+      if (snap) applySnapshot(snap);
       return snap;
     },
     async setControl(userId: string, canControl: boolean) {
       const id = roomId();
       const snap = id ? await act(() => deps.api.setControl(id, userId, canControl)) : null;
-      if (snap) setView(withSnapshot(state.view, snap));
+      if (snap) applySnapshot(snap);
     },
     async setEveryoneControls(value: boolean) {
       const id = roomId();
       const snap = id ? await act(() => deps.api.setEveryoneControls(id, value)) : null;
-      if (snap) setView(withSnapshot(state.view, snap));
+      if (snap) applySnapshot(snap);
     },
     async makeHost(userId: string) {
       const id = roomId();
       const snap = id ? await act(() => deps.api.makeHost(id, userId)) : null;
-      if (snap) setView(withSnapshot(state.view, snap));
+      if (snap) applySnapshot(snap);
     },
     async remove(userId: string) {
       const id = roomId();
       const snap = id ? await act(() => deps.api.remove(id, userId)) : null;
-      if (snap) setView(withSnapshot(state.view, snap));
+      if (snap) applySnapshot(snap);
     },
     /** Send one chat message. Checked here first (same rules as the server) so an
      * empty or too-long message never leaves the tab. */

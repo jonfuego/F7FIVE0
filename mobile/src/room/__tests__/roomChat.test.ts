@@ -75,7 +75,7 @@ function snap(chat?: RoomSnapshot["chat"]): RoomSnapshot {
 }
 function harness(
   send: (body: string) => Promise<ChatMessage>,
-  opts: { messages?: (after: number, limit: number) => ChatPage } = {},
+  opts: { messages?: (after: number, limit: number) => ChatPage | Promise<ChatPage>; current?: () => RoomSnapshot } = {},
 ) {
   const calls: string[] = [];
   let now = 1000;
@@ -86,8 +86,8 @@ function harness(
     send: async () => snap(),
     report: async () => undefined,
     rooms: {
-      current: async () => snap({ messages: [msg(1)], last_seq: 1 }),
-      snapshot: async () => snap(),
+      current: async () => (opts.current ? opts.current() : snap({ messages: [msg(1)], last_seq: 1 })),
+      snapshot: async () => (opts.current ? opts.current() : snap()),
       invites: async () => ({ count: 0, items: [] }),
       create: async () => snap(),
       join: async () => snap(),
@@ -295,6 +295,33 @@ describe("gap recovery past one page", () => {
     const c = h.s.state.view.chat;
     expect(c.messages.map((m) => m.seq)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
     expect(c.lastSeq).toBe(40);
+  });
+
+  // Range E NIT (Checker Range D v2): a page requested before a reconnect snapshot is dropped.
+  it("a gap page requested before a reconnect snapshot cannot re-add a message after it", async () => {
+    let release!: (p: ChatPage) => void;
+    let current = () => snap({ messages: [msg(1)], last_seq: 1 });
+    const h = harness(async () => msg(9), {
+      messages: () => new Promise<ChatPage>((r) => { release = r; }),
+      current: () => current(),
+    });
+    h.s.start();
+    await flush();
+    h.s.handleEvent({ type: "room.message", data: secret(3) });      // seq 2 missing: a gap page is in flight
+    await flush();
+    // the stream dropped; seq 2 was deleted and 98 more sent meanwhile. The snapshot is 51..100
+    current = () => snap({ messages: Array.from({ length: 50 }, (_, i) => msg(i + 51)), last_seq: 100 });
+    h.s.handleEvent({ type: "hub.hello", data: { client_id: "c1" } });
+    await flush();
+    await flush();
+    expect(h.s.state.view.chat.lastSeq).toBe(100);
+    release({ items: [secret(2), secret(3)], last_seq: 3 });         // the old reply lands after the snapshot
+    await flush();
+    await flush();
+    const c = h.s.state.view.chat;
+    expect(JSON.stringify(c)).not.toContain("secret-");
+    expect(c.messages.find((m) => m.seq === 2)).toBeUndefined();
+    expect([c.messages[0].seq, c.messages[c.messages.length - 1].seq, c.lastSeq]).toEqual([51, 100, 100]);
   });
 });
 

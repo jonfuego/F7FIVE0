@@ -450,3 +450,29 @@ test("admin card: Delete room only on an ended room, message counts shown", () =
   assert.equal((html.match(/>Messages</g) ?? []).length, 3);                  // header + two rows
   assert.ok(html.includes(">7<"));
 });
+
+// ---- Range E NIT (Checker Range D v2): a page requested before a reconnect snapshot is dropped ---------------
+test("store: a gap page requested before a reconnect snapshot cannot re-add a message after it", async () => {
+  let release!: (v: unknown) => void;
+  let current: () => unknown = () => snap({ messages: [msg(1)], last_seq: 1 });
+  const k = kit(() => undefined, {
+    messages: () => new Promise((r) => { release = r; }),
+    current: () => current(),
+  });
+  k.store.start();
+  await tick();
+  k.emit("room.message", secret(3));                  // seq 2 is missing: a gap page is requested and stays in flight
+  await tick();
+  // the stream drops; seq 2 is deleted and 98 more messages are sent while it is down. The snapshot is 51..100
+  current = () => snap({ messages: Array.from({ length: 50 }, (_, i) => msg(i + 51)), last_seq: 100 });
+  k.emit("hub.hello", { client_id: "c" });
+  await tick();
+  assert.equal(k.store.getState().view.chat.lastSeq, 100);
+  release({ items: [secret(2), secret(3)], last_seq: 3 });   // the old reply lands after the snapshot
+  await tick();
+  await tick();
+  const c = k.store.getState().view.chat;
+  assert.ok(!JSON.stringify(c).includes("secret-"), "an older message came back with its body");
+  assert.equal(c.messages.find((m) => m.seq === 2), undefined);
+  assert.deepEqual([c.messages[0].seq, c.messages.at(-1)?.seq, c.lastSeq], [51, 100, 100]);
+});

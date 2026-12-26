@@ -139,6 +139,9 @@ export class RoomSession {
 
   private chatFetching = false;
   private chatAgain = false;
+  // Counts the snapshots that replaced the chat window. A page requested under an
+  // older count is from before that snapshot and is dropped (Range D NIT).
+  private chatGen = 0;
 
   /** Gap recovery: pages of 100 after the contiguous cursor, one drain at a time. A
    * request that arrives while one runs only asks it to go round again; the cursor never
@@ -156,8 +159,10 @@ export class RoomSession {
         if (!id) return;
         for (let i = 0; i < CHAT_MAX_PAGES; i++) {
           const cursor = this.st.view.chat.lastSeq;
+          const gen = this.chatGen;
           const page = await this.d.client.rooms.messages(id, cursor, CHAT_PAGE);
           if (!this.started || this.st.view.snapshot?.room.id !== id) return;
+          if (gen !== this.chatGen) break;           // a snapshot landed meanwhile: this reply is older than it
           this.set({ view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, page) } });
           const now = this.st.view.chat.lastSeq;
           if (page.items.length < CHAT_PAGE || now <= cursor || now >= page.last_seq) break;
@@ -261,7 +266,9 @@ export class RoomSession {
       snap = null;
     }
     if (seq !== this.snapSeq || !this.started) return;
-    this.set({ view: withSnapshot(this.st.view, snap && snap.room.state === "open" ? snap : null) });
+    const next = snap && snap.room.state === "open" ? snap : null;
+    if (next && next.chat) this.chatGen += 1;
+    this.set({ view: withSnapshot(this.st.view, next) });
   }
 
   async refreshInvites(): Promise<void> {
@@ -276,6 +283,7 @@ export class RoomSession {
 
   private adopt(snap: RoomSnapshot): RoomSnapshot {
     this.snapSeq += 1;
+    if (snap.chat) this.chatGen += 1;
     this.set({ view: withSnapshot(this.st.view, snap) });
     return snap;
   }
