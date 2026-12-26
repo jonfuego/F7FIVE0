@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 import { AdminRoomChat, RoomsCard, type AdminChat, type AdminRoom, type RoomSettings } from "@/components/admin/RoomsCard";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/client-api";
-import type { ChatPage } from "@/lib/rooms";
+import { fetchAllMessages, type ChatPage } from "@/lib/rooms";
 
 const ROOMS_PAGE = 100;
 
@@ -82,17 +82,9 @@ export default function AdminRoomsPage() {
 
   async function openChat(roomId: string) {
     try {
-      // up to 2000 messages a room, 100 a page
-      const items: ChatPage["items"] = [];
-      let after = 0;
-      for (let i = 0; i < 25; i++) {
-        const page = await apiGet<ChatPage>(
-          `/api/admin/rooms/${encodeURIComponent(roomId)}/messages?after_seq=${after}&limit=100`,
-        );
-        items.push(...page.items);
-        if (page.items.length < 100) break;
-        after = page.items[page.items.length - 1].seq;
-      }
+      const items = await fetchAllMessages((after) =>
+        apiGet<ChatPage>(`/api/admin/rooms/${encodeURIComponent(roomId)}/messages?after_seq=${after}&limit=100`),
+      );
       setChat({ roomId, items });
       setError(null);
     } catch {
@@ -115,7 +107,7 @@ export default function AdminRoomsPage() {
   }
 
   async function deleteRoom(roomId: string) {
-    if (!window.confirm("Delete this room and its chat?")) return;
+    if (!window.confirm("Permanently delete this room and all its chat? This cannot be undone.")) return;
     setBusy(true);
     try {
       await apiDelete(`/api/admin/rooms/${encodeURIComponent(roomId)}`);

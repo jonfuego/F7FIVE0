@@ -66,6 +66,24 @@ export type RoomSnapshot = {
 
 export type ChatPage = { items: ChatMessage[]; last_seq: number };
 
+/** Every retained message of a room, oldest first, read page by page until the
+ * server has no more (admin moderation, A6: nothing is purged, tombstones count as
+ * rows, so no fixed page count is enough). The cursor is the highest seq received;
+ * a page that does not move it ends the load, so a misbehaving server cannot loop it. */
+export async function fetchAllMessages(getPage: (afterSeq: number) => Promise<ChatPage>): Promise<ChatMessage[]> {
+  const out: ChatMessage[] = [];
+  let after = 0;
+  for (;;) {
+    const page = await getPage(after);
+    const fresh = (page.items ?? []).filter((m) => m.seq > after);
+    if (fresh.length === 0) break;
+    out.push(...fresh);
+    after = Math.max(...fresh.map((m) => m.seq));
+    if ((page.items ?? []).length < 100) break;
+  }
+  return out;
+}
+
 export type RoomInvite = {
   room_id: string;
   host: { id: string; display_name: string };

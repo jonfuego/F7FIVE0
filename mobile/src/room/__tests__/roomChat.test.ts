@@ -6,11 +6,11 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import React from "react";
 
-import { checkBody, cleanBody, REACTION_SHOW_MS, type ChatMessage, type ChatView } from "../roomChat";
+import { chatFromSnapshot, chatWithPage, checkBody, cleanBody, EMPTY_CHAT, KEEP_MESSAGES, reduceChatEvent, REACTION_SHOW_MS, type ChatMessage, type ChatView } from "../roomChat";
 import { RoomSession, type SessionClient } from "../roomSession";
 import { tvChatLines } from "../roomLabels";
 import { cleanName } from "../roomText";
-import type { RoomSnapshot } from "../rooms";
+import { EMPTY_VIEW, reduceEvent, withSnapshot, type ChatPage, type RoomSnapshot } from "../rooms";
 
 jest.mock("react-native", () => ({
   Pressable: "Pressable",
@@ -73,7 +73,10 @@ function snap(chat?: RoomSnapshot["chat"]): RoomSnapshot {
     ...(chat ? { chat } : {}),
   };
 }
-function harness(send: (body: string) => Promise<ChatMessage>) {
+function harness(
+  send: (body: string) => Promise<ChatMessage>,
+  opts: { messages?: (after: number, limit: number) => ChatPage } = {},
+) {
   const calls: string[] = [];
   let now = 1000;
   const client: SessionClient = {
@@ -90,7 +93,10 @@ function harness(send: (body: string) => Promise<ChatMessage>) {
       join: async () => snap(),
       decline: async () => undefined,
       leave: async () => undefined,
-      messages: async (_id, after) => (calls.push(`messages after=${after}`), { items: [msg(2), msg(3)], last_seq: 3 }),
+      messages: async (_id, after, limit) => (
+        calls.push(`messages after=${after}`),
+        opts.messages ? opts.messages(after ?? 0, limit ?? 50) : { items: [msg(2), msg(3)], last_seq: 3 }
+      ),
       sendMessage: async (_id, body) => (calls.push(`send ${body}`), send(body)),
       deleteMessage: async (_id, mid) => void calls.push(`delete ${mid}`),
       react: async (_id, e) => void calls.push(`react ${e}`),
@@ -154,6 +160,144 @@ describe("session chat", () => {
   });
 });
 
+// ---- Fix round 1: tombstones survive out-of-order responses and reconnects; gaps drain -----------------
+const secret = (seq: number) => msg(seq, { body: `secret-${seq}` });
+const serverRows = (n: number) => Array.from({ length: n }, (_, i) => msg(i + 1));
+const pageOf = (rows: () => ChatMessage[]) => (after: number, limit: number): ChatPage => {
+  const all = rows();
+  return { items: all.filter((m) => m.seq > after).slice(0, limit), last_seq: all.length };
+};
+
+describe("tombstones", () => {
+  it("a delete that arrives before a stale page is not undone by the page", () => {
+    let v = chatFromSnapshot("r1", { messages: [msg(1)], last_seq: 1 }, EMPTY_CHAT);
+    v = reduceChatEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+    v = chatWithPage(v, "r1", { items: [secret(2)], last_seq: 2 });
+    expect(v.messages.find((m) => m.seq === 2)).toMatchObject({ deleted: true, body: "" });
+    expect(JSON.stringify(v)).not.toContain("secret-2");
+  });
+
+  it("a delete that arrives before the message event is not undone by it either", () => {
+    let v = view([msg(1)]);
+    v = reduceChatEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+    v = reduceChatEvent(v, { type: "room.message", data: secret(2) }, 0).view;
+    expect(v.messages[1]).toMatchObject({ deleted: true, body: "" });
+    expect(JSON.stringify(v)).not.toContain("secret-2");
+  });
+
+  it("session: a delete event that lands before the send reply wins over the reply", async () => {
+    let release!: (m: ChatMessage) => void;
+    const h = harness(() => new Promise<ChatMessage>((r) => { release = r; }));
+    h.s.start();
+    await flush();
+    const sent = h.s.sendMessage("secret-2");
+    await flush();
+    h.s.handleEvent({ type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } });
+    release(secret(2));
+    expect(await sent).toBe(true);
+    expect(h.s.state.view.chat.messages.find((m) => m.seq === 2)).toMatchObject({ deleted: true, body: "" });
+    expect(JSON.stringify(h.s.state.view.chat)).not.toContain("secret-2");
+  });
+
+  it("session: a delete event that lands before a gap page wins over the page", async () => {
+    const h = harness(async () => msg(9), { messages: () => ({ items: [secret(2), secret(3)], last_seq: 3 }) });
+    h.s.start();
+    await flush();
+    h.s.handleEvent({ type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } });
+    h.s.handleEvent({ type: "room.message", data: secret(3) });
+    await flush();
+    const held = h.s.state.view.chat.messages;
+    expect(held.map((m) => [m.seq, m.deleted])).toEqual([[1, false], [2, true], [3, false]]);
+    expect(held[1].body).toBe("");
+  });
+
+  it("a reconnect snapshot of the newest 50 does not keep an older message that was deleted meanwhile", () => {
+    let v = chatFromSnapshot("r1", { messages: Array.from({ length: 50 }, (_, i) => secret(i + 1)), last_seq: 50 }, EMPTY_CHAT);
+    v = chatFromSnapshot("r1", { messages: Array.from({ length: 50 }, (_, i) => secret(i + 51)), last_seq: 100 }, v);
+    expect(v.messages.find((m) => m.seq === 1)).toBeUndefined();
+    expect(JSON.stringify(v.messages.filter((m) => m.seq < 51))).not.toContain("secret-");
+    expect([v.messages[0].seq, v.messages[v.messages.length - 1].seq, v.lastSeq]).toEqual([51, 100, 100]);
+  });
+
+  it("a reconnect snapshot is the truth inside its window, and keeps a newer event that overtook it", () => {
+    let v = chatFromSnapshot("r1", { messages: Array.from({ length: 60 }, (_, i) => secret(i + 1)), last_seq: 60 }, EMPTY_CHAT);
+    v = reduceChatEvent(v, { type: "room.message", data: secret(61) }, 0).view;
+    const win = Array.from({ length: 50 }, (_, i) => (i + 11 === 55 ? msg(55, { deleted: true, body: "" }) : secret(i + 11)));
+    v = chatFromSnapshot("r1", { messages: win, last_seq: 60 }, v);
+    expect(v.messages.find((m) => m.seq === 55)).toMatchObject({ deleted: true, body: "" });
+    expect(v.messages.find((m) => m.seq === 10)).toBeUndefined();
+    expect(v.messages.find((m) => m.seq === 61)?.body).toBe("secret-61");
+    expect(v.lastSeq).toBe(61);
+  });
+
+  it("withSnapshot keeps tombstones across a reconnect snapshot of the same room", () => {
+    let v = withSnapshot(EMPTY_VIEW, snap({ messages: [msg(1), msg(2)], last_seq: 2 }));
+    v = reduceEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+    v = withSnapshot(v, snap({ messages: [msg(1), secret(2)], last_seq: 2 }));
+    expect(v.chat.messages[1]).toMatchObject({ deleted: true, body: "" });
+  });
+});
+
+describe("gap recovery past one page", () => {
+  it("a message past a hole keeps the cursor below the hole", () => {
+    const out = reduceChatEvent(view([msg(1), msg(2), msg(3)]), { type: "room.message", data: msg(7) }, 0);
+    expect([out.effect, out.afterSeq, out.view.lastSeq]).toEqual(["fetch", 3, 3]);
+    expect(out.view.messages.map((m) => m.seq)).toEqual([1, 2, 3, 7]);
+  });
+
+  it("a gap of 249 messages is drained page by page, nothing in the middle is lost", async () => {
+    const h = harness(async () => msg(9), { messages: pageOf(() => serverRows(250)) });
+    h.s.start();
+    await flush();
+    h.s.handleEvent({ type: "room.message", data: msg(250) });
+    await flush();
+    await flush();
+    expect(h.calls.filter((c) => c.startsWith("messages"))).toEqual(["messages after=1", "messages after=101", "messages after=201"]);
+    const c = h.s.state.view.chat;
+    expect(c.messages.map((m) => m.seq)).toEqual(Array.from({ length: KEEP_MESSAGES }, (_, i) => 51 + i));
+    expect(c.lastSeq).toBe(250);
+  });
+
+  it("a page that fails mid-gap leaves the cursor at the last contiguous seq, and the next event resumes there", async () => {
+    let n = 0;
+    let rows = 250;
+    const page = pageOf(() => serverRows(rows));
+    const h = harness(async () => msg(9), {
+      messages: (a, l) => {
+        if (++n === 2) throw new Error("down");
+        return page(a, l);
+      },
+    });
+    h.s.start();
+    await flush();
+    h.s.handleEvent({ type: "room.message", data: msg(250) });
+    await flush();
+    await flush();
+    expect(h.s.state.view.chat.lastSeq).toBe(101);
+    rows = 251;
+    h.s.handleEvent({ type: "room.message", data: msg(251) });
+    await flush();
+    await flush();
+    expect(h.calls.filter((c) => c.startsWith("messages"))[2]).toBe("messages after=101");
+    const c = h.s.state.view.chat;
+    expect(c.lastSeq).toBe(251);
+    const seqs = c.messages.map((m) => m.seq);
+    expect(seqs).toEqual(Array.from({ length: seqs.length }, (_, i) => seqs[0] + i));
+  });
+
+  it("our own send reply past a hole fetches the hole instead of skipping it", async () => {
+    const h = harness(async () => msg(40), { messages: pageOf(() => serverRows(40)) });
+    h.s.start();
+    await flush();
+    expect(await h.s.sendMessage("hello")).toBe(true);
+    await flush();
+    expect(h.calls).toContain("messages after=1");
+    const c = h.s.state.view.chat;
+    expect(c.messages.map((m) => m.seq)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+    expect(c.lastSeq).toBe(40);
+  });
+});
+
 // ---- render ------------------------------------------------------------------------------------
 const PAYLOADS = ["<img src=x onerror=alert(1)>", "<script>alert(1)</script>", "javascript:alert(1)", "\"'><svg onload=1>"];
 const HOSTS = new Set(["View", "Text", "Pressable", "ScrollView", "TVPressable", "TextInput"]);
@@ -190,7 +334,7 @@ function assertPlain(tree: Node, payload: string): void {
     }
   });
 }
-const view = (messages: ChatMessage[], extra: Partial<ChatView> = {}): ChatView => ({ roomId: "r1", messages, lastSeq: messages.length, reactions: [], ...extra });
+const view = (messages: ChatMessage[], extra: Partial<ChatView> = {}): ChatView => ({ roomId: "r1", messages, lastSeq: messages.length, reactions: [], tombstones: [], ...extra }) as ChatView;
 const noop = () => undefined;
 
 describe.each(PAYLOADS)("payload %s", (p) => {

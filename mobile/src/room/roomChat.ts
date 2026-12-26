@@ -101,15 +101,24 @@ export type ChatMessage = {
 
 export type ChatReaction = { key: string; user_id: string; emoji_id: ReactionId; at_ms: number };
 
+/** How many deleted-message ids a client remembers (a delete that arrives before
+ * the message it names must still win when the message shows up). */
+export const KEEP_TOMBSTONES = 2000;
+
 export type ChatView = {
   roomId: string | null;
   messages: ChatMessage[];
-  /** The highest seq this client has seen (from a snapshot, a page or an event). */
+  /** A contiguous cursor: every seq up to this one is held (or sits below the
+   * newest-50 window a snapshot vouched for). A message past a hole never moves
+   * it, so a gap is fetched from here and nothing in the middle is skipped. */
   lastSeq: number;
   reactions: ChatReaction[];
+  /** Ids known to be deleted, kept even when the message is not in memory (a
+   * delete event ahead of a stale page or send reply). A tombstone never reverts. */
+  tombstones: string[];
 };
 
-export const EMPTY_CHAT: ChatView = { roomId: null, messages: [], lastSeq: 0, reactions: [] };
+export const EMPTY_CHAT: ChatView = { roomId: null, messages: [], lastSeq: 0, reactions: [], tombstones: [] };
 
 export function normalizeMessage(m: ChatMessage): ChatMessage | null {
   if (!m || typeof m.id !== "string" || !Number.isInteger(m.seq) || m.seq < 1) return null;
@@ -126,45 +135,107 @@ export function normalizeMessage(m: ChatMessage): ChatMessage | null {
   };
 }
 
-/** Merge messages in by seq (a seq already held is replaced, unless the held one
- * is a tombstone: a delete never comes back), keep the newest KEEP_MESSAGES. */
-export function mergeMessages(held: readonly ChatMessage[], incoming: readonly ChatMessage[]): ChatMessage[] {
+const asTombstone = (m: ChatMessage): ChatMessage => ({ ...m, body: "", deleted: true });
+
+/** Fold messages into what is held by seq. A seq already held is replaced, except a
+ * tombstone never comes back, and a message whose id is a known deletion arrives as
+ * a tombstone (never with its body). Returns every row (unsliced) and the ids now
+ * known deleted. */
+function fold(
+  held: readonly ChatMessage[],
+  tombstones: readonly string[],
+  incoming: readonly ChatMessage[],
+): { all: ChatMessage[]; tombstones: string[] } {
+  const dead = new Set(tombstones);
   const bySeq = new Map<number, ChatMessage>();
-  for (const m of held) bySeq.set(m.seq, m);
+  for (const m of held) bySeq.set(m.seq, dead.has(m.id) && !m.deleted ? asTombstone(m) : m);
   for (const raw of incoming) {
-    const m = normalizeMessage(raw);
+    let m = normalizeMessage(raw);
     if (!m) continue;
+    if (m.deleted) dead.add(m.id);
+    else if (dead.has(m.id)) m = asTombstone(m);
     const old = bySeq.get(m.seq);
     if (old?.deleted && !m.deleted) continue;
     bySeq.set(m.seq, m);
   }
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-KEEP_MESSAGES);
+  return {
+    all: [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+    tombstones: [...dead].slice(-KEEP_TOMBSTONES),
+  };
 }
 
+/** The cursor moved forward over every seq that is held back to back. */
+function advance(all: readonly ChatMessage[], from: number): number {
+  const seqs = new Set(all.map((m) => m.seq));
+  let s = from;
+  while (seqs.has(s + 1)) s += 1;
+  return s;
+}
+
+/** Merge messages in by seq (a seq already held is replaced, unless the held one
+ * is a tombstone: a delete never comes back), keep the newest KEEP_MESSAGES. */
+export function mergeMessages(
+  held: readonly ChatMessage[],
+  incoming: readonly ChatMessage[],
+  tombstones: readonly string[] = [],
+): ChatMessage[] {
+  return fold(held, tombstones, incoming).all.slice(-KEEP_MESSAGES);
+}
+
+function withMessages(view: ChatView, incoming: readonly ChatMessage[]): ChatView {
+  const f = fold(view.messages, view.tombstones, incoming);
+  // the cursor moves over the full run first, then the newest KEEP_MESSAGES are kept
+  const lastSeq = advance(f.all, view.lastSeq);
+  return { ...view, messages: f.all.slice(-KEEP_MESSAGES), lastSeq, tombstones: f.tombstones };
+}
+
+/** Mark one message deleted (a `room.message_deleted` event, or this client's own
+ * delete). The id is remembered even when the message is not in memory. */
+export function chatWithDeleted(view: ChatView, id: string): ChatView {
+  const known = view.tombstones.includes(id);
+  const hit = view.messages.some((m) => m.id === id && !m.deleted);
+  if (known && !hit) return view;
+  return {
+    ...view,
+    messages: hit ? view.messages.map((m) => (m.id === id ? asTombstone(m) : m)) : view.messages,
+    tombstones: known ? view.tombstones : [...view.tombstones, id].slice(-KEEP_TOMBSTONES),
+  };
+}
+
+/** A snapshot (join, create, `GET /{id}`, `GET /current`) carries the newest 50
+ * messages with their current deleted state. For the same room it is the truth for
+ * that window, and it also says nothing about older held messages, which could have
+ * been deleted while the stream was down: those are dropped, not trusted. Messages
+ * newer than the snapshot (an event that overtook it) are kept. */
 export function chatFromSnapshot(roomId: string, chat: { messages: ChatMessage[]; last_seq: number } | undefined, prev: ChatView): ChatView {
   const same = prev.roomId === roomId;
   if (!chat) return same ? prev : { ...EMPTY_CHAT, roomId };
-  const base = same ? prev.messages : [];
+  const incoming = chat.messages ?? [];
+  const last = Number(chat.last_seq) || 0;
+  const seqs = incoming.filter((m) => m && Number.isInteger(m.seq) && m.seq >= 1).map((m) => m.seq);
+  const first = seqs.length ? Math.min(...seqs) : last + 1;
+  const base = same ? prev.messages.filter((m) => m.seq >= first) : [];
+  const f = fold(base, same ? prev.tombstones : [], incoming);
+  const lastSeq = advance(f.all, Math.max(same ? prev.lastSeq : 0, last));
   return {
     roomId,
-    messages: mergeMessages(base, chat.messages ?? []),
-    lastSeq: Math.max(same ? prev.lastSeq : 0, Number(chat.last_seq) || 0),
+    messages: f.all.slice(-KEEP_MESSAGES),
+    lastSeq,
     reactions: same ? prev.reactions : [],
+    tombstones: f.tombstones,
   };
 }
 
 export function chatWithPage(view: ChatView, roomId: string, page: { items: ChatMessage[]; last_seq: number }): ChatView {
   if (view.roomId !== roomId) return view;
-  const messages = mergeMessages(view.messages, page.items ?? []);
-  const top = messages.length ? messages[messages.length - 1].seq : 0;
-  return { ...view, messages, lastSeq: Math.max(view.lastSeq, top, Number(page.last_seq) || 0) };
+  return withMessages(view, page.items ?? []);
 }
 
 export type ChatEffect = "none" | "fetch";
 
-/** One chat event in. A message whose seq skips past lastSeq + 1 means this
- * client missed something (a reconnect): it is kept and the caller fetches the
- * gap (`after_seq` = the lastSeq before the event). */
+/** One chat event in. A message past a hole (its seq is beyond the contiguous
+ * cursor + 1) is kept and the caller fetches from the cursor (`afterSeq`) until the
+ * hole is closed. */
 export function reduceChatEvent(
   view: ChatView,
   ev: { type: string; data: unknown },
@@ -177,17 +248,13 @@ export function reduceChatEvent(
     case "room.message": {
       const m = normalizeMessage(d as unknown as ChatMessage);
       if (!m) return none;
-      const gap = m.seq > view.lastSeq + 1;
-      return {
-        view: { ...view, messages: mergeMessages(view.messages, [m]), lastSeq: Math.max(view.lastSeq, m.seq) },
-        effect: gap ? "fetch" : "none",
-        afterSeq: view.lastSeq,
-      };
+      const next = withMessages(view, [m]);
+      return { view: next, effect: next.lastSeq < m.seq ? "fetch" : "none", afterSeq: next.lastSeq };
     }
     case "room.message_deleted": {
-      const id = d.id;
-      const messages = view.messages.map((m) => (m.id === id ? { ...m, body: "", deleted: true } : m));
-      return { view: { ...view, messages }, effect: "none", afterSeq: view.lastSeq };
+      if (typeof d.id !== "string") return none;
+      const next = chatWithDeleted(view, d.id);
+      return { view: next, effect: "none", afterSeq: view.lastSeq };
     }
     case "room.reaction": {
       if (!isReactionId(d.emoji_id) || typeof d.user_id !== "string") return none;

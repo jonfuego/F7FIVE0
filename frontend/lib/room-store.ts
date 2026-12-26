@@ -19,7 +19,7 @@ import {
   type RoomView,
   type SyncReport,
 } from "./rooms.ts";
-import { chatErrorLabel, chatWithPage, checkBody, pruneReactions, type ReactionId } from "./room-chat.ts";
+import { chatErrorLabel, chatWithDeleted, chatWithPage, checkBody, pruneReactions, type ReactionId } from "./room-chat.ts";
 import { estimateOffset, smoothOffset, type OffsetSample } from "./room-sync.ts";
 
 export type RoomStoreState = {
@@ -135,24 +135,47 @@ export function createRoomStore(deps: RoomStoreDeps) {
     await Promise.all([refreshSnapshot(), refreshInvites()]);
   }
 
-  async function fetchChat(afterSeq: number): Promise<void> {
-    const id = state.view.snapshot?.room.id;
-    if (!id) return;
+  // Gap recovery: pages of 100 after the contiguous cursor, one drain at a time. A
+  // request that comes in while one runs only asks it to go round again, so the
+  // cursor never moves past a hole and a failed page is retried from where it stopped.
+  let chatFetching = false;
+  let chatAgain = false;
+  const CHAT_PAGE = 100;
+  const CHAT_MAX_PAGES = 200;
+  async function fetchChat(): Promise<void> {
+    if (chatFetching) {
+      chatAgain = true;
+      return;
+    }
+    chatFetching = true;
     try {
-      const page = await deps.api.messages(id, afterSeq, 100);
-      setView({ ...state.view, chat: chatWithPage(state.view.chat, id, page) });
+      do {
+        chatAgain = false;
+        const id = state.view.snapshot?.room.id;
+        if (!id) return;
+        for (let i = 0; i < CHAT_MAX_PAGES; i++) {
+          const cursor = state.view.chat.lastSeq;
+          const page = await deps.api.messages(id, cursor, CHAT_PAGE);
+          if (state.view.snapshot?.room.id !== id) return;
+          setView({ ...state.view, chat: chatWithPage(state.view.chat, id, page) });
+          const now = state.view.chat.lastSeq;
+          if (page.items.length < CHAT_PAGE || now <= cursor || now >= page.last_seq) break;
+        }
+      } while (chatAgain);
     } catch {
-      /* the next snapshot or gap fetch fills it */
+      /* the cursor stayed where the last page ended; the next event or snapshot resumes there */
+    } finally {
+      chatFetching = false;
     }
   }
 
   function onEvent(ev: LiveEvent): void {
-    const { view, effect, afterSeq } = reduceEvent(state.view, ev, deps.now());
+    const { view, effect } = reduceEvent(state.view, ev, deps.now());
     if (view !== state.view) setView(view);
     if (ev.type === "hub.hello") void measureOffset(4);
     if (effect === "snapshot") void refreshAll();
     else if (effect === "invites") void refreshInvites();
-    else if (effect === "chat") void fetchChat(afterSeq ?? 0);
+    else if (effect === "chat") void fetchChat();
   }
 
   async function act<T>(fn: () => Promise<T>): Promise<T | null> {
@@ -296,6 +319,7 @@ export function createRoomStore(deps: RoomStoreDeps) {
         const msg = await deps.api.sendMessage(id, check.body);
         setView({ ...state.view, chat: chatWithPage(state.view.chat, id, { items: [msg], last_seq: msg.seq }) });
         set({ chatError: null });
+        if (state.view.chat.lastSeq < msg.seq) void fetchChat();     // the reply sits past a hole
         return true;
       } catch (err) {
         const e = err instanceof ApiError ? err : null;
@@ -308,8 +332,7 @@ export function createRoomStore(deps: RoomStoreDeps) {
       if (!id) return;
       try {
         await deps.api.deleteMessage(id, messageId);
-        const messages = state.view.chat.messages.map((m) => (m.id === messageId ? { ...m, body: "", deleted: true } : m));
-        setView({ ...state.view, chat: { ...state.view.chat, messages } });
+        setView({ ...state.view, chat: chatWithDeleted(state.view.chat, messageId) });
       } catch (err) {
         const e = err instanceof ApiError ? err : null;
         set({ chatError: chatErrorLabel(e?.detail, e?.status) });

@@ -13,6 +13,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   BODY_MAX_CHARS,
   checkBody,
+  chatFromSnapshot,
+  chatWithPage,
   cleanBody,
   EMPTY_CHAT,
   KEEP_MESSAGES,
@@ -24,6 +26,7 @@ import {
   type ChatMessage,
   type ChatView,
 } from "./room-chat.ts";
+import * as Rooms from "./rooms.ts";
 import { createRoomsApi, EMPTY_VIEW, reduceEvent, withSnapshot, type Http, type RoomSnapshot } from "./rooms.ts";
 import { createRoomStore, type RoomStoreDeps } from "./room-store.ts";
 import { ApiError } from "./client-api.ts";
@@ -57,7 +60,7 @@ const msg = (seq: number, over: Partial<ChatMessage> = {}): ChatMessage => ({
   created_at: null, deleted: false, ...over,
 });
 const chat = (messages: ChatMessage[] = [], lastSeq = messages.at(-1)?.seq ?? 0): ChatView => ({
-  roomId: "r1", messages, lastSeq, reactions: [],
+  roomId: "r1", messages, lastSeq, reactions: [], tombstones: [],
 });
 
 test("a message in order is appended with no fetch; a gap asks for the missing seqs", () => {
@@ -67,7 +70,8 @@ test("a message in order is appended with no fetch; a gap asks for the missing s
   out = reduceChatEvent(out.view, { type: "room.message", data: msg(7) }, 0);
   assert.equal(out.effect, "fetch");
   assert.equal(out.afterSeq, 3);
-  assert.equal(out.view.lastSeq, 7);
+  assert.equal(out.view.lastSeq, 3);                       // the cursor stays below the hole
+  assert.deepEqual(out.view.messages.map((m) => m.seq), [1, 2, 3, 7]);
 });
 
 test("a repeated seq replaces, a tombstone never comes back, other rooms are ignored", () => {
@@ -137,13 +141,18 @@ test("withSnapshot: a snapshot with chat seeds it, a command reply keeps it, lea
 });
 
 // ---- the store ----------------------------------------------------------------------------------------
-function kit(post: (path: string, body?: unknown) => unknown) {
+function kit(
+  post: (path: string, body?: unknown) => unknown,
+  opts: { messages?: (path: string) => unknown; current?: () => unknown } = {},
+) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const http: Http = {
     get: async <T,>(path: string) => {
       calls.push({ method: "GET", path });
-      if (path === "/api/rooms/current") return snap({ messages: [msg(1)], last_seq: 1 }) as T;
-      if (path.startsWith("/api/rooms/r1/messages")) return { items: [msg(2), msg(3)], last_seq: 3 } as T;
+      if (path === "/api/rooms/current") return (opts.current ? opts.current() : snap({ messages: [msg(1)], last_seq: 1 })) as T;
+      if (path.startsWith("/api/rooms/r1/messages")) {
+        return (opts.messages ? opts.messages(path) : { items: [msg(2), msg(3)], last_seq: 3 }) as T;
+      }
       return { count: 0, items: [] } as T;
     },
     post: async <T,>(path: string, body?: unknown) => (calls.push({ method: "POST", path, body }), post(path, body) as T),
@@ -208,6 +217,185 @@ test("store: a seq gap fetches after the last seen seq; delete and react hit the
   assert.equal(k.store.getState().view.chat.messages[0].deleted, true);
   await k.store.react("clap");
   assert.ok(k.calls.some((c) => c.path === "/api/rooms/r1/reactions" && (c.body as { emoji_id: string }).emoji_id === "clap"));
+});
+
+// ---- Fix round 1: tombstones survive out-of-order responses and reconnects; gaps drain ------------------
+const secret = (seq: number) => msg(seq, { body: `secret-${seq}` });
+
+test("a delete that arrives before a stale page is not undone by the page", () => {
+  let v = chatFromSnapshot("r1", { messages: [msg(1)], last_seq: 1 }, EMPTY_CHAT);
+  v = reduceChatEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+  v = chatWithPage(v, "r1", { items: [secret(2)], last_seq: 2 });        // the in-flight page lands later
+  const m2 = v.messages.find((m) => m.seq === 2);
+  assert.deepEqual([m2?.deleted, m2?.body], [true, ""]);
+  assert.ok(!JSON.stringify(v).includes("secret-2"));
+});
+
+test("a delete that arrives before the message event is not undone by it either", () => {
+  let v = chat([msg(1)]);
+  v = reduceChatEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+  v = reduceChatEvent(v, { type: "room.message", data: secret(2) }, 0).view;
+  assert.deepEqual([v.messages[1].deleted, v.messages[1].body], [true, ""]);
+  assert.ok(!JSON.stringify(v).includes("secret-2"));
+});
+
+test("store: a delete event that lands before the send reply wins over the reply", async () => {
+  let release!: (v: unknown) => void;
+  const k = kit(() => new Promise((r) => { release = r; }));
+  k.store.start();
+  await tick();
+  const sent = k.store.sendMessage("secret-2");
+  await tick();
+  k.emit("room.message_deleted", { room_id: "r1", id: "m2", seq: 2 });
+  release(secret(2));
+  assert.equal(await sent, true);
+  const m2 = k.store.getState().view.chat.messages.find((m) => m.seq === 2);
+  assert.deepEqual([m2?.deleted, m2?.body], [true, ""]);
+  assert.ok(!JSON.stringify(k.store.getState().view.chat).includes("secret-2"));
+});
+
+test("store: a delete event that lands before a gap page wins over the page", async () => {
+  const k = kit(() => undefined, { messages: () => ({ items: [secret(2), secret(3)], last_seq: 3 }) });
+  k.store.start();
+  await tick();
+  k.emit("room.message_deleted", { room_id: "r1", id: "m2", seq: 2 });
+  k.emit("room.message", secret(3));                       // gap: seq 2 is missing, the page fills it
+  await tick();
+  const held = k.store.getState().view.chat.messages;
+  assert.deepEqual(held.map((m) => [m.seq, m.deleted]), [[1, false], [2, true], [3, false]]);
+  assert.equal(held[1].body, "");
+});
+
+test("a reconnect snapshot of the newest 50 does not keep an older message that was deleted meanwhile", () => {
+  const first50 = Array.from({ length: 50 }, (_, i) => secret(i + 1));
+  let v = chatFromSnapshot("r1", { messages: first50, last_seq: 50 }, EMPTY_CHAT);
+  // while the stream was down: message 1 was deleted and 50 more were sent; the snapshot is 51..100
+  const next50 = Array.from({ length: 50 }, (_, i) => secret(i + 51));
+  v = chatFromSnapshot("r1", { messages: next50, last_seq: 100 }, v);
+  assert.equal(v.messages.find((m) => m.seq === 1), undefined);
+  assert.ok(!JSON.stringify(v.messages.filter((m) => m.seq < 51)).includes("secret-"));
+  assert.deepEqual([v.messages[0].seq, v.messages.at(-1)?.seq, v.lastSeq], [51, 100, 100]);
+});
+
+test("a reconnect snapshot is the truth inside its window, and keeps a newer event that overtook it", () => {
+  const held = Array.from({ length: 60 }, (_, i) => secret(i + 1));
+  let v = chatFromSnapshot("r1", { messages: held, last_seq: 60 }, EMPTY_CHAT);
+  v = reduceChatEvent(v, { type: "room.message", data: secret(61) }, 0).view;
+  // snapshot taken before 61 was sent: window 11..60, with message 55 deleted meanwhile
+  const win = Array.from({ length: 50 }, (_, i) => (i + 11 === 55 ? msg(55, { deleted: true, body: "" }) : secret(i + 11)));
+  v = chatFromSnapshot("r1", { messages: win, last_seq: 60 }, v);
+  assert.equal(v.messages.find((m) => m.seq === 55)?.deleted, true);
+  assert.equal(v.messages.find((m) => m.seq === 55)?.body, "");
+  assert.equal(v.messages.find((m) => m.seq === 10), undefined);
+  assert.equal(v.messages.find((m) => m.seq === 61)?.body, "secret-61");
+  assert.equal(v.lastSeq, 61);
+});
+
+test("withSnapshot keeps tombstones across a reconnect snapshot of the same room", () => {
+  let v = withSnapshot(EMPTY_VIEW, snap({ messages: [msg(1), msg(2)], last_seq: 2 }));
+  v = reduceEvent(v, { type: "room.message_deleted", data: { room_id: "r1", id: "m2", seq: 2 } }, 0).view;
+  v = withSnapshot(v, snap({ messages: [msg(1), secret(2)], last_seq: 2 }));          // a stale snapshot body
+  assert.deepEqual([v.chat.messages[1].deleted, v.chat.messages[1].body], [true, ""]);
+});
+
+// ---- gap recovery past one page ------------------------------------------------------------------------
+function serverRows(n: number): ChatMessage[] {
+  return Array.from({ length: n }, (_, i) => msg(i + 1));
+}
+function pager(rows: () => ChatMessage[], failOn?: () => boolean) {
+  const seen: string[] = [];
+  const fn = (path: string) => {
+    seen.push(path);
+    if (failOn?.()) throw new ApiError(500, null);
+    const q = new URL(path, "http://x").searchParams;
+    const after = Number(q.get("after_seq")), limit = Number(q.get("limit"));
+    const all = rows();
+    return { items: all.filter((m) => m.seq > after).slice(0, limit), last_seq: all.length };
+  };
+  return { fn, seen };
+}
+
+test("store: a gap of 249 messages is drained page by page, nothing in the middle is lost", async () => {
+  const p = pager(() => serverRows(250));
+  const k = kit(() => undefined, { messages: p.fn });
+  k.store.start();
+  await tick();
+  k.emit("room.message", msg(250));
+  await tick();
+  await tick();
+  assert.deepEqual(p.seen, [
+    "/api/rooms/r1/messages?after_seq=1&limit=100",
+    "/api/rooms/r1/messages?after_seq=101&limit=100",
+    "/api/rooms/r1/messages?after_seq=201&limit=100",
+  ]);
+  const c = k.store.getState().view.chat;
+  const seqs = c.messages.map((m) => m.seq);
+  assert.deepEqual(seqs, Array.from({ length: KEEP_MESSAGES }, (_, i) => 51 + i));   // newest 200, contiguous
+  assert.equal(c.lastSeq, 250);
+});
+
+test("store: a page that fails mid-gap leaves the cursor at the last contiguous seq, and the next event resumes there", async () => {
+  let n = 0;
+  let rows = 250;
+  const p = pager(() => serverRows(rows), () => ++n === 2);
+  const k = kit(() => undefined, { messages: p.fn });
+  k.store.start();
+  await tick();
+  k.emit("room.message", msg(250));
+  await tick();
+  await tick();
+  assert.equal(k.store.getState().view.chat.lastSeq, 101);        // page 1 landed (2..101), page 2 failed
+  rows = 251;
+  k.emit("room.message", msg(251));
+  await tick();
+  await tick();
+  assert.equal(p.seen[2], "/api/rooms/r1/messages?after_seq=101&limit=100");
+  const c = k.store.getState().view.chat;
+  assert.equal(c.lastSeq, 251);
+  const seqs = c.messages.map((m) => m.seq);
+  assert.deepEqual(seqs, Array.from({ length: seqs.length }, (_, i) => seqs[0] + i));
+  assert.equal(seqs.at(-1), 251);
+});
+
+test("store: our own send reply past a hole fetches the hole instead of skipping it", async () => {
+  const p = pager(() => serverRows(40));
+  const k = kit(() => msg(40), { messages: p.fn });
+  k.store.start();
+  await tick();
+  assert.equal(await k.store.sendMessage("hello"), true);
+  await tick();
+  assert.equal(p.seen[0], "/api/rooms/r1/messages?after_seq=1&limit=100");
+  const c = k.store.getState().view.chat;
+  assert.deepEqual(c.messages.map((m) => m.seq), Array.from({ length: 40 }, (_, i) => i + 1));
+  assert.equal(c.lastSeq, 40);
+});
+
+// ---- admin: every retained row is reachable, the delete confirm says permanent ------------------------------
+test("admin chat loads every page until exhausted, past 2,500 rows with tombstones counted", async () => {
+  const fetchAll = (Rooms as unknown as {
+    fetchAllMessages: (getPage: (afterSeq: number) => Promise<{ items: ChatMessage[]; last_seq: number }>) => Promise<ChatMessage[]>;
+  }).fetchAllMessages;
+  const rows: ChatMessage[] = Array.from({ length: 2650 }, (_, i) => (i % 3 === 0 ? msg(i + 1, { deleted: true, body: "" }) : msg(i + 1)));
+  let pages = 0;
+  const got = await fetchAll(async (after) => {
+    pages += 1;
+    return { items: rows.filter((m) => m.seq > after).slice(0, 100), last_seq: rows.length };
+  });
+  assert.equal(got.length, 2650);
+  assert.equal(pages, 27);
+  const late = got.find((m) => m.seq === 2640);
+  assert.equal(late?.id, "m2640");
+  // a page that never advances ends the load instead of looping
+  const stuck = await fetchAll(async () => ({ items: rows.slice(0, 100), last_seq: 9999 }));
+  assert.ok(stuck.length <= 100);
+});
+
+test("the admin page uses the paged loader (no fixed page cap) and a permanent-delete confirm", () => {
+  const src = readFileSync(new URL("../app/admin/rooms/page.tsx", import.meta.url), "utf8");
+  assert.ok(src.includes("fetchAllMessages("), "admin page must load every page");
+  assert.equal(/i < 25/.test(src), false);
+  assert.ok(src.includes('"Permanently delete this room and all its chat? This cannot be undone."'));
+  assert.equal(src.includes('"Delete this room and its chat?"'), false);
 });
 
 // ---- render: payloads are text ----------------------------------------------------------------------

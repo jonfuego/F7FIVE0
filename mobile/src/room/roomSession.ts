@@ -21,7 +21,10 @@ import {
   type SyncReport,
   type ChatPage,
 } from "./rooms";
-import { chatErrorLabel, chatWithPage, checkBody, pruneReactions, type ChatMessage, type ReactionId } from "./roomChat";
+import { chatErrorLabel, chatWithDeleted, chatWithPage, checkBody, pruneReactions, type ChatMessage, type ReactionId } from "./roomChat";
+
+const CHAT_PAGE = 100;
+const CHAT_MAX_PAGES = 200;
 
 /** How long in the background before the stream is closed (the server's `away` window). */
 export const AWAY_AFTER_MS = 30_000;
@@ -121,29 +124,49 @@ export class RoomSession {
   /** One live event (RoomProvider passes every event from the client). */
   handleEvent(ev: Pick<LiveEvent, "type" | "data">): void {
     if (!this.started) return;
-    const { view, effect, afterSeq } = reduceEvent(this.st.view, ev, this.now());
+    const { view, effect } = reduceEvent(this.st.view, ev, this.now());
     if (view !== this.st.view) this.set({ view });
     // The stream (re)opened: anything may have changed while it was down.
     if (ev.type === "hub.hello") void this.refreshInvites();
     if (effect === "snapshot") void this.refreshSnapshot();
     else if (effect === "invites") void this.refreshInvites();
-    else if (effect === "chat") void this.fetchChat(afterSeq ?? 0);
+    else if (effect === "chat") void this.fetchChat();
   }
 
   private now(): number {
     return this.d.now ? this.d.now() : Date.now();
   }
 
-  /** Messages after `afterSeq` (a seq gap after a reconnect). */
-  async fetchChat(afterSeq: number): Promise<void> {
-    const id = this.st.view.snapshot?.room.id;
-    if (!id) return;
+  private chatFetching = false;
+  private chatAgain = false;
+
+  /** Gap recovery: pages of 100 after the contiguous cursor, one drain at a time. A
+   * request that arrives while one runs only asks it to go round again; the cursor never
+   * moves past a hole and a failed page is retried from where it stopped. */
+  async fetchChat(): Promise<void> {
+    if (this.chatFetching) {
+      this.chatAgain = true;
+      return;
+    }
+    this.chatFetching = true;
     try {
-      const page = await this.d.client.rooms.messages(id, afterSeq, 100);
-      if (!this.started) return;
-      this.set({ view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, page) } });
+      do {
+        this.chatAgain = false;
+        const id = this.st.view.snapshot?.room.id;
+        if (!id) return;
+        for (let i = 0; i < CHAT_MAX_PAGES; i++) {
+          const cursor = this.st.view.chat.lastSeq;
+          const page = await this.d.client.rooms.messages(id, cursor, CHAT_PAGE);
+          if (!this.started || this.st.view.snapshot?.room.id !== id) return;
+          this.set({ view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, page) } });
+          const now = this.st.view.chat.lastSeq;
+          if (page.items.length < CHAT_PAGE || now <= cursor || now >= page.last_seq) break;
+        }
+      } while (this.chatAgain);
     } catch {
-      // the next snapshot or gap fills it
+      // the cursor stayed where the last page ended; the next event or snapshot resumes there
+    } finally {
+      this.chatFetching = false;
     }
   }
 
@@ -162,6 +185,7 @@ export class RoomSession {
         view: { ...this.st.view, chat: chatWithPage(this.st.view.chat, id, { items: [msg], last_seq: msg.seq }) },
         chatError: null,
       });
+      if (this.st.view.chat.lastSeq < msg.seq) void this.fetchChat();   // the reply sits past a hole
       return true;
     } catch (e) {
       this.set({ chatError: chatErrorLabel(errDetail(e), (e as { status?: number } | null)?.status) });
@@ -174,9 +198,7 @@ export class RoomSession {
     if (!id) return;
     try {
       await this.d.client.rooms.deleteMessage(id, messageId);
-      const chat = this.st.view.chat;
-      const messages = chat.messages.map((m) => (m.id === messageId ? { ...m, body: "", deleted: true } : m));
-      this.set({ view: { ...this.st.view, chat: { ...chat, messages } } });
+      this.set({ view: { ...this.st.view, chat: chatWithDeleted(this.st.view.chat, messageId) } });
     } catch (e) {
       this.set({ chatError: chatErrorLabel(errDetail(e), (e as { status?: number } | null)?.status) });
     }
