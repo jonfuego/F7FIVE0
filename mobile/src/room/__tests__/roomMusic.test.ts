@@ -326,6 +326,31 @@ describe("room music engine", () => {
     expect(r.reports[r.reports.length - 1]).toEqual({ state: "ready", has_player: false });
   });
 
+  /** JS is frozen in the background (no timer fires, the clock still moves) and the native player is
+   * 6 s behind the room when the app comes back. Returns the position error right after the foreground. */
+  async function foregroundError(mutantNoForeground: boolean): Promise<number> {
+    const r = rig();
+    r.engine.start(stateAt({ anchor_server_ms: r.start, handover_at_ms: r.at }), q("A", "B"));
+    await r.engine.idle();
+    await r.clock.advance(20_000, async () => {
+      r.player.step();
+      await r.engine.idle();
+    });
+    r.clock.t += 30_000;                       // background: time passes, no timer runs
+    r.player.base -= 6;                        // the native player lagged while the process was throttled
+    if (!mutantNoForeground) r.engine.appState("active");
+    await r.engine.idle();
+    return Math.abs((await r.player.position()) - (r.clock.t - r.start) / 1000);
+  }
+
+  it("coming back to the foreground re-applies the room's state at once (the drifted player is brought back)", async () => {
+    expect(await foregroundError(false)).toBeLessThan(1);
+  });
+
+  it("mutant: with no foreground handling the player is still 6 s off right after the foreground", async () => {
+    expect(await foregroundError(true)).toBeGreaterThan(5);
+  });
+
   it("mutant: an engine that never tops up the native queue fails the handover scenario", async () => {
     const r = rig({ mutantNoTopUp: true });
     await runThrough(r);
