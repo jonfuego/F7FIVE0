@@ -69,6 +69,9 @@ function harness(Session: typeof RoomSession = RoomSession) {
       },
       deleteMessage: async () => undefined,
       react: async () => undefined,
+      queueAdd: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
+      queueRemove: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
+      queueMove: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
     },
   };
   const s = new Session({

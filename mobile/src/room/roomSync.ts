@@ -16,6 +16,10 @@ export const NUDGE_MAX = 1.05;
 export const BUFFERING_DEBOUNCE_MS = 400;
 export const CATCHUP_QUIET_MS = 1000;
 export const TRANSITION_QUIET_MS = 5000;
+/** Music rooms: the rate nudge is limited to +/-2 % (spec A4.2). */
+export const MUSIC_NUDGE_LIMIT = 0.02;
+/** Music rooms: the next track is requested and buffered from this long before the handover. */
+export const PRELOAD_LEAD_MS = 10_000;
 
 // ---- clock and position -----------------------------------------------------------
 
@@ -59,6 +63,8 @@ export type DriftCtx = {
   nudging: boolean;
   /** Inside the 3 s after a hard seek: no correction at all. */
   inGrace: boolean;
+  /** How far the rate may leave 1 (default 0.05; a music room passes MUSIC_NUDGE_LIMIT). */
+  nudgeLimit?: number;
 };
 
 export type DriftAction =
@@ -77,8 +83,40 @@ export function driftAction(driftMs: number, ctx: DriftCtx): DriftAction {
   } else if (mag < DEAD_ZONE_MS) {
     return { kind: "none" };
   }
-  const rate = Math.min(NUDGE_MAX, Math.max(NUDGE_MIN, 1 - driftMs / 1000 / 5));
+  const lim = ctx.nudgeLimit ?? NUDGE_MAX - 1;
+  const rate = Math.min(1 + lim, Math.max(1 - lim, 1 - driftMs / 1000 / 5));
   return { kind: "rate", rate };
+}
+
+// ---- music handover (spec A4.2) -------------------------------------------------------
+
+export type HandoverState = RoomClockState & {
+  /** The playing item's length. */
+  durationMs: number;
+  /** A hold is on: the room is waiting for a member. */
+  held: boolean;
+};
+
+/** The server time at which a music room moves to its next item, or null. Mirror of the
+ * server's `room_clock.handover_at`, checked against `handover_at` in the shared vectors:
+ * `anchor_server_ms + (duration - anchor_pos)`, only while playing, not held, with a next
+ * item and a known duration. A pause, a hold or an emptied queue cancel it. */
+export function handoverAt(state: HandoverState, hasNext: boolean): number | null {
+  if (!hasNext || !state.playing || state.held || state.durationMs <= 0) return null;
+  return state.anchor_server_ms + Math.max(0, state.durationMs - state.anchor_pos_ms);
+}
+
+/** The state the room reaches at the boundary: the next item from 0, playing, anchored at
+ * the boundary itself (never at `nowMs`). Null when the handover is not due. */
+export function applyHandover(
+  state: HandoverState & { rev: number },
+  hasNext: boolean,
+  nextDurationMs: number,
+  nowMs: number,
+): (HandoverState & { rev: number }) | null {
+  const at = handoverAt(state, hasNext);
+  if (at === null || nowMs < at) return null;
+  return { ...state, rev: state.rev + 1, playing: true, anchor_pos_ms: 0, anchor_server_ms: at, durationMs: nextDurationMs, held: false };
 }
 
 /** The correction loop never runs while paused, held, buffering or without a

@@ -61,7 +61,7 @@ export function memberActions(
 
 /** The watch page follows the room: where it should be, or null if it is fine. */
 export function routeForRoom(snapshot: RoomSnapshot | null, currentMediaFileId: string | undefined): string | null {
-  if (!snapshot || snapshot.room.state !== "open") return null;
+  if (!snapshot || snapshot.room.state !== "open" || snapshot.room.media_kind === "track") return null;
   const target = snapshot.state.media_file_id;
   if (!target || target === currentMediaFileId) return null;
   return `/watch/${target}?room=${snapshot.room.id}`;
@@ -69,5 +69,34 @@ export function routeForRoom(snapshot: RoomSnapshot | null, currentMediaFileId: 
 
 /** Entry points show "Watch together" only for kinds a room supports, when rooms are on. */
 export function canOfferWatchTogether(enabled: boolean, kind: string | null | undefined): boolean {
-  return enabled && (kind === "movie" || kind === "episode" || kind === "music_video");
+  return enabled && (kind === "movie" || kind === "episode" || kind === "music_video" || kind === "track");
+}
+
+/** A music room (Range E): its audio is driven by the room music layer, not a watch screen. */
+export function isMusicRoom(snapshot: { room: { media_kind: string } } | null | undefined): boolean {
+  return snapshot?.room.media_kind === "track";
+}
+
+/** Where a joined room's player lives: nowhere to navigate for music (the layer plays it in place). */
+export function roomWatchPath(snapshot: RoomSnapshot): string | null {
+  if (isMusicRoom(snapshot) || !snapshot.state.media_file_id) return null;
+  return `/watch/${snapshot.state.media_file_id}`;
+}
+
+/** Who may change the queue: whoever controls the room. Everyone else sees it read-only. */
+export function canEditQueue(snapshot: RoomSnapshot | null): boolean {
+  return !!snapshot && isMusicRoom(snapshot) && snapshot.me.has_control;
+}
+
+/** What the queue sheet offers for one row: the playing row can be removed (that advances) only when
+ * something follows it and never moves; upcoming rows move within the upcoming part and can be removed. */
+export function queueRowActions(
+  queue: readonly { current: boolean }[],
+  index: number,
+  editable: boolean,
+): { canRemove: boolean; canMoveUp: boolean; canMoveDown: boolean } {
+  if (!editable || index < 0 || index >= queue.length) return { canRemove: false, canMoveUp: false, canMoveDown: false };
+  if (queue[index].current) return { canRemove: queue.length > 1, canMoveUp: false, canMoveDown: false };
+  const firstUpcoming = queue.findIndex((q) => q.current) + 1;       // no playing row: 0
+  return { canRemove: true, canMoveUp: index > firstUpcoming, canMoveDown: index < queue.length - 1 };
 }

@@ -214,7 +214,8 @@ export class RoomAudioEngine {
     if (st === null || this.cur === null) return;
     const nextId = st.next_media_file_id ?? null;
     const at = st.handover_at_ms ?? null;
-    if (nextId === null || at === null) return;
+    // Handed over for this boundary: the state is still the old one until the server's `load`.
+    if (nextId === null || at === null || this.handoverFor === at) return;
     const now = this.d.serverNow();
     const idle = this.idleSlot();
     if (now >= at - (this.d.preloadLeadMs ?? PRELOAD_LEAD_MS) && idle.id !== nextId) this.loadInto(idle, nextId);

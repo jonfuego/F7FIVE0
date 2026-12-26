@@ -10,6 +10,7 @@ import { useDownloads } from "@/download/DownloadProvider";
 import { songEntries } from "@/download/entries";
 import { artistRadioId, artistRadioNotice, startArtistRadio } from "@/player/artistRadio";
 import { usePlayer } from "@/player/PlayerProvider";
+import { WatchTogetherButton } from "@/room/WatchTogetherButton";
 import { useApi } from "@/state/auth";
 import { colors, fonts, MIN_TOUCH, spacing, typography } from "@/state/theme";
 import { AlbumTileMenu } from "@/ui/AlbumTileMenu";
@@ -134,6 +135,11 @@ export default function AlbumDetailScreen(): React.ReactElement {
                     )}
                     <Text style={styles.shuffleText}>Shuffle</Text>
                   </Pressable>
+                  <WatchTogetherButton
+                    mediaFileId={songs[0]?.media_files[0]?.id ?? ""}
+                    mediaFileIds={songs.map((s) => s.media_files[0]?.id).filter((id): id is string => !!id)}
+                    compact
+                  />
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Album options"

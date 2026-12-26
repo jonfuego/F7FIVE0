@@ -42,6 +42,28 @@ export type RoomStateData = {
   cmd: string | null;
   by_user_id: string | null;
   server_ms: number;
+  /** Music rooms (Range E): the next playable queue item and the server time at which the
+   * room moves to it (null while paused, held or with nothing queued). */
+  next_media_file_id?: string | null;
+  handover_at_ms?: number | null;
+};
+
+/** One entry of a music room's queue. The playing track is an item too (`current`). */
+export type QueueItem = {
+  id: string;
+  media_file_id: string | null;
+  title: string;
+  duration_ms: number;
+  added_by: string | null;
+  current: boolean;
+};
+
+/** What the queue routes answer and the `room.queue` event carries. */
+export type QueueData = {
+  queue: QueueItem[];
+  queue_rev: number;
+  next_media_file_id: string | null;
+  handover_at_ms: number | null;
 };
 
 export type RoomInfo = {
@@ -60,6 +82,9 @@ export type RoomSnapshot = {
   state: RoomStateData;
   members: RoomMember[];
   me: { user_id: string; is_host: boolean; has_control: boolean };
+  /** Music rooms: the queue and its revision (empty and 0 in a video room). */
+  queue?: QueueItem[];
+  queue_rev?: number;
   /** Reads, create and join carry the last 50 messages; command replies do not. */
   chat?: { messages: ChatMessage[]; last_seq: number };
 };
@@ -91,12 +116,22 @@ export function normalizeMember(m: RoomMember): RoomMember {
   return { ...m, display_name: cleanName(m.display_name) };
 }
 
+export function normalizeQueueItem(i: QueueItem): QueueItem {
+  return { ...i, title: cleanTitle(i.title) };
+}
+
 export function normalizeSnapshot(s: RoomSnapshot): RoomSnapshot {
   return {
     ...s,
     room: { ...s.room, title: cleanTitle(s.room.title) },
     members: s.members.map(normalizeMember),
+    queue: (s.queue ?? []).map(normalizeQueueItem),
+    queue_rev: s.queue_rev ?? 0,
   };
+}
+
+export function normalizeQueueData(q: QueueData): QueueData {
+  return { ...q, queue: (q.queue ?? []).map(normalizeQueueItem) };
 }
 
 export function normalizeInvite(i: RoomInvite): RoomInvite {
@@ -174,6 +209,18 @@ export function createRoomsApi(http: Http) {
       if (type === "seek" && posMs !== undefined) body.pos_ms = Math.round(posMs);
       return normalizeSnapshot(await http.post<RoomSnapshot>(`${r(id)}/commands`, body));
     },
+    /** Music rooms: add tracks (at most 50 a call), remove or move an item. Controllers only. */
+    async queueAdd(id: string, mediaFileIds: string[]): Promise<QueueData> {
+      return normalizeQueueData(await http.post<QueueData>(`${r(id)}/queue`, { media_file_ids: mediaFileIds }));
+    },
+    async queueRemove(id: string, itemId: string): Promise<QueueData> {
+      return normalizeQueueData(await http.del<QueueData>(`${r(id)}/queue/${encodeURIComponent(itemId)}`));
+    },
+    async queueMove(id: string, itemId: string, toIndex: number): Promise<QueueData> {
+      return normalizeQueueData(
+        await http.patch<QueueData>(`${r(id)}/queue/${encodeURIComponent(itemId)}`, { to_index: Math.max(0, Math.floor(toIndex)) }),
+      );
+    },
     async sync(id: string, report: SyncReport) {
       await http.post<unknown>(`${r(id)}/sync`, report);
     },
@@ -247,6 +294,12 @@ export function reduceEvent(
         effect: "none",
       };
     }
+    case "room.queue": {
+      if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
+      const q = d as unknown as QueueData;
+      if (typeof q.queue_rev !== "number" || q.queue_rev <= (snap.queue_rev ?? 0)) return { view, effect: "none" };
+      return { view: withQueue(view, q), effect: "none" };
+    }
     case "room.members": {
       if (!snap || d.room_id !== snap.room.id) return { view, effect: "none" };
       const members = (d.members as RoomMember[]).map(normalizeMember);
@@ -310,6 +363,23 @@ export function withSnapshot(view: RoomView, snapshot: RoomSnapshot | null): Roo
   const { chat: _dropped, ...rest } = snapshot;
   void _dropped;
   return { ...view, snapshot: rest, lastRev: snapshot.state.rev, invites, chat };
+}
+
+/** Apply a queue (a `room.queue` event or a queue route's reply). The whole list comes with
+ * it, so nothing needs fetching; an older revision than the one held is ignored. */
+export function withQueue(view: RoomView, q: QueueData): RoomView {
+  const snap = view.snapshot;
+  if (!snap || q.queue_rev < (snap.queue_rev ?? 0)) return view;
+  const n = normalizeQueueData(q);
+  return {
+    ...view,
+    snapshot: {
+      ...snap,
+      queue: n.queue,
+      queue_rev: n.queue_rev,
+      state: { ...snap.state, next_media_file_id: n.next_media_file_id, handover_at_ms: n.handover_at_ms },
+    },
+  };
 }
 
 export function withInvites(view: RoomView, invites: RoomInvite[]): RoomView {

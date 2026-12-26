@@ -100,6 +100,9 @@ function harness(
       sendMessage: async (_id, body) => (calls.push(`send ${body}`), send(body)),
       deleteMessage: async (_id, mid) => void calls.push(`delete ${mid}`),
       react: async (_id, e) => void calls.push(`react ${e}`),
+      queueAdd: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
+      queueRemove: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
+      queueMove: async () => ({ queue: [], queue_rev: 0, next_media_file_id: null, handover_at_ms: null }),
     },
   };
   const s = new RoomSession({ client, setTimeout: () => 0, clearTimeout: () => undefined, now: () => now });

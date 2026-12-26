@@ -13,7 +13,10 @@ import { Screen } from "@/ui/Screen";
 
 /** Start a room for one title: pick who to invite, then Watch together opens the player. */
 export default function NewRoomScreen(): React.ReactElement {
-  const { mediaFileId } = useLocalSearchParams<{ mediaFileId: string }>();
+  const { mediaFileId, tracks } = useLocalSearchParams<{ mediaFileId: string; tracks?: string }>();
+  const trackIds = tracks ? String(tracks).split(",").filter(Boolean) : [];
+  const music = trackIds.length > 0;
+  const title = music ? LABELS.listenTogether : LABELS.watchTogether;
   const { api, actions } = useRoom();
   const router = useRouter();
   const [picked, setPicked] = useState<string[]>([]);
@@ -30,6 +33,12 @@ export default function NewRoomScreen(): React.ReactElement {
     setBusy(true);
     setError(null);
     try {
+      if (music) {
+        // The room's audio plays in place (RoomMusicLayer): nothing to open.
+        await actions.createMusic(trackIds, { inviteUserIds: picked });
+        router.back();
+        return;
+      }
       const snap = await actions.create(String(mediaFileId), { inviteUserIds: picked });
       router.replace(`/watch/${snap.state.media_file_id}`);
     } catch (e) {
@@ -40,7 +49,7 @@ export default function NewRoomScreen(): React.ReactElement {
   };
 
   return (
-    <Screen title={LABELS.watchTogether} right={<BackButton fallback="/" />}>
+    <Screen title={title} right={<BackButton fallback="/" />}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.section}>{LABELS.invite}</Text>
         {(people.data ?? []).map((p) => {
@@ -62,12 +71,12 @@ export default function NewRoomScreen(): React.ReactElement {
         <View style={styles.actions}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={LABELS.watchTogether}
+            accessibilityLabel={title}
             disabled={busy || !actions}
             onPress={() => void start()}
             style={[styles.primary, busy && styles.busy]}
           >
-            <Text style={styles.primaryTxt}>{LABELS.watchTogether}</Text>
+            <Text style={styles.primaryTxt}>{title}</Text>
           </Pressable>
         </View>
       </ScrollView>

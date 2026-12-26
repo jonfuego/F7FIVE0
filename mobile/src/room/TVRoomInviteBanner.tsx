@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import React from "react";
 
 import { useRoom } from "./RoomContext";
+import { roomWatchPath } from "./roomView";
 import { TVInviteBanner } from "./TVInviteBanner";
 
 export function TVRoomInviteBanner(): React.ReactElement | null {
@@ -19,7 +20,10 @@ export function TVRoomInviteBanner(): React.ReactElement | null {
         void actions
           .join(invite.room_id)
           .then((snap) => {
-            if (snap.state.media_file_id) router.push(`/watch/${snap.state.media_file_id}`);
+            {
+              const path = roomWatchPath(snap);
+              if (path) router.push(path);
+            }
           })
           .catch(() => undefined);
       }}

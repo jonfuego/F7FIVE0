@@ -80,6 +80,10 @@ export function RoomProvider({ children }: { children: React.ReactNode }): React
       deleteMessage: (id) => need(sessionRef.current).deleteMessage(id),
       react: (id) => need(sessionRef.current).react(id),
       pruneReactions: () => sessionRef.current?.pruneReactions(),
+      createMusic: (ids, opts) => need(sessionRef.current).createMusic(ids, opts),
+      queueAdd: (ids) => need(sessionRef.current).queueAdd(ids),
+      queueRemove: (itemId) => need(sessionRef.current).queueRemove(itemId),
+      queueMove: (itemId, to) => need(sessionRef.current).queueMove(itemId, to),
     }),
     [],
   );

@@ -21,6 +21,11 @@ export type RoomActions = {
   deleteMessage(messageId: string): Promise<void>;
   react(emojiId: ReactionId): Promise<void>;
   pruneReactions(): void;
+  /** Music rooms (Range E): a room on the first track with the rest queued, and the queue edits. */
+  createMusic(mediaFileIds: string[], opts?: { inviteUserIds?: string[] }): Promise<RoomSnapshot | null>;
+  queueAdd(mediaFileIds: string[]): Promise<void>;
+  queueRemove(itemId: string): Promise<void>;
+  queueMove(itemId: string, toIndex: number): Promise<void>;
 };
 
 export type RoomContextValue = RoomSessionState & {

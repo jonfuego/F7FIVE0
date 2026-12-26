@@ -13,8 +13,10 @@ import {
   EMPTY_VIEW,
   reduceEvent,
   withInvites,
+  withQueue,
   withSnapshot,
   type CommandType,
+  type QueueData,
   type RoomInvite,
   type RoomSnapshot,
   type RoomView,
@@ -50,6 +52,9 @@ export interface SessionClient {
     sendMessage(id: string, body: string): Promise<ChatMessage>;
     deleteMessage(id: string, messageId: string): Promise<void>;
     react(id: string, emojiId: ReactionId): Promise<void>;
+    queueAdd(id: string, mediaFileIds: string[]): Promise<QueueData>;
+    queueRemove(id: string, itemId: string): Promise<QueueData>;
+    queueMove(id: string, itemId: string, toIndex: number): Promise<QueueData>;
   };
 }
 
@@ -330,6 +335,39 @@ export class RoomSession {
     if (this.st.view.snapshot?.room.id !== id) return;
     // A reply is only newer if its rev is: an event may already have moved past it.
     if (this.st.view.lastRev === null || snap.state.rev > this.st.view.lastRev) this.adopt(snap);
+  }
+
+  /** Music rooms: a room on the first track with the rest queued (50 a call). */
+  async createMusic(mediaFileIds: string[], opts?: { inviteUserIds?: string[] }): Promise<RoomSnapshot | null> {
+    const [first, ...rest] = mediaFileIds;
+    if (!first) return null;
+    const snap = await this.create(first, opts);
+    if (rest.length > 0) await this.queueAdd(rest);
+    return snap;
+  }
+
+  async queueAdd(mediaFileIds: string[]): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (!id) return;
+    for (let i = 0; i < mediaFileIds.length; i += 50) {
+      const q = await this.d.client.rooms.queueAdd(id, mediaFileIds.slice(i, i + 50));
+      this.applyQueue(id, q);
+    }
+  }
+
+  async queueRemove(itemId: string): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (id) this.applyQueue(id, await this.d.client.rooms.queueRemove(id, itemId));
+  }
+
+  async queueMove(itemId: string, toIndex: number): Promise<void> {
+    const id = this.st.view.snapshot?.room.id;
+    if (id) this.applyQueue(id, await this.d.client.rooms.queueMove(id, itemId, toIndex));
+  }
+
+  private applyQueue(roomId: string, q: QueueData): void {
+    if (this.st.view.snapshot?.room.id !== roomId) return;
+    this.set({ view: withQueue(this.st.view, q) });
   }
 
   /** Replace the room after a host action that answers with a snapshot (control, make host, remove). */

@@ -14,6 +14,7 @@ import { DownloadProvider } from "@/download/DownloadProvider";
 import { AndroidAutoBridge } from "@/player/AndroidAutoBridge";
 import { PlayerProvider } from "@/player/PlayerProvider";
 import { RoomInviteBanner } from "@/room/RoomInviteBanner";
+import { RoomMusicLayer } from "@/room/RoomMusicLayer";
 import { RoomProvider } from "@/room/RoomProvider";
 import { AuthProvider, useApi, useAuth } from "@/state/auth";
 import { useAuthRedirect } from "@/state/useAuthRedirect";
@@ -123,6 +124,7 @@ function GatedApp(): React.ReactElement {
       <AuthGate />
       {/* Watch Together invites over any phone screen; the TV shows its banner on Home. */}
       {IS_TV ? null : <RoomInviteBanner />}
+      <RoomMusicLayer />
       <AppUpdatePrompt />
     </ErrorBoundary>
   );

@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet } from "react-native";
 import { InviteList } from "@/room/InviteList";
 import { useRoom } from "@/room/RoomContext";
 import { LABELS } from "@/room/roomLabels";
+import { roomWatchPath } from "@/room/roomView";
 import { spacing } from "@/state/theme";
 import { BackButton } from "@/ui/BackButton";
 import { Screen } from "@/ui/Screen";
@@ -22,7 +23,10 @@ export default function InvitesScreen(): React.ReactElement {
             void actions
               ?.join(roomId)
               .then((snap) => {
-                if (snap.state.media_file_id) router.push(`/watch/${snap.state.media_file_id}`);
+                {
+                  const path = roomWatchPath(snap);
+                  if (path) router.push(path);
+                }
               })
               .catch(() => undefined);
           }}

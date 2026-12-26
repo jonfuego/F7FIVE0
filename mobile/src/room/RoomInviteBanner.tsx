@@ -6,6 +6,7 @@ import { StyleSheet, View } from "react-native";
 import { spacing } from "@/state/theme";
 import { InviteBanner } from "./InviteBanner";
 import { useRoom } from "./RoomContext";
+import { roomWatchPath } from "./roomView";
 
 export function RoomInviteBanner(): React.ReactElement | null {
   const { enabled, view, actions } = useRoom();
@@ -20,7 +21,10 @@ export function RoomInviteBanner(): React.ReactElement | null {
           void actions
             .join(invite.room_id)
             .then((snap) => {
-              if (snap.state.media_file_id) router.push(`/watch/${snap.state.media_file_id}`);
+              {
+                const path = roomWatchPath(snap);
+                if (path) router.push(path);
+              }
             })
             .catch(() => actions.dismissToast());
         }}

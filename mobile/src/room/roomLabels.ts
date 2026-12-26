@@ -9,6 +9,7 @@ import type { ChatMessage, ChatView } from "./roomChat";
 
 export const LABELS = {
   watchTogether: "Watch together",
+  listenTogether: "Listen together",
   invite: "Invite",
   join: "Join",
   decline: "Decline",
@@ -58,6 +59,26 @@ export function memberStrip(snapshot: Pick<RoomSnapshot, "members">): StripItem[
 /** The room's title line. */
 export function roomTitle(snapshot: Pick<RoomSnapshot, "room">): string {
   return cleanTitle(snapshot.room.title);
+}
+
+/** The music room's queue and transport labels (Range E). */
+export const QUEUE_LABELS = {
+  queue: "Queue",
+  close: "Close",
+  empty: "Queue is empty",
+  moveUp: "Move up",
+  moveDown: "Move down",
+  remove: "Remove",
+  play: "Play",
+  pause: "Pause",
+  next: "Next",
+} as const;
+
+/** m:ss for a queue row. */
+export function formatTrackDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const s = total % 60;
+  return `${Math.floor(total / 60)}:${s < 10 ? "0" : ""}${s}`;
 }
 
 export const CHAT_LABELS = {

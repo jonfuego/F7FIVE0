@@ -309,6 +309,7 @@ test("engine: the next track is requested only inside the preload window, into t
   assert.ok(b && b.at >= g.at - PRELOAD_LEAD_MS - 300 && b.at <= g.at - PRELOAD_LEAD_MS + 300, `B requested at ${b && b.at - g.at}`);
   assert.equal(g.els[0].preservesPitch && g.els[1].preservesPitch, true);
   assert.equal(g.els[1].src, "/s/B");
+  assert.deepEqual(g.requested.map((x) => x.id), ["A", "B"], "after the handover B is not requested again into the old element");
 });
 
 test("engine: the boundary adds at most 100 ms of silence (two elements, the second preloaded)", async () => {
