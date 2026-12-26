@@ -61,11 +61,16 @@ export type RoomMusicDeps = {
 const TICK_MS = 250;
 
 /** The queue item that follows `currentId` in `queue` (by order, not by the `current` flag, which
- * is stale once the native player has moved on without an event), skipping rows with no file. */
+ * is stale once the native player has moved on without an event), skipping rows with no file. A
+ * hidden row (a library this member cannot see) stops the search: the room plays it next, so the
+ * native queue must not run on to the visible item behind it. */
 export function nextAfter(queue: readonly QueueItem[], currentId: string | null): QueueItem | null {
   const at = queue.findIndex((q) => q.media_file_id === currentId);
   if (at < 0) return null;
-  for (let i = at + 1; i < queue.length; i += 1) if (queue[i].media_file_id) return queue[i];
+  for (let i = at + 1; i < queue.length; i += 1) {
+    if (queue[i].hidden) return null;
+    if (queue[i].media_file_id) return queue[i];
+  }
   return null;
 }
 
@@ -84,6 +89,10 @@ export class RoomMusicEngine {
   private joined = false;
   private busy: Promise<void> = Promise.resolve();
   private stopped = false;
+  /** The playing item is one this member cannot see: the state names no file. Nothing plays and
+   * nothing is requested; the next visible item starts when the server's `load` for it arrives. */
+  private hidden = false;
+  private cold = false;
 
   constructor(deps: RoomMusicDeps) {
     this.d = deps;
@@ -157,18 +166,40 @@ export class RoomMusicEngine {
   // ---- following the room ------------------------------------------------------------------------
   private async follow(): Promise<void> {
     const st = this.state;
-    if (!st || st.media_file_id === null || this.stopped) return;
+    if (!st || this.stopped) return;
+    if (st.media_file_id === null) {
+      await this.skipHidden(st);
+      return;
+    }
     if (this.cur !== st.media_file_id) {
       const t = await this.d.resolveTrack(st.media_file_id);
       if (!t) return;
       await this.d.player.setQueue([t]);
       this.cur = st.media_file_id;
+      this.hidden = false;
       this.startSync(st);
     } else if (this.sync && st.rev !== this.syncRev) {
       this.syncRev = st.rev;
       this.sync.apply(st);
     }
     await this.topUp();
+  }
+
+  /** The state names no file: the playing item is hidden from this member. Silence the native
+   * player, leave the wait-set and ask for nothing. A state at or below the rev already played is a
+   * stale re-delivery. */
+  private async skipHidden(st: RoomStateData): Promise<void> {
+    if (this.hidden) return;
+    if (this.cur !== null && this.syncRev !== null && st.rev <= this.syncRev) return;
+    this.hidden = true;
+    this.cold = true;
+    this.syncRev = st.rev;
+    this.sync?.stop();
+    this.sync = null;
+    this.cur = null;
+    await this.d.player.pause();
+    await this.d.player.removeAfterFirst();
+    this.d.report({ state: "ready", has_player: false, pos_ms: 0 });
   }
 
   private startSync(state: RoomStateData): void {
@@ -187,8 +218,10 @@ export class RoomMusicEngine {
     });
     this.sync = sync;
     this.syncRev = state.rev;
-    // Only the first start is a join's catch-up; a later track change is an ordinary room transition.
-    sync.start(state, { catchUp: !this.joined });
+    // Only the first start is a join's catch-up, and a start after a hidden item (this member had no
+    // player in the wait-set for it); a later track change is an ordinary room transition.
+    sync.start(state, { catchUp: !this.joined || this.cold });
+    this.cold = false;
     this.joined = true;
   }
 

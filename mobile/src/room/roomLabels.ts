@@ -72,6 +72,7 @@ export const QUEUE_LABELS = {
   play: "Play",
   pause: "Pause",
   next: "Next",
+  hidden: "Hidden song",
 } as const;
 
 /** m:ss for a queue row. */

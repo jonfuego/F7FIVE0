@@ -148,7 +148,7 @@ export function RoomMusicLayer(): React.ReactElement | null {
   const actions = room.actions;
   const playing = snap.state.playing && snap.state.hold === null;
   const current = (snap.queue ?? []).find((q) => q.current);
-  const title = cleanTitle(current?.title ?? snap.room.title);
+  const title = current?.hidden ? QUEUE_LABELS.hidden : cleanTitle(current?.title ?? snap.room.title);
   return (
     <View style={styles.wrap} pointerEvents="box-none" testID="room-music-bar">
       <View style={styles.bar}>

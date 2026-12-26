@@ -43,9 +43,9 @@ export function RoomQueueSheet({
               return (
                 <View key={q.id} style={styles.row} accessibilityState={{ selected: q.current }}>
                   <Text style={[styles.title, q.current && styles.current]} numberOfLines={2}>
-                    {cleanTitle(q.title)}
+                    {q.hidden ? QUEUE_LABELS.hidden : cleanTitle(q.title)}
                   </Text>
-                  <Text style={styles.muted}>{formatTrackDuration(q.duration_ms)}</Text>
+                  {q.hidden ? null : <Text style={styles.muted}>{formatTrackDuration(q.duration_ms)}</Text>}
                   {can.canMoveUp ? (
                     <Pressable accessibilityRole="button" accessibilityLabel={QUEUE_LABELS.moveUp} onPress={() => onMove(q.id, i - 1)} style={styles.btn}>
                       <Text style={styles.btnTxt}>{QUEUE_LABELS.moveUp}</Text>

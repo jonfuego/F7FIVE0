@@ -357,3 +357,86 @@ describe("room music engine", () => {
     expect(await r.player.activeId()).not.toBe("B");
   });
 });
+
+// ---- hidden items (Checker B1, Jon 12-26): no stream request, silent, back on the room clock -------------------
+const HID_MS = 123_000;
+const hiddenRow = (id: string, over: Partial<QueueItem> = {}): QueueItem =>
+  item(id, null, { title: "Hidden song", duration_ms: 0, hidden: true, ...over });
+
+describe("hidden items", () => {
+  it("nextAfter stops at a hidden row: the native queue must not run on to the visible item behind it", () => {
+    const rows = [item("i1", "fA", { current: true }), hiddenRow("i2"), item("i3", "fC")];
+    expect(nextAfter(rows, "fA")).toBeNull();
+    expect(nextAfter([item("i1", "fA", { current: true }), item("i2", null), item("i3", "fC")], "fA")?.media_file_id).toBe("fC");
+  });
+
+  /** A plays and the next item is hidden from this member (the state names none). At A's boundary the
+   * server's `load` for the hidden item arrives with no file id; later `load` for C names it. */
+  async function hiddenScenario(mutate?: (e: RoomMusicEngine) => void) {
+    const r = rig();
+    if (mutate) mutate(r.engine);
+    const queueA = [item("qA", "A", { current: true, duration_ms: DUR.A }), hiddenRow("qH"), item("qC", "C", { duration_ms: DUR.C })];
+    r.engine.start(stateAt({ anchor_server_ms: r.start, next_media_file_id: null, handover_at_ms: null }), queueA);
+    await r.engine.idle();
+    const nativeBefore = await r.player.queueIds();
+    await r.clock.advance(r.at - r.clock.t + 300, async () => {
+      r.player.step();
+      await r.engine.idle();
+    });
+    const at2 = r.at + HID_MS;
+    const queueH = [{ ...hiddenRow("qH"), current: true }, item("qC", "C", { duration_ms: DUR.C })];
+    r.engine.update(stateAt({ rev: 2, cmd: "load", media_file_id: null, anchor_server_ms: r.at, next_media_file_id: "C", handover_at_ms: at2 }), queueH);
+    await r.engine.idle();
+    const during = { playing: r.player.playing, resolved: [...r.resolved], reports: r.reports.slice() };
+    await r.clock.advance(at2 - r.clock.t, async () => {
+      r.player.step();
+      await r.engine.idle();
+    });
+    const duringAfter = { playing: r.player.playing, resolved: [...r.resolved] };
+    r.engine.update(stateAt({ rev: 3, cmd: "load", media_file_id: "C", anchor_server_ms: at2, next_media_file_id: null, handover_at_ms: null }), [item("qC", "C", { current: true, duration_ms: DUR.C })]);
+    await r.engine.idle();
+    await r.clock.advance(1500, async () => {
+      r.player.step();
+      await r.engine.idle();
+    });
+    return { ...r, at2, nativeBefore, during, duringAfter, queueH };
+  }
+
+  it("the native queue holds nothing after A, nothing is requested for the hidden item, and the member goes silent", async () => {
+    const g = await hiddenScenario();
+    expect(g.nativeBefore).toEqual(["A"]);
+    expect(g.during.playing).toBe(false);
+    expect(g.during.resolved).toEqual(["A"]);
+    expect(g.during.reports[g.during.reports.length - 1]).toEqual({ state: "ready", has_player: false });
+    expect(g.duringAfter).toEqual({ playing: false, resolved: ["A"] });         // still nothing for the whole hidden item
+  });
+
+  it("the next visible item starts on the room clock, as a catch-up that never holds the room", async () => {
+    const g = await hiddenScenario();
+    expect(g.resolved).toEqual(["A", "C"]);
+    expect(await g.player.activeId()).toBe("C");
+    expect(g.player.playing).toBe(true);
+    expect(Math.abs((await g.player.position()) - (g.clock.t - g.at2) / 1000)).toBeLessThan(1.5);
+    const after = g.reports.slice(g.reports.findIndex((x) => !x.has_player) + 1);
+    expect(after[0]).toEqual({ state: "catching_up", has_player: true });
+    expect(after.every((x) => x.state !== "buffering")).toBe(true);
+  });
+
+  it("a member that starts on a hidden item (a reconnect snapshot) plays nothing and asks for nothing", async () => {
+    const r = rig();
+    r.engine.start(stateAt({ media_file_id: null, anchor_server_ms: r.start, next_media_file_id: null, handover_at_ms: null }), [hiddenRow("qH", { current: true })]);
+    await r.engine.idle();
+    await r.clock.advance(5000, async () => void (await r.engine.idle()));
+    expect(r.resolved).toEqual([]);
+    expect(r.player.playCalls).toEqual([]);
+    expect(r.reports).toEqual([{ state: "ready", has_player: false }]);
+  });
+
+  it("mutant: an engine that ignores a state with no file keeps playing and never leaves the wait-set", async () => {
+    const g = await hiddenScenario((e) => {
+      (e as unknown as { skipHidden: () => Promise<void> }).skipHidden = async () => undefined;
+    });
+    expect(g.during.playing).toBe(true);
+    expect(g.during.reports.some((x) => x.has_player === false)).toBe(false);
+  });
+});
