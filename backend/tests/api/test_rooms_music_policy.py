@@ -1,7 +1,7 @@
 """Q1 (Jon, 2026-12-23, spec v2.1 amendments): music tracks are in v1. Range A's part:
-the policy lets a track be the media of a room, with its own title. Everything that
-makes music rooms usable (queue, gapless, background player, client entry points) is
-Range E; the cases at the bottom pin what stays blocked until then."""
+the policy lets a track be the media of a room, with its own title. The queue, the
+handover and the client entry points are Range E (tests/api/test_room_queue.py); the
+cases at the bottom pin what stays blocked after it (podcasts, an empty-queue `next`)."""
 from __future__ import annotations
 
 import uuid
@@ -78,7 +78,7 @@ def test_an_unready_or_zero_length_track_is_not_ready_like_any_other_file(world)
         assert (e.value.status, e.value.code) == (422, "not_ready")
 
 
-# ---- what stays blocked until Range E ---------------------------------------------------
+# ---- what stays blocked ---------------------------------------------------
 def test_podcasts_stay_out_of_rooms(world):
     pod = mk_movie_file(world.db, kind=MediaKind.podcast_episode)
     with pytest.raises(rooms.RoomError) as e:
@@ -86,8 +86,9 @@ def test_podcasts_stay_out_of_rooms(world):
     assert (e.value.status, e.value.code) == (422, "kind_not_supported")
 
 
-def test_next_in_a_track_room_is_no_next_until_the_queue_exists(world):
-    """There is no shared queue before Range E: `next` only follows episodes."""
+def test_next_in_a_track_room_with_an_empty_queue_is_no_next(world):
+    """Range E: `next` advances the room's queue; with nothing queued it is no_next
+    (the queue's own cases are tests/api/test_room_queue.py)."""
     track = mk_track_file(world.db)
     rid = _rid(rooms.create_room(world.db, world.host, track.id))
     with pytest.raises(rooms.RoomError) as e:

@@ -1,5 +1,6 @@
 """Watch Together rooms: a room (one media file, one host, persisted playback
-state) and its members (migration 0038), and the room's chat messages (0039)."""
+state) and its members (migration 0038), the room's chat messages (0039), and a
+music room's queue (0040)."""
 from __future__ import annotations
 
 import uuid
@@ -56,6 +57,12 @@ class WatchRoom(UUIDPKMixin, Base):
     # Chat order (`room_messages`, 0039): bumped only by one atomic
     # UPDATE ... RETURNING in the same transaction as the message insert.
     last_msg_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Music rooms (0040). `queue_rev` is bumped only by one atomic UPDATE ... RETURNING
+    # inside the room lock, with every change to `room_queue_items`. `queue_current_id`
+    # names the queue item that is playing (no foreign key: it is set and cleared only
+    # by `services/room_queue.py`, in the same transaction as the item row).
+    queue_rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    queue_current_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
 
     __table_args__ = (
         Index(
@@ -118,4 +125,28 @@ class RoomMessage(UUIDPKMixin, Base):
     __table_args__ = (
         UniqueConstraint("room_id", "seq", name="uq_room_messages_room_seq"),
         CheckConstraint("length(body) <= 2000", name="ck_room_messages_body_len"),
+    )
+
+
+class RoomQueueItem(UUIDPKMixin, Base):
+    """One entry of a music room's shared queue. The playing track is an item too
+    (`watch_rooms.queue_current_id`); items before it are deleted when the room moves on.
+    `position` only orders (gaps are fine); unique per room."""
+    __tablename__ = "room_queue_items"
+
+    room_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("watch_rooms.id", ondelete="CASCADE"), nullable=False,
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    # A deleted file leaves an item with no file; the room skips it at handover.
+    media_file_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_files.id", ondelete="SET NULL"),
+    )
+    added_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"),
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("room_id", "position", name="uq_room_queue_items_room_position"),
     )

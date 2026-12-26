@@ -27,7 +27,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from app.models.room import ROOM_OPEN, RoomMember, RoomMessage, WatchRoom
+from app.models.room import ROOM_OPEN, RoomMember, RoomMessage, RoomQueueItem, WatchRoom
 from app.models.user import User
 from app.services import room_limits, rooms
 from app.services.room_text import _STRIPPED, clean_name
@@ -284,6 +284,7 @@ def admin_delete_room(db: Session, admin: User, room_id: uuid.UUID) -> None:
         count = int(db.scalar(select(func.count()).select_from(RoomMessage).where(
             RoomMessage.room_id == row.id)) or 0)
         db.execute(delete(RoomMessage).where(RoomMessage.room_id == row.id))
+        db.execute(delete(RoomQueueItem).where(RoomQueueItem.room_id == row.id))
         db.execute(delete(RoomMember).where(RoomMember.room_id == row.id))
         db.delete(row)
         db.commit()

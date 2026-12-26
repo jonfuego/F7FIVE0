@@ -15,13 +15,15 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
+    model_validator,
 )
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_admin, current_user
 from app.models.user import User, UserRole
-from app.services import room_chat, room_settings, rooms
-from app.services.room_limits import RateLimited
+from app.services import room_chat, room_queue, room_settings, rooms
+from app.services import room_limits
+from app.services.room_limits import MAX_QUEUE_ADD, RateLimited
 
 router = APIRouter()
 admin_router = APIRouter()
@@ -94,6 +96,26 @@ class MessageBody(_Body):
     # The cleaner (`room_chat.clean_body`) enforces 500 code points / 2000 bytes;
     # this bound and the 4 KB body cap are the outer layers.
     body: StrictStr = Field(max_length=4000)
+
+
+class QueueAddBody(_Body):
+    """One file (`media_file_id`) or up to 50 (`media_file_ids`), never both."""
+    media_file_id: Optional[uuid.UUID] = None
+    media_file_ids: Optional[list[uuid.UUID]] = Field(default=None, min_length=1,
+                                                      max_length=MAX_QUEUE_ADD)
+
+    @model_validator(mode="after")
+    def _one_form(self):
+        if (self.media_file_id is None) == (self.media_file_ids is None):
+            raise ValueError("send media_file_id or media_file_ids")
+        return self
+
+    def ids(self) -> list[uuid.UUID]:
+        return [self.media_file_id] if self.media_file_id is not None else list(self.media_file_ids or [])
+
+
+class QueueMoveBody(_Body):
+    to_index: StrictInt = Field(ge=0, le=room_limits.MAX_QUEUE_ITEMS)
 
 
 class ReactionBody(_Body):
@@ -186,6 +208,22 @@ def command(room_id: uuid.UUID, body: CommandBody, user: CurrentUser, db: Db):
 def sync(room_id: uuid.UUID, body: SyncBody, user: CurrentUser, db: Db):
     return _run(rooms.report_sync, db, user, room_id, client_id=str(body.client_id),
                 state=body.state, has_player=body.has_player, pos_ms=body.pos_ms, rev=body.rev)
+
+
+@router.post("/{room_id}/queue", status_code=201)
+def queue_add(room_id: uuid.UUID, body: QueueAddBody, user: CurrentUser, db: Db):
+    return _run(room_queue.add, db, user, room_id, body.ids())
+
+
+@router.patch("/{room_id}/queue/{item_id}")
+def queue_move(room_id: uuid.UUID, item_id: uuid.UUID, body: QueueMoveBody, user: CurrentUser,
+               db: Db):
+    return _run(room_queue.move, db, user, room_id, item_id, body.to_index)
+
+
+@router.delete("/{room_id}/queue/{item_id}")
+def queue_remove(room_id: uuid.UUID, item_id: uuid.UUID, user: CurrentUser, db: Db):
+    return _run(room_queue.remove, db, user, room_id, item_id)
 
 
 @router.get("/{room_id}/messages")

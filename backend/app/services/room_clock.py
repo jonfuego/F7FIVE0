@@ -79,6 +79,21 @@ def clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def handover_at(state: RoomState, has_next: bool) -> Optional[int]:
+    """Server time (ms) at which a music room moves to the next queue item, or None.
+
+    Only while a track plays with a next item queued: `anchor_server_ms +
+    (duration_ms - anchor_pos_ms)`. Not playing, held, no next, or no known duration
+    means no handover, so a pause, a hold or an emptied queue cancels it and the next
+    play, resume or queue edit recomputes it (it is derived, never stored). The same
+    function is in web and app, checked against `handover` in the shared vectors."""
+    if not has_next or not state.playing or state.hold_reason is not None:
+        return None
+    if state.duration_ms <= 0:
+        return None
+    return state.anchor_server_ms + max(0, state.duration_ms - state.anchor_pos_ms)
+
+
 @dataclass(frozen=True)
 class Emit:
     """One accepted state change. `cmd` is the `room.state` cmd field."""
@@ -199,6 +214,25 @@ class RoomBrain:
         s.duration_ms = duration_ms
         s.anchor_pos_ms = 0
         s.anchor_server_ms = now_ms + LEAD_MS
+        s.playing = True
+        self._clear_hold()
+        self.spent.clear()
+        for c in self.clients.values():
+            if c.state != AWAY:
+                self._set_state(c, READY, now_ms)
+        return [self._bump(now_ms, "load", by)]
+
+    def handover(self, media_file_id: str, duration_ms: int, at_ms: int, now_ms: int,
+                 by: Optional[str] = None) -> list[Emit]:
+        """The server-scheduled queue advance (music rooms). Like `load`, but the new
+        item starts at `at_ms`, the exact instant the previous one ended, never at
+        "now" and never with LEAD: every client has already computed the same
+        boundary from `handover_at` and has the next track loading to start on it."""
+        s = self.state
+        s.media_file_id = media_file_id
+        s.duration_ms = duration_ms
+        s.anchor_pos_ms = 0
+        s.anchor_server_ms = at_ms
         s.playing = True
         self._clear_hold()
         self.spent.clear()

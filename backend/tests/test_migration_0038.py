@@ -76,8 +76,10 @@ def test_models_and_migration_define_the_same_columns(tmp_path, monkeypatch):
     url, engine, cfg = _scratch(tmp_path, monkeypatch)
     command.upgrade(cfg, "0038")
     insp = inspect(engine)
+    later = {"watch_rooms": {"queue_rev", "queue_current_id"}}      # added by 0040 (music queue)
     for table in ("watch_rooms", "room_members"):
-        assert {c["name"] for c in insp.get_columns(table)} == set(Base.metadata.tables[table].columns.keys())
+        assert {c["name"] for c in insp.get_columns(table)} == (
+            set(Base.metadata.tables[table].columns.keys()) - later.get(table, set()))
 
 
 def test_the_partial_unique_indexes_are_enforced_on_sqlite(tmp_path, monkeypatch):

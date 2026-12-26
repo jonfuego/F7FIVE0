@@ -174,6 +174,9 @@ class Outbox:
 
     def __init__(self) -> None:
         self.items: list[tuple[list[str], str, dict]] = []
+        # Set by the queue service when the queue changed; `_apply_emits` then
+        # publishes `room.queue` (after any `room.state` of the same change).
+        self.queue_dirty = False
 
     def to(self, user_ids: Iterable[Any], type: str, data: dict) -> None:
         ids = [str(u) for u in user_ids]
@@ -288,7 +291,12 @@ def _store_state(row: WatchRoom, st: RoomState) -> None:
 
 
 def state_payload(room: WatchRoom, st: RoomState, cmd: Optional[str] = None,
-                  by: Optional[str] = None) -> dict:
+                  by: Optional[str] = None, *, db: Optional[Session] = None) -> dict:
+    nxt: dict = {"next_media_file_id": None, "handover_at_ms": None}
+    if db is not None and room.media_kind == "track":
+        from app.services import room_queue  # room_queue imports this module
+
+        nxt = room_queue.derived(db, room, st)
     return {
         "room_id": str(room.id),
         "rev": st.rev,
@@ -301,6 +309,7 @@ def state_payload(room: WatchRoom, st: RoomState, cmd: Optional[str] = None,
         "cmd": cmd,
         "by_user_id": by,
         "server_ms": clock_ms(),
+        **nxt,
     }
 
 
@@ -356,6 +365,17 @@ def members_payload(db: Session, room: WatchRoom, rt: RoomRuntime) -> list[dict]
     return out
 
 
+def _settle(db: Session, rt: RoomRuntime, room: WatchRoom, out: Outbox,
+            now: Optional[int] = None) -> RoomBrain:
+    """The room's brain, with every music-room handover that is due applied first
+    (`room_queue.settle`). Video rooms just load the brain."""
+    if room.media_kind != "track":
+        return _load_brain(db, rt, room)
+    from app.services import room_queue  # room_queue imports this module
+
+    return room_queue.settle(db, rt, room, clock_ms() if now is None else now, out)
+
+
 def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
              chat: bool = False) -> dict:
     """The room as one member sees it. `chat=True` (reads, create, join) adds the
@@ -363,6 +383,7 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
     leave it out."""
     brain = _load_brain(db, rt, room)
     member = _member_row(db, room.id, user.id)
+    music = room.media_kind == "track"
     snap = {
         "room": {
             "id": str(room.id),
@@ -374,7 +395,9 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
             "everyone_controls": bool(room.everyone_controls),
             "max_members": room.max_members,
         },
-        "state": state_payload(room, brain.state),
+        "state": state_payload(room, brain.state, db=db),
+        "queue": [],
+        "queue_rev": int(room.queue_rev or 0),
         "members": members_payload(db, room, rt),
         "me": {
             "user_id": str(user.id),
@@ -382,6 +405,10 @@ def snapshot(db: Session, room: WatchRoom, user: User, rt: RoomRuntime, *,
             "has_control": bool(member and has_control(room, member)),
         },
     }
+    if music:
+        from app.services import room_queue  # room_queue imports this module
+
+        snap["queue"] = room_queue.queue_view(db, room)
     if chat:
         from app.services import room_chat  # room_chat imports this module
 
@@ -396,17 +423,22 @@ def _publish_members(db: Session, room: WatchRoom, rt: RoomRuntime, out: Outbox)
 
 def _apply_emits(db: Session, room: WatchRoom, rt: RoomRuntime, emits: list[Emit],
                  out: Outbox, *, touch: bool = False) -> None:
-    """Persist the brain's state and queue one `room.state` for the last change."""
-    if not emits:
-        return
+    """Persist the brain's state and queue one `room.state` for the last change,
+    then `room.queue` when the queue service marked the queue changed."""
     brain = rt.brain
-    assert brain is not None
-    _store_state(room, brain.state)
-    if touch:
-        room.last_activity_at = utcnow()
-    last = emits[-1]
-    out.to(_joined_ids(db, room.id), "room.state",
-           state_payload(room, brain.state, last.cmd, last.by_user_id))
+    if emits:
+        assert brain is not None
+        _store_state(room, brain.state)
+        if touch:
+            room.last_activity_at = utcnow()
+        last = emits[-1]
+        out.to(_joined_ids(db, room.id), "room.state",
+               state_payload(room, brain.state, last.cmd, last.by_user_id, db=db))
+    if out.queue_dirty and brain is not None:
+        from app.services import room_queue  # room_queue imports this module
+
+        out.queue_dirty = False
+        room_queue.publish(db, room, brain.state, out)
 
 
 def _get_user(db: Session, user_id: Any) -> Optional[User]:
@@ -589,6 +621,10 @@ def create_room(db: Session, user: User, media_file_id: uuid.UUID,
         db.add(RoomMember(room_id=room.id, user_id=user.id, status=MEMBER_JOINED,
                           can_control=False, joined_at=now, invited_at=None))
         db.flush()
+        if room.media_kind == "track":
+            from app.services import room_queue  # room_queue imports this module
+
+            room_queue.seed_on_create(db, room, user)
         if invite_user_ids:
             _invite(db, room, user, list(invite_user_ids), mf, out)
         rt = runtime(room.id)
@@ -640,7 +676,7 @@ def join_room(db: Session, user: User, room_id: uuid.UUID) -> dict:
             raise RoomError(410, "room_ended")
         if not can_watch(db, user, mf):
             raise _not_found()  # a hidden title looks like a room that is not there
-        brain = _load_brain(db, rt, row)
+        brain = _settle(db, rt, row, out)
         if member.status == MEMBER_INVITED:
             joined = db.scalar(select(func.count()).select_from(RoomMember).where(
                 RoomMember.room_id == row.id, RoomMember.status == MEMBER_JOINED)) or 0
@@ -795,7 +831,7 @@ def apply_command(db: Session, user: User, room_id: uuid.UUID, cmd_id: str, ctyp
         if _race_hook is not None:
             _race_hook(room_id)
         now = clock_ms()
-        brain = _load_brain(db, rt, room)
+        brain = _settle(db, rt, room, out)
         uid = str(user.id)
         if ctype == "next":
             emits = _do_next(db, rt, room, brain, user, now, out)
@@ -820,6 +856,15 @@ def apply_command(db: Session, user: User, room_id: uuid.UUID, cmd_id: str, ctyp
 def _do_next(db: Session, rt: RoomRuntime, room: WatchRoom, brain: RoomBrain, user: User,
              now: int, out: Outbox) -> list[Emit]:
     mf = db.get(MediaFile, room.media_file_id) if room.media_file_id else None
+    if mf is not None and mf.kind == MediaKind.track and room.media_kind == "track":
+        # A music room's `next` advances the queue (A4.2); an empty queue is no_next.
+        from app.services import room_queue  # room_queue imports this module
+
+        room_queue.ensure_current(db, room, user.id)
+        emits = room_queue.advance(db, rt, room, brain, now, out, by=str(user.id))
+        if not emits:
+            raise RoomError(409, "no_next")
+        return emits
     if mf is None or mf.kind != MediaKind.episode:
         raise RoomError(409, "no_next")
     nxt = next_episode.next_episode_for_user(db, user, mf)
@@ -859,7 +904,7 @@ def report_sync(db: Session, user: User, room_id: uuid.UUID, *, client_id: str, 
         hub = live_hub.hub
         if not hub.is_bound(user.id, client_id):
             raise RoomError(409, "unknown_client")
-        brain = _load_brain(db, rt, room)
+        brain = _settle(db, rt, room, out)
         uid = str(user.id)
         known = brain.clients.get(client_id)
         if has_player and (known is None or not known.has_player):
@@ -877,7 +922,7 @@ def report_sync(db: Session, user: User, room_id: uuid.UUID, *, client_id: str, 
         if after != before:
             out.to(_joined_ids(db, room.id), "room.member_sync",
                    {"room_id": str(room.id), "user_id": uid, "sync": after})
-        result = {"rev": brain.state.rev, "state": state_payload(room, brain.state)}
+        result = {"rev": brain.state.rev, "state": state_payload(room, brain.state, db=db)}
         db.commit()
     out.flush()
     return result
@@ -889,8 +934,10 @@ def get_snapshot(db: Session, user: User, room_id: uuid.UUID) -> dict:
     out = Outbox()
     with room_lock(db, room_id) as (rt, row):
         room, _m = _require_member(db, rt, row, user, out)
+        _settle(db, rt, room, out)
         snap = snapshot(db, room, user, rt, chat=True)
         db.commit()
+    out.flush()
     return snap
 
 
@@ -1003,6 +1050,12 @@ def _tick_room(db: Session, room_id: Any, now: int, settings: room_settings.Room
             db.commit()
             out.flush()
             return
+        if row.media_kind == "track":
+            brain = _settle(db, rt, row, out, now)
+            if row.state != ROOM_OPEN:
+                db.commit()
+                out.flush()
+                return
         emits = brain.tick(now)
         _apply_emits(db, row, rt, emits, out)
         if not grace and (now - int(_utc(row.last_activity_at).timestamp() * 1000)) >= IDLE_END_MS:

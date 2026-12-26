@@ -28,7 +28,7 @@ def test_0039_follows_0038_and_is_the_single_head():
     script = ScriptDirectory.from_config(_config("sqlite://"))
     assert len(list(script.get_heads())) == 1
     assert script.get_revision("0039").down_revision == "0038"
-    assert script.get_current_head() == "0039"
+    assert script.get_current_head() == "0040"          # 0040 (music queue) follows it
 
 
 def _scratch(tmp_path, monkeypatch):

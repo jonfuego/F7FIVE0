@@ -134,6 +134,17 @@ def _routes(w):
         "POST /{id}/commands": ("POST", f"/api/rooms/{rid}/commands", cmd, {
             A: 401, "non_member": 404, "invitee": 404, "member": 403, "controller": 200,
             "host": 200, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        # A video room has no queue: the controller-or-host answer is 409 (the music
+        # room's own matrix is tests/api/test_room_queue_authz.py).
+        "POST /{id}/queue": ("POST", f"/api/rooms/{rid}/queue", {"media_file_id": str(f)}, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 403, "controller": 409,
+            "host": 409, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "PATCH /{id}/queue/{iid}": ("PATCH", f"/api/rooms/{rid}/queue/{nobody}", {"to_index": 1}, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 403, "controller": 409,
+            "host": 409, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
+        "DELETE /{id}/queue/{iid}": ("DELETE", f"/api/rooms/{rid}/queue/{nobody}", None, {
+            A: 401, "non_member": 404, "invitee": 404, "member": 403, "controller": 409,
+            "host": 409, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
         "POST /{id}/sync": ("POST", f"/api/rooms/{rid}/sync", sync, {
             A: 401, "non_member": 404, "invitee": 404, "member": 200, "controller": 200,
             "host": 200, "admin": 404, "hidden_library": 404, "disabled": 401, "revoked": 401}),
@@ -201,7 +212,7 @@ def test_every_route_in_section_5_is_in_the_matrix():
     def norm(p):
         return (p.replace("/api/rooms", "").replace("/api/admin/rooms", "/admin/rooms")
                  .replace("{room_id}", "{id}").replace("{user_id}", "{uid}")
-                 .replace("{message_id}", "{mid}") or "/")
+                 .replace("{message_id}", "{mid}").replace("{item_id}", "{iid}") or "/")
     registered = {f"{m.upper()} {norm(path)}" for path, item in app.openapi()["paths"].items()
                   if path.startswith(("/api/rooms", "/api/admin/rooms")) for m in item}
     assert registered == names, (registered - names, names - registered)

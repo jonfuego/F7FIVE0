@@ -323,5 +323,42 @@
         {"t": 0, "op": "state", "expect": "ready"}
       ]
     }
+  ],
+  "handover_at": [
+    {"name": "a track playing from its start hands over at its own end", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000}, "expect": 210000},
+    {"name": "a seek while playing recomputes it from the new anchor", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 60000, "anchor_server_ms": 31200, "duration_ms": 200000}, "expect": 171200},
+    {"name": "before the scheduled start the same formula holds", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 11200, "duration_ms": 180000}, "expect": 191200},
+    {"name": "a paused room has no handover", "has_next": true,
+     "state": {"playing": false, "anchor_pos_ms": 50000, "anchor_server_ms": 20000, "duration_ms": 200000}, "expect": null},
+    {"name": "a hold cancels it", "has_next": true,
+     "state": {"playing": false, "anchor_pos_ms": 50000, "anchor_server_ms": 20000, "duration_ms": 200000, "hold_reason": "buffering", "hold_since_ms": 20000}, "expect": null},
+    {"name": "a hold cancels it even if the flag still says playing", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 50000, "anchor_server_ms": 20000, "duration_ms": 200000, "hold_reason": "buffering", "hold_since_ms": 20000}, "expect": null},
+    {"name": "an empty queue has no handover", "has_next": false,
+     "state": {"playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000}, "expect": null},
+    {"name": "an unknown duration has no handover", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 0}, "expect": null},
+    {"name": "a track already at its end hands over at its anchor", "has_next": true,
+     "state": {"playing": true, "anchor_pos_ms": 200000, "anchor_server_ms": 10000, "duration_ms": 200000}, "expect": 10000}
+  ],
+  "handover_apply": [
+    {"name": "exactly at the boundary the next item starts at the boundary", "has_next": true, "next_duration_ms": 240000, "now": 210000,
+     "state": {"rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000},
+     "expect": {"applies": true, "rev": 5, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 210000, "duration_ms": 240000}},
+    {"name": "applied 2 s late it still starts at the boundary, never at now", "has_next": true, "next_duration_ms": 240000, "now": 212000,
+     "state": {"rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000},
+     "expect": {"applies": true, "rev": 5, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 210000, "duration_ms": 240000}},
+    {"name": "one millisecond early nothing happens", "has_next": true, "next_duration_ms": 240000, "now": 209999,
+     "state": {"rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000},
+     "expect": {"applies": false, "rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000}},
+    {"name": "paused past the boundary time nothing happens", "has_next": true, "next_duration_ms": 240000, "now": 999999,
+     "state": {"rev": 4, "playing": false, "anchor_pos_ms": 50000, "anchor_server_ms": 20000, "duration_ms": 200000},
+     "expect": {"applies": false, "rev": 4, "playing": false, "anchor_pos_ms": 50000, "anchor_server_ms": 20000, "duration_ms": 200000}},
+    {"name": "no next item nothing happens", "has_next": false, "next_duration_ms": 0, "now": 999999,
+     "state": {"rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000},
+     "expect": {"applies": false, "rev": 4, "playing": true, "anchor_pos_ms": 0, "anchor_server_ms": 10000, "duration_ms": 200000}}
   ]
 }

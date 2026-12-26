@@ -27,6 +27,7 @@ COMMANDS = (10, 10.0)                # per (user, room)
 SYNC_CLIENT = (20, 10.0)             # per client_id
 SYNC_USER = (40, 10.0)               # per user (a made-up client id cannot dodge it)
 PEOPLE = (30, 60.0)                  # per user
+QUEUE = (30, 10.0)                   # per (user, room): queue add, remove and move
 
 MAX_OPEN_ROOMS = 10                  # server-wide
 MAX_ROOM_INVITES = 12                # rows per room
@@ -34,6 +35,8 @@ MAX_INVITES_PER_CALL = 8
 MAX_PENDING_INVITES = 10             # per invited user
 MAX_PLAYER_CLIENTS = 3               # open streams with a player, per member
 MAX_BODY_BYTES = 4096
+MAX_QUEUE_ITEMS = 100                # per room, the playing item included
+MAX_QUEUE_ADD = 50                   # ids per add call (4 KB body cap)
 
 
 class SlidingWindows:
