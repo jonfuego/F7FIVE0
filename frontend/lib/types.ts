@@ -761,7 +761,13 @@ export type PodcastHome = {
   on_server: PodcastShow[];
 };
 
-export type PodcastDetail = { podcast: PodcastShow; episodes: PodcastEpisode[]; total: number };
+export type PodcastDetail = {
+  podcast: PodcastShow;
+  episodes: PodcastEpisode[];
+  total: number;
+  /** The episode named by `?episode=`, wherever it sits; null when not asked for or not this show's. */
+  focus?: PodcastEpisode | null;
+};
 
 export type PodcastSearchResult = {
   title: string;

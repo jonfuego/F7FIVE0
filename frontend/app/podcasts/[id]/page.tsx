@@ -2,18 +2,22 @@
 // episodes newest first with their state, Play, Download to server, and mark
 // played or unplayed. Video podcasts are listed but not played.
 //
+// `?episode=<id>` (a tap on an In progress row) scrolls to that episode and
+// outlines it; it does not start playing.
+//
 // Everything about an episode's state (new, in progress, played) is the
 // signed-in person's own. Descriptions are plain text; render them as text.
 
 "use client";
 
 import { use, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AuthShell } from "@/components/AuthShell";
 import { GridEmpty } from "@/components/Grid";
 import { apiDelete, apiGet, apiPatch, apiPost, ApiError } from "@/lib/client-api";
 import { artSized } from "@/lib/art-url";
 import { formatDuration } from "@/lib/format";
-import { episodeStateLabel, progressFraction } from "@/lib/podcast-state";
+import { episodeStateLabel, podcastShowRequest, progressFraction, withFocusEpisode } from "@/lib/podcast-state";
 import { episodeToQueueItem } from "@/lib/podcast-queue";
 import { useQueue } from "@/lib/queue";
 import { useIsAdmin } from "@/lib/use-is-admin";
@@ -38,6 +42,7 @@ function errorText(err: unknown): string {
 export default function PodcastPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const isAdmin = useIsAdmin();
+  const focusId = useSearchParams().get("episode");
   const [detail, setDetail] = useState<PodcastDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -50,22 +55,22 @@ export default function PodcastPage({ params }: { params: Promise<{ id: string }
   const load = useCallback(
     async (offset = 0) => {
       try {
-        const res = await apiGet<PodcastDetail>(`/api/library/podcasts/${id}?limit=${PAGE}&offset=${offset}`);
+        const res = await apiGet<PodcastDetail>(podcastShowRequest(id, PAGE, offset, focusId));
         setDetail((prev) =>
-          offset > 0 && prev ? { ...res, episodes: [...prev.episodes, ...res.episodes] } : res,
+          offset > 0 && prev ? { ...res, episodes: [...prev.episodes, ...res.episodes], focus: res.focus ?? prev.focus } : res,
         );
         setError(null);
       } catch (err) {
         setError(errorText(err));
       }
     },
-    [id],
+    [id, focusId],
   );
 
   useEffect(() => {
     void load(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, focusId]);
 
   // While a download is queued, look again every few seconds until the file shows up.
   useEffect(() => {
@@ -98,7 +103,13 @@ export default function PodcastPage({ params }: { params: Promise<{ id: string }
 
   function patchEpisode(next: PodcastEpisode) {
     setDetail((prev) =>
-      prev ? { ...prev, episodes: prev.episodes.map((e) => (e.id === next.id ? next : e)) } : prev,
+      prev
+        ? {
+            ...prev,
+            episodes: prev.episodes.map((e) => (e.id === next.id ? next : e)),
+            focus: prev.focus && prev.focus.id === next.id ? next : prev.focus,
+          }
+        : prev,
     );
   }
 
@@ -251,10 +262,11 @@ export default function PodcastPage({ params }: { params: Promise<{ id: string }
           </p>
         ) : (
           <ul className="space-y-1.5" data-testid="podcast-episodes">
-            {detail.episodes.map((ep) => (
+            {withFocusEpisode(detail.episodes, detail.focus).map((ep) => (
               <EpisodeRow
                 key={ep.id}
                 ep={ep}
+                focused={ep.id === focusId}
                 subscribed={show.subscribed}
                 isAdmin={isAdmin}
                 queued={queued.has(ep.id)}
@@ -277,6 +289,7 @@ export default function PodcastPage({ params }: { params: Promise<{ id: string }
 
 function EpisodeRow({
   ep,
+  focused,
   subscribed,
   isAdmin,
   queued,
@@ -285,6 +298,8 @@ function EpisodeRow({
   onRemove,
 }: {
   ep: PodcastEpisode;
+  /** The episode a link asked for: scrolled into view and outlined. */
+  focused: boolean;
   subscribed: boolean;
   isAdmin: boolean;
   queued: boolean;
@@ -293,11 +308,20 @@ function EpisodeRow({
   onRemove: () => void;
 }) {
   const { playNow } = useQueue();
+  const rowRef = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (focused) rowRef.current?.scrollIntoView({ block: "center" });
+  }, [focused]);
   const fraction = progressFraction(ep.state, ep.duration_sec);
   const played = ep.state.kind === "played";
   const date = ep.published_at ? new Date(ep.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
   return (
-    <li className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-3" data-testid="podcast-episode">
+    <li
+      ref={rowRef}
+      className={`rounded-lg border bg-neutral-950 px-3 py-3 ${focused ? "border-neutral-300" : "border-neutral-800"}`}
+      data-testid="podcast-episode"
+      data-focused={focused ? "true" : undefined}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1" style={{ minWidth: "14rem" }}>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
