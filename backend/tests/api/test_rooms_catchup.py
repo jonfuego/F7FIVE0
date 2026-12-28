@@ -115,6 +115,40 @@ def test_a_client_stuck_catching_up_for_15_seconds_becomes_behind(hold_room):
     assert {m["id"]: m["sync"] for m in snap["members"]}[str(r.b.id)] == "behind"
 
 
+def member_syncs(r, who, user):
+    """The sync labels `who` was told about `user`, in order (drains the stream)."""
+    return [e.data["sync"] for e in events(r, who, "room.member_sync")
+            if e.data["user_id"] == str(user.id)]
+
+
+def test_a_joiner_going_catching_up_behind_ready_through_ticks_alone_reaches_the_others(hold_room):
+    """The icon other members see for a joiner must follow the label through the
+    ticker: catching_up -> behind (15 s) and behind -> ready (10 s in the zone) are
+    moved by `tick` with no report from the joiner, and each change is announced."""
+    r = hold_room
+    r.sync("b", "catching_up", 0)
+    assert member_syncs(r, "host", r.b) == ["buffering"]            # the report path (already worked)
+    assert member_syncs(r, "c", r.b) == ["buffering"]
+
+    r.clock[0] += 15_100
+    rooms.tick_all(r.db, r.clock[0])                                  # tick alone: -> behind
+    assert member_syncs(r, "host", r.b) == ["behind"]
+    assert member_syncs(r, "c", r.b) == ["behind"]
+
+    r.sync("b", "ready")                                            # back in the zone: still behind
+    assert member_syncs(r, "host", r.b) == []
+    r.clock[0] += 5_000
+    rooms.tick_all(r.db, r.clock[0])
+    assert member_syncs(r, "host", r.b) == []                         # no change, no event
+
+    r.clock[0] += 5_100
+    rooms.tick_all(r.db, r.clock[0])                                  # tick alone: 10 s in the zone -> ready
+    assert member_syncs(r, "host", r.b) == ["ready"]
+    assert member_syncs(r, "c", r.b) == ["ready"]
+    snap = rooms.get_snapshot(r.db, r.host, r.id)
+    assert {m["id"]: m["sync"] for m in snap["members"]}[str(r.b.id)] == "ready"
+
+
 # ---- client_id (acceptance 14) ---------------------------------------------------------
 def test_sync_from_an_unbound_client_id_is_409_unknown_client(hold_room):
     r = hold_room

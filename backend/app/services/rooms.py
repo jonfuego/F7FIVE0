@@ -38,7 +38,7 @@ from app.models.user import User, UserRole
 from app.services import library_access, live_hub, next_episode, room_limits, room_policy
 from app.services import room_settings
 from app.services.room_clock import (
-    AWAY, CLIENT_REPORT_STATES, Emit, RoomBrain, RoomState,
+    AWAY, CLIENT_REPORT_STATES, READY, Emit, RoomBrain, RoomState,
 )
 from app.services.room_limits import RateLimited
 from app.services.room_text import clean_name, clean_title
@@ -1065,6 +1065,11 @@ def _tick_room(db: Session, room_id: Any, now: int, settings: room_settings.Room
             db.rollback()
             return
         brain = _load_brain(db, rt, row)
+        # What each person looked like to the others before this pass: the
+        # presence pass, the settle and the tick all move labels with no report
+        # from the member (catching_up -> behind -> ready), and a changed label
+        # must be announced like report_sync does or the icon sticks.
+        labels_before = {c.user_id: brain.member_label(c.user_id) for c in brain.clients.values()}
         if not settings.enabled:
             _end_room(db, row, rt, "disabled", out)
             db.commit()
@@ -1095,10 +1100,26 @@ def _tick_room(db: Session, room_id: Any, now: int, settings: room_settings.Room
                 return
         emits = brain.tick(now)
         _apply_emits(db, row, rt, emits, out)
+        _announce_label_changes(db, row, brain, labels_before, out)
         if not grace and (now - int(_utc(row.last_activity_at).timestamp() * 1000)) >= IDLE_END_MS:
             _end_room(db, row, rt, "idle", out)
         db.commit()
     out.flush()
+
+
+def _announce_label_changes(db: Session, room: WatchRoom, brain: RoomBrain,
+                            before: dict[str, str], out: Outbox) -> None:
+    """room.member_sync for each joined member whose label differs from `before`
+    (same payload as report_sync's). A member with no client counts as ready."""
+    uids = set(before) | {c.user_id for c in brain.clients.values()}
+    changed = [u for u in sorted(uids) if brain.member_label(u) != before.get(u, READY)]
+    if not changed:
+        return
+    joined = _joined_ids(db, room.id)
+    for uid in changed:
+        if uid in joined:
+            out.to(joined, "room.member_sync",
+                   {"room_id": str(room.id), "user_id": uid, "sync": brain.member_label(uid)})
 
 
 def _check_access(db: Session, room: WatchRoom, rt: RoomRuntime, out: Outbox) -> bool:

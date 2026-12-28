@@ -87,7 +87,7 @@ def features() -> dict:
             "sonarr": arr_settings.configured("sonarr"),
             "lidarr": arr_settings.configured("lidarr"),
         },
-        # Watch Together. Off until an admin switches it on; clients hide the
+        # Watch Together. On by default; an admin can turn it off, and clients hide the
         # entry points while it is.
         "rooms": {"enabled": room_settings.enabled_for_features()},
     }

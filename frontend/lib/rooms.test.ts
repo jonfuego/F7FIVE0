@@ -166,6 +166,19 @@ test("room.member_sync updates one member; room.ended and room.removed clear the
   assert.equal(reduceEvent(view(), { type: "room.ended", data: { room_id: "elsewhere" } }).view.snapshot?.room.id, "r1");
 });
 
+test("room.member_sync for another member walks buffering -> behind -> ready: the icon shows, stays, then clears; other rooms and members are untouched", () => {
+  let v = view();
+  const icons: (string | null)[] = [];
+  for (const sync of ["buffering", "behind", "ready"]) {
+    v = reduceEvent(v, { type: "room.member_sync", data: { room_id: "r1", user_id: "u1", sync } }).view;
+    icons.push(memberStatus(v.snapshot!.members[1]));
+  }
+  assert.deepEqual(icons, ["buffering", "buffering", null]);
+  assert.equal(v.snapshot!.members[0].sync, "ready");
+  const other = reduceEvent(v, { type: "room.member_sync", data: { room_id: "elsewhere", user_id: "u1", sync: "behind" } });
+  assert.equal(other.view.snapshot!.members[1].sync, "ready");
+});
+
 test("room.invite adds a cleaned invite and raises the toast; hub.hello asks for a snapshot", () => {
   const out = reduceEvent(EMPTY_VIEW, { type: "room.invite", data: { room_id: "r2", host: { id: "h", display_name: "<b>H</b>\u202e" }, title: "T\u0000", media_kind: "movie" } });
   assert.equal(out.view.invites.length, 1);
