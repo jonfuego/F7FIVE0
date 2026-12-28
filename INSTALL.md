@@ -348,14 +348,30 @@ Sign in as admin, open the gear menu, then **Admin** to create accounts. There's
 ## Backups
 
 F7FIVE0's own data is the database plus `C:\F7FIVE0\data\art` and
-`C:\F7FIVE0\data\metadata-cache`. To back those up nightly, set
-`BACKUP_DEST` in `.env` (a folder or `\\nas\share` path), then from an
-elevated PowerShell in the install folder:
+`C:\F7FIVE0\data\metadata-cache`. A new install does not schedule the nightly
+backup. To turn it on, run this once from an elevated PowerShell window (Run
+as administrator), from the installed copy of the script:
 
 ```powershell
-cd C:\F7FIVE0
-.\scripts\register-backup-task.ps1
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File C:\F7FIVE0\scripts\Register-F7Backup.ps1
 ```
+
+It prints what it finds first (nothing is changed until it has), makes
+`C:\F7FIVE0-backups` readable by administrators and SYSTEM only, sets
+`BACKUP_DEST` in `.env` to that folder when it is empty (it never overwrites a
+value you set), registers the `F7FIVE0-Backup` task (SYSTEM, daily at 03:30,
+no stored password), runs one backup right away and checks the result. Running
+it again is safe.
+
+Each night the database goes to `<BACKUP_DEST>\db\f7five0-<stamp>.dump` with a
+`.sha256` next to it, checked with `pg_restore -l` before it is kept. Dumps
+older than 14 days are deleted, but the newest 3 always stay.
+`<BACKUP_DEST>\backup-status.txt` says whether the last run worked and when
+the last good one was; the log is `C:\F7FIVE0\logs\f7five0-backup.log`.
+
+To back up to a network share instead, set `BACKUP_DEST` to the share path and
+run `register-backup-task.ps1` (it asks for the account password the task
+needs to reach the share).
 
 ## Updating
 
