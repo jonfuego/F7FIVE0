@@ -9,6 +9,7 @@ import { BackButton } from "@/ui/BackButton";
 import { QueryState } from "@/ui/QueryState";
 import { Screen } from "@/ui/Screen";
 import { episodesForSeason, parseSeason, seasonTitle } from "@/ui/seasons";
+import { WatchTogetherButton } from "@/room/WatchTogetherButton";
 
 /** One season of a show (`/movies/season/<seriesId>/<n>`): its episodes,
  * each playable and with the File info menu, and a Back arrow to the show.
@@ -68,6 +69,7 @@ export default function SeasonScreen(): React.ReactElement {
                       </Text>
                     ) : null}
                   </Pressable>
+                  {fileId ? <WatchTogetherButton mediaFileId={fileId} compact /> : null}
                   {ep.media_files[0] ? (
                     <EpisodeFileMenu
                       file={ep.media_files[0]}

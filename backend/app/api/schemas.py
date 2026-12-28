@@ -1288,25 +1288,7 @@ class ReminderSnoozeIn(BaseModel):
     forever: bool = False
 
 
-# ---- Live channel + server clock ------------------------------------------
-class LiveEventOut(BaseModel):
-    """The typed live-event envelope as returned over HTTP (the SSE wire form
-    is the same JSON object). `ts` is server UNIX seconds; `id` is unique."""
-
-    type: str
-    data: Optional[object] = None
-    ts: float
-    id: str
-
-
-class LiveCommandRequest(BaseModel):
-    """A client -> server command posted to /api/live/command. `type` is a
-    dotted event name; `data` is an arbitrary JSON payload."""
-
-    type: str = Field(min_length=1, max_length=128)
-    data: Optional[object] = None
-
-
+# ---- Server clock -------------------------------------------------------------
 class ServerTimeOut(BaseModel):
     """Server clock for client offset / round-trip estimation."""
 

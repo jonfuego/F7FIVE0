@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { MarkWatchedButton } from "@/components/MarkWatchedButton";
 import { FileInfoMenuButton } from "@/components/FileInfoSheet";
+import { WatchTogetherButton } from "@/components/WatchTogetherButton";
 import { formatDuration } from "@/lib/format";
 import { useProgressMap } from "@/lib/progress";
 import { useIsAdmin } from "@/lib/use-is-admin";
@@ -74,6 +75,7 @@ export function EpisodeRow({ ep }: { ep: Episode }) {
       >
         {rowContent}
       </Link>
+      <WatchTogetherButton mediaFileId={primary.id} kind="episode" wrapperClass="ep-wt" />
       <FileInfoMenuButton
         file={primary}
         label={`S${ep.season_number}E${ep.episode_number} ${label}`}

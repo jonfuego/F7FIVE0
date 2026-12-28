@@ -962,6 +962,34 @@ INSTALL.md for the operator view.
   follows *arr settings into the URL, a URL rebuilt without the key, and any
   exception message that quotes it. Log entity, source and status only, and keep
   query strings out of `ArtValidationError` messages.
+- Watch Together rooms (backend, `api/rooms.py`, `services/rooms.py`,
+  `services/room_clock.py`; spec `f7-watch-together_task_v2.md`). Off until an
+  admin turns it on (`room_settings`). Rules that are easy to break:
+  - The live channel is `GET /api/live?client_id=<uuid>` and `GET /api/time`
+    only. `POST /api/live/command` is gone (it let any signed-in user publish any
+    event type to everyone); never add a generic client-to-server publish route.
+    Client messages get typed, room-scoped routes.
+  - `live_hub.publish()` is for system-wide events and refuses `room.*` types.
+    Room events go through `publish_to(user_ids, ...)` with the member set read
+    from the database at publish time (`rooms.Outbox`, flushed after commit).
+  - `GET /api/live` depends on no database session: `authenticate_stream` opens
+    its own short `db_session` through `resolve_session_user` (the same helper
+    `current_user` uses) and copies out plain values, so an open stream holds no
+    pooled connection. The stream re-checks its session FAMILY every 20 s on a
+    monotonic clock (a rotation is not a revoke; an explicit revoke anywhere in
+    the family ends it) and closes at the token `exp` with `hub.bye`.
+  - `BodyCapMiddleware` caps `/api/rooms` bodies at 4 KB by counting the bytes
+    read, not by trusting `Content-Length`.
+  - Room commands take the in-process per-room lock AND `SELECT ... FOR UPDATE`
+    (`USE_INPROCESS_LOCK`, `USE_ROW_LOCK` are test seams only); `rev` is gapless.
+  - Sync numbers live in `docs/room-sync-vectors.json`, read by the backend
+    tests and, later, the web and phone clients. A catch-up (joiner, recovering
+    member, drift hard seek) never creates a hold. A member's hold budget counts
+    the 1.2 s restart delay.
+  - Q1 (which media kinds a room may play) is `room_policy.ROOM_MEDIA_KINDS`;
+    Q3 (what happens when the host leaves) is `room_policy.on_host_leaves`. Each
+    has its own test, so changing either is a few lines.
+  - The Requests notification endpoints only know `models.notification.REQUEST_KINDS`.
 - Writing style for docs, comments, and commits: plain and direct, no em
   dashes.
 

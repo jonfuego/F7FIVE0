@@ -21,6 +21,8 @@ import { passkeysAvailable } from "@/auth/passkey";
 import { getApiBase } from "@/state/config";
 import { colors, fonts, MIN_TOUCH, radius, spacing, typography } from "@/state/theme";
 import { requestBadge } from "@/screens/requestUi";
+import { InvitesRow } from "@/room/InvitesRow";
+import { useRoom } from "@/room/RoomContext";
 import { Icon } from "@/ui/Icon";
 import { IconButton } from "@/ui/IconButton";
 import { AppUpdateCard } from "@/ui/AppUpdate";
@@ -34,6 +36,8 @@ export default function AccountScreen(): React.ReactElement {
   const { signOut } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  // Watch Together invites: shown whenever rooms are on, whatever Requests is.
+  const room = useRoom();
   // Requests only exist on servers connected to Radarr / Sonarr.
   const features = useQuery({
     queryKey: ["client-features"],
@@ -139,6 +143,10 @@ export default function AccountScreen(): React.ReactElement {
             ) : null}
             <Icon icon={ChevronRight} size={20} color={colors.textFaint} />
           </Pressable>
+        ) : null}
+
+        {room.enabled ? (
+          <InvitesRow count={room.view.invites.length} onPress={() => router.push("/account/invites")} />
         ) : null}
 
         <Pressable

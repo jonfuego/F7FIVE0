@@ -13,6 +13,9 @@ import type { MinVersions } from "@/api/types";
 import { DownloadProvider } from "@/download/DownloadProvider";
 import { AndroidAutoBridge } from "@/player/AndroidAutoBridge";
 import { PlayerProvider } from "@/player/PlayerProvider";
+import { RoomInviteBanner } from "@/room/RoomInviteBanner";
+import { RoomMusicLayer } from "@/room/RoomMusicLayer";
+import { RoomProvider } from "@/room/RoomProvider";
 import { AuthProvider, useApi, useAuth } from "@/state/auth";
 import { useAuthRedirect } from "@/state/useAuthRedirect";
 import {
@@ -20,6 +23,7 @@ import {
   clientPlatform,
   fillServerFromStamp,
   getApiBase,
+  IS_TV,
   loadServerUrl,
 } from "@/state/config";
 import { useAppFonts } from "@/state/fonts";
@@ -95,6 +99,7 @@ function AuthGate(): React.ReactElement {
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="now-playing" options={{ presentation: "modal", animation: "slide_from_bottom" }} />
       <Stack.Screen name="watch/[id]" options={{ presentation: "fullScreenModal" }} />
+      <Stack.Screen name="room/[mediaFileId]" />
     </Stack>
   );
 }
@@ -117,6 +122,9 @@ function GatedApp(): React.ReactElement {
       }
     >
       <AuthGate />
+      {/* Watch Together invites over any phone screen; the TV shows its banner on Home. */}
+      {IS_TV ? null : <RoomInviteBanner />}
+      <RoomMusicLayer />
       <AppUpdatePrompt />
     </ErrorBoundary>
   );
@@ -142,6 +150,7 @@ export default function RootLayout(): React.ReactElement {
           <AuthProvider>
             <DownloadProvider>
             <PlayerProvider>
+            <RoomProvider>
               <AndroidAutoBridge />
               <StatusBar style="light" />
               {!fontsLoaded || gate === "checking" ? (
@@ -151,6 +160,7 @@ export default function RootLayout(): React.ReactElement {
               ) : (
                 <GatedApp />
               )}
+            </RoomProvider>
             </PlayerProvider>
             </DownloadProvider>
           </AuthProvider>

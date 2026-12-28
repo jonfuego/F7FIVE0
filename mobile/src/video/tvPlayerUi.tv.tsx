@@ -74,6 +74,8 @@ export function TVPlayerControls(p: TVControlsProps): React.ReactElement {
       </View>
 
       <View style={styles.centre} pointerEvents="box-none">
+        {/* Read-only in a Watch Together room: no Play/Pause at all (spec 3.7). */}
+        {p.onTogglePause === null ? null : (
         <TVFocusZone trap={["left", "right"]} style={styles.centreZone}>
           <TVPressable
             hasTVPreferredFocus
@@ -88,6 +90,7 @@ export function TVPlayerControls(p: TVControlsProps): React.ReactElement {
             <Icon icon={p.paused ? Play : Pause} size={TV_CONTROL.iconGlyph * 2} color="#fff" fill />
           </TVPressable>
         </TVFocusZone>
+        )}
       </View>
 
       <LinearGradient colors={["transparent", "rgba(0,0,0,0.85)"]} style={styles.bottomScrim} pointerEvents="none" />

@@ -37,7 +37,7 @@ from app.api.media_files import content_disposition, optional_current_user
 from app.api.schemas import ClientErrorReport, MinClientVersionOut
 from app.config import settings
 from app.models.user import User
-from app.services import android_app, apk_stamp, arr_settings, nvenc_check
+from app.services import android_app, apk_stamp, arr_settings, nvenc_check, room_settings
 from app.services import security as security_service
 
 
@@ -87,6 +87,9 @@ def features() -> dict:
             "sonarr": arr_settings.configured("sonarr"),
             "lidarr": arr_settings.configured("lidarr"),
         },
+        # Watch Together. Off until an admin switches it on; clients hide the
+        # entry points while it is.
+        "rooms": {"enabled": room_settings.enabled_for_features()},
     }
 
 

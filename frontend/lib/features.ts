@@ -17,6 +17,8 @@ export type Features = {
   transcode?: { hardware: boolean };
   /** Which *arr apps are set up to add library details. */
   arr?: ArrFeatures;
+  /** Watch Together rooms. Off until an admin turns them on. */
+  rooms?: { enabled: boolean };
 };
 
 const NONE: Features = { requests: { enabled: false, movie: false, series: false }, public_url: null, passkeys: { enabled: false, rp_id: null } };

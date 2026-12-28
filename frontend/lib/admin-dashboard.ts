@@ -7,7 +7,7 @@
 //   - the "Needs attention" items (buildAttentionItems)
 //   - the five status tiles (versionTile, remoteTile, streamingTile,
 //     storageMeters, libraryTile)
-//   - the ten settings tiles (settingsTiles)
+//   - the twelve settings tiles (settingsTiles)
 //   - the old /admin#<section> links (adminRedirectForHash)
 //
 // A new admin area needs three things: a subpage under app/admin/<area>, an
@@ -24,11 +24,11 @@ import { scanRowHref, type ScanRow } from "./scans-rows.ts";
 export type AdminAreaId =
   | "users" | "library-folders" | "scans" | "metadata" | "arr"
   | "audio-analysis" | "remote-access" | "updates" | "activity"
-  | "library-health" | "organizer";
+  | "library-health" | "organizer" | "rooms";
 
 export type AdminArea = { id: AdminAreaId; label: string; href: string };
 
-/** The eleven settings areas, in the order of the section list and the tile grid. */
+/** The twelve settings areas, in the order of the section list and the tile grid. */
 export const ADMIN_AREAS: readonly AdminArea[] = [
   { id: "users", label: "Users", href: "/admin/users" },
   { id: "library-folders", label: "Libraries", href: "/admin/library-folders" },
@@ -41,6 +41,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
   { id: "remote-access", label: "Remote access", href: "/admin/remote-access" },
   { id: "updates", label: "Updates", href: "/admin/updates" },
   { id: "activity", label: "Activity log", href: "/admin/activity" },
+  { id: "rooms", label: "Watch together", href: "/admin/rooms" },
 ];
 
 export const ADMIN_HOME = "/admin";
@@ -722,7 +723,7 @@ export function arrStatus(arr: ArrLike): string {
   return on.length > 0 ? `${on.join(", ")} connected` : "Not connected";
 }
 
-/** The ten tiles of the settings grid, in ADMIN_AREAS order. A source that has
+/** The twelve tiles of the settings grid, in ADMIN_AREAS order. A source that has
  *  not loaded gives an empty status; the tile is still a link. */
 export function settingsTiles(src: SettingsSources): SettingsTile[] {
   const status: Record<AdminAreaId, { text: string; tone: Tone }> = {
@@ -737,6 +738,7 @@ export function settingsTiles(src: SettingsSources): SettingsTile[] {
     "remote-access": { text: "", tone: "neutral" },
     updates: { text: "", tone: "neutral" },
     activity: { text: "Sessions, sign-ins, play history", tone: "neutral" },
+    rooms: { text: "", tone: "neutral" },
   };
 
   if (src.users) {

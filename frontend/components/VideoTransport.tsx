@@ -31,6 +31,7 @@ import { Icon } from "@/components/Icon";
 import { Play, Pause, Volume2, VolumeX, Maximize, Minimize } from "lucide-react";
 import { videoElementController } from "@/lib/playerController";
 import type { PlayerController } from "@/lib/playerController";
+import { SHOWS_PLAY_PAUSE, SHOWS_SEEK_HANDLE, transportMode } from "@/lib/room-view";
 import { QualityControl, type QualityControlData } from "./QualityMenu";
 
 type Props = {
@@ -49,9 +50,19 @@ type Props = {
   // controls row near fullscreen; its menu opens upward. Null when there's
   // nothing to pick or while casting.
   quality?: QualityControlData | null;
+  // In a Watch Together room: without control the play, pause and seek controls
+  // are not rendered at all (volume, quality and fullscreen stay); with control
+  // they send room commands instead of acting on the element, and the room's
+  // echo moves the player.
+  room?: {
+    hasControl: boolean;
+    onTogglePlay: (isPlaying: boolean) => void;
+    onSeek: (sourceSec: number) => void;
+  } | null;
 };
 
-export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBeforeStart, quality }: Props) {
+export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBeforeStart, quality, room }: Props) {
+  const mode = transportMode(room);
   const offset = offsetSec > 0 ? offsetSec : 0;
   const barRef = useRef<HTMLDivElement | null>(null);
   // Uniform player controller (item 8c). The transport drives the <video>
@@ -167,6 +178,11 @@ export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBefo
   const togglePlay = () => {
     const v = videoEl;
     if (!v) return;
+    if (mode !== "local") {
+      // In a room the transport never acts on the element itself.
+      if (mode === "room_control" && room) room.onTogglePlay(!v.paused);
+      return;
+    }
     // Drive through the controller (item 8c). Same effect as calling the
     // element directly; routing it here means one code path a room can reuse.
     if (v.paused) {
@@ -193,6 +209,13 @@ export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBefo
     const v = videoEl;
     const t = sourceTimeAt(clientX);
     if (!v || t == null) return;
+    if (mode !== "local") {
+      if (mode === "room_control" && room) {
+        setCurrentTime(t); // preview under the pointer; the command moves the room
+        if (release) room.onSeek(t);
+      }
+      return;
+    }
     setCurrentTime(t);
     if (t < offset) {
       if (release && onSeekBeforeStart) onSeekBeforeStart(Math.floor(t));
@@ -272,19 +295,25 @@ export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBefo
     <>
       <div className="scrub">
         <span className="time">{formatDuration(currentTime)}</span>
-        <div
-          className="bar"
-          ref={barRef}
-          role="slider"
-          tabIndex={0}
-          aria-label="Seek"
-          aria-valuemin={0}
-          aria-valuemax={effectiveDuration > 0 ? Math.floor(effectiveDuration) : 0}
-          aria-valuenow={Math.floor(currentTime)}
-          onPointerDown={onScrubPointerDown}
-        >
-          <div className="fill" style={{ width: `${pct}%` }} />
-        </div>
+        {SHOWS_SEEK_HANDLE[mode] ? (
+          <div
+            className="bar"
+            ref={barRef}
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={effectiveDuration > 0 ? Math.floor(effectiveDuration) : 0}
+            aria-valuenow={Math.floor(currentTime)}
+            onPointerDown={onScrubPointerDown}
+          >
+            <div className="fill" style={{ width: `${pct}%` }} />
+          </div>
+        ) : (
+          <div className="bar" ref={barRef}>
+            <div className="fill" style={{ width: `${pct}%` }} />
+          </div>
+        )}
         <span className="time">
           {effectiveDuration > 0 ? formatDuration(effectiveDuration) : "—"}
         </span>
@@ -309,14 +338,16 @@ export function VideoTransport({ videoEl, durationSec, offsetSec = 0, onSeekBefo
           aria-label="Volume"
           className="vol-slider"
         />
-        <button
-          type="button"
-          className="k play"
-          onClick={togglePlay}
-          aria-label={isPlaying ? "Pause" : "Play"}
-        >
-          {isPlaying ? <PauseIcon /> : <PlayIcon />}
-        </button>
+        {SHOWS_PLAY_PAUSE[mode] ? (
+          <button
+            type="button"
+            className="k play"
+            onClick={togglePlay}
+            aria-label={isPlaying ? "Pause" : "Play"}
+          >
+            {isPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+        ) : null}
         <button
           type="button"
           className="k"

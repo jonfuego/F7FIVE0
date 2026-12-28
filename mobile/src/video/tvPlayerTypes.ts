@@ -13,7 +13,8 @@ export interface TVControlsProps {
   skip: { label: string; onPress: () => void } | null;
   /** The button that opened the last panel, which takes focus back when the panel closes. */
   returnFocusTo: TvPanel | null;
-  onTogglePause: () => void;
+  /** Null in a Watch Together room without control: the Play/Pause button is not rendered. */
+  onTogglePause: (() => void) | null;
   onOpenPanel: (panel: TvPanel) => void;
   /** True while the remote is on the play button (the seek row), false when it leaves. */
   onSeekZoneChange: (inZone: boolean) => void;

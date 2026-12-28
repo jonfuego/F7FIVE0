@@ -137,21 +137,10 @@ describe("LiveChannel", () => {
     }
   });
 
-  it("send() delegates to the injected command sender", async () => {
+  it("has no client-to-server publish path", () => {
     const f = fakeTransport();
-    const sent: Array<[string, unknown]> = [];
-    const ch = new LiveChannel({
-      baseUrl: "http://x",
-      getToken: () => "t",
-      transport: f.transport,
-      sendCommand: async (type, data) => {
-        sent.push([type, data]);
-        return { type, data, ts: 1, id: "e" };
-      },
-    });
-    const res = await ch.send("room.play", { at: 5 });
-    expect(sent).toEqual([["room.play", { at: 5 }]]);
-    expect(res?.type).toBe("room.play");
+    const ch = new LiveChannel({ baseUrl: "http://x", getToken: () => "t", transport: f.transport });
+    expect((ch as unknown as { send?: unknown }).send).toBeUndefined();
   });
 });
 
