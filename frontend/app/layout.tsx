@@ -3,6 +3,7 @@ import "./globals.css";
 import CastBootstrap from "@/components/CastBootstrap";
 import { MiniPlayer } from "@/components/MiniPlayer";
 import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
+import { RoomsLayer } from "@/components/RoomsLayer";
 import { QueueProvider } from "@/lib/queue";
 
 export const metadata: Metadata = {
@@ -60,6 +61,7 @@ export default function RootLayout({
       <body>
         <CastBootstrap />
         <ServiceWorkerRegistrar />
+        <RoomsLayer />
         <QueueProvider>
           {children}
           <MiniPlayer />

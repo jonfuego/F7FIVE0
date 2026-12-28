@@ -9,7 +9,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Icon } from "@/components/Icon";
 import { SkipBack, SkipForward, Play, Pause, ListMusic } from "lucide-react";
@@ -27,6 +27,13 @@ import { prefHeight, readQualityPref, writeQualityPref } from "@/lib/quality";
 import { browserClientCaps } from "@/lib/playback-caps";
 import { artSized } from "@/lib/art-url";
 import { watchTitle } from "@/lib/watch-title";
+import { RoomBar } from "@/components/RoomBar";
+import { RoomChat } from "@/components/RoomChat";
+import { RoomPlayPrompt } from "@/components/RoomPlayPrompt";
+import { roomStore, useRoomState } from "@/lib/room-store";
+import { expectedPositionMs } from "@/lib/room-sync";
+import { routeForRoom } from "@/lib/room-view";
+import { useRoomPlayback } from "@/lib/use-room-playback";
 
 const AUDIO_CONTAINERS = new Set([
   "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "wma",
@@ -103,6 +110,14 @@ export default function WatchPage() {
   const params = useParams<{ mediaFileId: string }>();
   const mediaFileId = params?.mediaFileId;
   const router = useRouter();
+  // Watch Together: /watch/<id>?room=<roomId>. In a room the room sets the start
+  // position and drives play, pause and seek; the page otherwise plays as usual.
+  const roomParam = useSearchParams()?.get("room") ?? null;
+  const roomState = useRoomState();
+  const roomSnap = roomState.view.snapshot;
+  const [chatOpen, setChatOpen] = useState(false);
+  const inRoom = !!roomParam && !!roomSnap && roomSnap.room.id === roomParam && roomSnap.room.state === "open";
+  const wasInRoom = useRef(false);
   // The dock owns the only <audio> element. If the queue is already
   // playing this same media_file_id, defer to the dock so playback
   // doesn't gap or double-up. We render a "linked" view instead of
@@ -263,6 +278,25 @@ export default function WatchPage() {
     }
     let cancelled = false;
 
+    // In a room the room decides where playback starts (its position now), so
+    // there is no resume prompt. If the room is gone, fall through to the usual flow.
+    if (roomParam) {
+      (async () => {
+        await roomStore.refreshSnapshot();
+        const snap = roomStore.getState().view.snapshot;
+        if (cancelled) return;
+        if (snap && snap.room.id === roomParam && snap.state.media_file_id === mediaFileId) {
+          const posMs = expectedPositionMs(snap.state, roomStore.serverNow());
+          setResume({ kind: "chose", resumeSec: Math.max(0, Math.floor(posMs / 1000)) });
+        } else {
+          setResume({ kind: "chose", resumeSec: 0 });
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     // Fast path: when the user expanded the running mini-player by
     // clicking the album cover, the dock writes an "mh:expand" hint to
     // sessionStorage with the current playhead. We consume it here so
@@ -356,6 +390,37 @@ export default function WatchPage() {
     };
   }, [mediaFileId, resume, useDockAudio, quality]);
 
+  // The room moved to another file (`next`): follow it. The room ended or this
+  // client was removed: drop `?room` and carry on as a normal player.
+  useEffect(() => {
+    if (!roomParam || !mediaFileId) return;
+    if (inRoom) {
+      wasInRoom.current = true;
+      const to = routeForRoom(roomSnap, mediaFileId);
+      if (to) router.replace(to);
+    } else if (wasInRoom.current) {
+      wasInRoom.current = false;
+      router.replace(`/watch/${mediaFileId}`);
+    }
+  }, [roomParam, inRoom, roomSnap, mediaFileId, router]);
+
+  const { playBlocked, playLocal } = useRoomPlayback({
+    snapshot: inRoom ? roomSnap : null,
+    videoEl,
+    offsetSec: stream?.mode === "hls" ? (stream.timeline_offset_sec ?? stream.offset_sec ?? 0) : 0,
+    playingRoomFile: inRoom && roomSnap?.state.media_file_id === mediaFileId,
+    restartAt: onSeekBeforeStart,
+  });
+
+  const roomTransport =
+    inRoom && roomSnap
+      ? {
+          hasControl: roomSnap.me.has_control,
+          onTogglePlay: (playing: boolean) => void roomStore.command(playing ? "pause" : "play"),
+          onSeek: (sourceSec: number) => void roomStore.command("seek", sourceSec * 1000),
+        }
+      : null;
+
   function onServerQuality(height: number) {
     writeQualityPref(String(height));
     // Source position: a resumed HLS stream's element clock reads 0 at the
@@ -443,7 +508,9 @@ export default function WatchPage() {
             stream={stream}
             onError={setError}
             initialResume={initialResume}
-            markers={markers}
+            autoPlay={!roomParam}
+            hideCast={inRoom}
+            markers={inRoom ? [] : markers}
             onVideoEl={setVideoEl}
             serverQuality={quality}
             onServerQuality={onServerQuality}
@@ -459,6 +526,8 @@ export default function WatchPage() {
           <LoadingBox />
         )}
 
+        <RoomPlayPrompt blocked={inRoom && playBlocked} onPlay={playLocal} />
+
         <div className="controls">
           {stream && !useDockAudio ? (
             // Video path: the real transport, driving the <video> directly.
@@ -472,6 +541,7 @@ export default function WatchPage() {
               }
               onSeekBeforeStart={onSeekBeforeStart}
               quality={qualityControl}
+              room={roomTransport}
             />
           ) : (
             // Dock-audio path: the decorative scrub, driven by the dock tick.
@@ -512,6 +582,36 @@ export default function WatchPage() {
           ) : null}
         </div>
       </div>
+      {inRoom && roomSnap ? (
+        <RoomBar
+          snapshot={roomSnap}
+          error={roomState.error}
+          actions={{
+            leave: () => void roomStore.leave().then(() => router.replace(`/watch/${mediaFileId}`)),
+            end: () => void roomStore.end().then(() => router.replace(`/watch/${mediaFileId}`)),
+            setControl: (id, v) => void roomStore.setControl(id, v),
+            setEveryone: (v) => void roomStore.setEveryoneControls(v),
+            makeHost: (id) => void roomStore.makeHost(id),
+            remove: (id) => void roomStore.remove(id),
+            next: () => void roomStore.command("next"),
+          }}
+        />
+      ) : null}
+      {inRoom && roomSnap ? (
+        <RoomChat
+          chat={roomState.view.chat}
+          me={roomSnap.me.user_id}
+          names={new Map(roomSnap.members.map((m) => [m.id, m.display_name]))}
+          error={roomState.chatError}
+          open={chatOpen}
+          onToggle={() => setChatOpen((v) => !v)}
+          actions={{
+            send: (text) => roomStore.sendMessage(text),
+            remove: (id) => void roomStore.deleteMessage(id),
+            react: (id) => void roomStore.react(id),
+          }}
+        />
+      ) : null}
       <QueuePanel open={panelOpen} onClose={() => setPanelOpen(false)} />
     </div>
   );

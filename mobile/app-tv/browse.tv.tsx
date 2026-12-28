@@ -11,6 +11,7 @@ import { TVFocusZone } from "@/tv/TVFocusZone";
 import { TVInfoPanel } from "@/tv/TVInfoPanel";
 import { ContinueWatchingCard } from "@/ui/ContinueWatchingCard.tv";
 import { PosterCard } from "@/ui/PosterCard.tv";
+import { TVRoomInviteBanner } from "@/room/TVRoomInviteBanner";
 import { QueryState } from "@/ui/QueryState";
 import { Tile } from "@/ui/Tile.tv";
 
@@ -38,9 +39,10 @@ export default function TvBrowse(): React.ReactElement {
   const settled = queries.some((q) => q.data !== undefined);
   const refetchAll = () => queries.forEach((q) => void q.refetch());
   const focus = initialFocus(rails);
-
   return (
     <TVFocusZone>
+      {/* Watch Together: an open invite as a focusable banner over the rows. */}
+      <TVRoomInviteBanner />
       <TVInfoPanel store={store} fallbackTitle="Home" />
       <QueryState
         isLoading={!settled && queries.some((q) => q.isLoading)}

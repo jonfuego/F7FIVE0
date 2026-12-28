@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app import log_redact
+from app.body_cap import BodyCapMiddleware
 from app.config import settings
 from app.db import db_session, engine
 from app.services import nas_auth, scan_status, server_version
@@ -40,6 +41,7 @@ from app.api import collections as collections_routes
 from app.api import remote_access as remote_access_routes
 from app.api import tracks as tracks_routes
 from app.api import requests as requests_routes
+from app.api import rooms as rooms_routes
 from app.api import sessions as sessions_routes
 from app.api import setup as setup_routes
 from app.api import stream as stream_routes
@@ -130,6 +132,12 @@ async def client_ip_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+# Added last so it is the outermost layer: a room body over 4 KB (counted on the
+# bytes actually read) is answered 413 before anything else runs.
+app.add_middleware(BodyCapMiddleware, prefix="/api/admin/rooms")
+app.add_middleware(BodyCapMiddleware, prefix="/api/rooms")
+
+
 @app.get("/api/health")
 async def health():
     return {
@@ -187,6 +195,10 @@ app.include_router(stream_routes.router, prefix="/api", tags=["stream"])
 # hub is in-process: the API runs one uvicorn worker (see CLAUDE.md and
 # docs/realtime.md); multi-worker would need PostgreSQL LISTEN/NOTIFY.
 app.include_router(live_routes.router, prefix="/api", tags=["live"])
+# Watch Together rooms (non-chat). The body cap is a raw ASGI middleware, so a
+# chunked or understated body is stopped before any handler runs.
+app.include_router(rooms_routes.router, prefix="/api/rooms", tags=["rooms"])
+app.include_router(rooms_routes.admin_router, prefix="/api/admin/rooms", tags=["admin", "rooms"])
 app.include_router(webhook_routes.router, prefix="/api/webhooks", tags=["webhooks"])
 app.include_router(remote_access_routes.router, prefix="/api/admin/remote-access", tags=["admin", "remote-access"])
 app.include_router(admin_arr_routes.router, prefix="/api/admin/arr", tags=["admin", "arr"])

@@ -8,6 +8,8 @@ import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { colors, fonts, spacing } from "@/state/theme";
+import { useRoom } from "@/room/RoomContext";
+import { inviteCount, LABELS } from "@/room/roomLabels";
 import { HiveWordmark } from "@/ui/HiveWordmark";
 import { Icon } from "@/ui/Icon";
 import { tvNavItems } from "./backPolicy";
@@ -22,12 +24,22 @@ export function TVNavBar({ state, navigation }: BottomTabBarProps): React.ReactE
   const { insets } = useTVLayout();
   const items = tvNavItems(state.routes.map((r) => r.name));
   const activeName = state.routes[state.index]?.name;
+  // Watch Together invites waiting (the banner on Home has Join / Decline).
+  const room = useRoom();
+  const invites = room.enabled ? inviteCount(room.view.invites.length) : null;
   return (
     <TVFocusZone style={styles.zone}>
       <View style={[styles.bar, { paddingHorizontal: insets.h, paddingTop: insets.v }]}>
         <TVNoFocus>
           <HiveWordmark height={TV_CONTROL.logo} />
         </TVNoFocus>
+        {invites ? (
+          <TVNoFocus>
+            <Text style={styles.invites} accessibilityLabel={`${LABELS.invites}, ${invites}`}>
+              {`${LABELS.invites} ${invites}`}
+            </Text>
+          </TVNoFocus>
+        ) : null}
         <TVFocusZone trap={["left", "right"]} style={styles.items}>
           {items.map((it) => {
             const route = state.routes.find((r) => r.name === it.route);
@@ -83,4 +95,5 @@ const styles = StyleSheet.create({
   itemFocus: { backgroundColor: colors.surfaceHi },
   label: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.nav, color: colors.text },
   labelOn: { color: colors.onHive },
+  invites: { fontFamily: fonts.uiSemiBold, fontSize: TV_TYPE.nav, color: colors.accent },
 });

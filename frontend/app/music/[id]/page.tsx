@@ -5,6 +5,7 @@
 
 "use client";
 
+import { WatchTogetherButton } from "@/components/WatchTogetherButton";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
@@ -187,6 +188,11 @@ function AlbumHero({ album }: { album: AlbumDetail }) {
                 >
                   + Queue
                 </button>
+                <WatchTogetherButton
+                  kind="track"
+                  mediaFileId={queueItems[0].media_file_id}
+                  mediaFileIds={queueItems.map((i) => i.media_file_id)}
+                />
                 <button
                   type="button"
                   className="btn ghost"

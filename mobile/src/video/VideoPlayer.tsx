@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
+  MessageCircle,
   Pause,
   Play,
   SkipBack,
@@ -63,7 +64,13 @@ import { createHoldSeek, runRemoteAction, type HoldSeek, type RemoteIO } from ".
 import { panelSections, panelTitle, playerBackLayers, preferredRowKey, trackSummary, type PanelPick, type TvPanel } from "./tvPlayerModel";
 import { TVOptionsPanel, TVPlayerControls, TVPlayerError, TVUpNextCard, useTVPlayerBack } from "./tvPlayerUi";
 import { activeMarker, clampSeek, formatClock, hlsBaseOffset, upNextState } from "./transport";
+import { skipButton, upNextAllowed, type SkipAction } from "./roomPlayerGate";
 import { videoController } from "@/player/playerController";
+import { RoomMemberStrip } from "@/room/RoomMemberStrip";
+import { ReactionBurst, RoomChatSheet } from "@/room/RoomChatSheet";
+import { useRoom } from "@/room/RoomContext";
+import { TVRoomChatStrip } from "@/room/TVRoomChatStrip";
+import { useRoomPlayback } from "@/room/useRoomPlayback";
 
 interface VideoPlayerProps {
   mediaFileId: string;
@@ -322,6 +329,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
     [duration, base, receiverSeek],
   );
 
+  const seekAbsRef = useRef(seekAbs);
+  seekAbsRef.current = seekAbs;
+
   // Uniform player controller (item 8c). Groundwork so a future watch-together
   // room can command this player (play/pause/seek/setRate) and read its
   // position without knowing it is react-native-video. Behavior is unchanged:
@@ -341,16 +351,76 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
       }),
     [],
   );
-  // Keep the eslint deps happy without changing behavior: the controller is a
-  // stable groundwork handle the room layer will drive later.
-  void controller;
+  // Watch Together (spec Range C): in a room playing this title the room drives the
+  // controller (rate nudge, seek, ready / buffering / catching_up reports); the
+  // transport sends room commands with control and is read-only without. Cast is
+  // hidden in a room (Q8), so the room only ever drives the local player.
+  const room = useRoomPlayback({
+    mediaFileId,
+    controller,
+    seekAbs: (sec) => seekAbsRef.current(sec),
+    offsetSec: () => baseRef.current,
+    restartAt: (sec) => {
+      positionRef.current = sec;
+      setPosition(sec);
+      recovered.current = false;
+      void loadUrlRef.current();
+    },
+    ready: !!stream && !casting && !error,
+    onFollowMedia: onPlayNext,
+  });
+  // Any open room counts (even one still on another title, which this player is about to follow): the
+  // player's own surfaces then never advance or seek it locally (Checker B-1; roomPlayerGate.ts).
+  const inRoom = room.bound;
+  // Chat and reactions (Range D): the phone's sheet and the TV's read-only strip.
+  const roomCtx = useRoom();
+  const [chatOpen, setChatOpen] = useState(false);
+  const roomChat = roomCtx.view.chat;
+  const roomNames = useMemo(
+    () => new Map((room.snapshot?.members ?? []).map((m) => [m.id, m.display_name])),
+    [room.snapshot?.members],
+  );
+  const pruneReactions = roomCtx.actions?.pruneReactions;
+  useEffect(() => {
+    if (!inRoom || !pruneReactions) return;
+    const t = setInterval(() => pruneReactions(), 1000);
+    return () => clearInterval(t);
+  }, [inRoom, pruneReactions]);
+  useEffect(() => {
+    if (!inRoom) setChatOpen(false);
+  }, [inRoom]);
+  const inRoomRef = useRef(inRoom);
+  inRoomRef.current = inRoom;
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const loadUrlRef = useRef(loadUrl);
+  loadUrlRef.current = loadUrl;
+  /** The transport's play/pause: a room command in a room (nothing without control). */
+  const userTogglePause = useCallback(() => {
+    if (inRoomRef.current) {
+      roomRef.current.command(pausedRef.current ? "play" : "pause");
+      return;
+    }
+    setPaused((p) => !p);
+  }, []);
+  /** The transport's seek (absolute source seconds): a room command in a room. */
+  const userSeek = useCallback((absSec: number) => {
+    if (inRoomRef.current) {
+      roomRef.current.command("seek", absSec);
+      return;
+    }
+    seekAbsRef.current(absSec);
+  }, []);
 
   const next = nextEp.data ?? null;
-  const upNext = upNextState(position, markers.data, !!next && !!onPlayNext);
+  // In a room there is no Up Next card and nothing advances by itself (A7): the countdown never starts.
+  const roomGate = { bound: inRoom, hasControl: room.mode === "room_control" };
+  const upNext = upNextState(position, markers.data, upNextAllowed(roomGate) && !!next && !!onPlayNext);
   const marker = activeMarker(position, markers.data);
 
+  /** The local Up Next advance. Never in a room: there the room's `next` moves everyone. */
   const advance = useCallback(() => {
-    if (advanced.current || !next || !onPlayNext) return;
+    if (inRoomRef.current || advanced.current || !next || !onPlayNext) return;
     advanced.current = true;
     onPlayNext(next.media_file_id);
   }, [next, onPlayNext]);
@@ -454,8 +524,6 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
   // between the seek row and the track buttons. Phones never get these events.
   const controlsVisibleRef = useRef(controlsVisible);
   controlsVisibleRef.current = controlsVisible;
-  const seekAbsRef = useRef(seekAbs);
-  seekAbsRef.current = seekAbs;
   const upNextShowingRef = useRef(false);
   const holdSeek = useRef<HoldSeek | null>(null);
   if (holdSeek.current === null) {
@@ -474,6 +542,12 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
       seekBy: (delta) => seekAbsRef.current(positionRef.current + delta),
       startHold: (delta) => holdSeek.current?.start(delta),
       stopHold: () => holdSeek.current?.stop(),
+      roomCommand: (c) => {
+        const rm = roomRef.current;
+        if (c.cmd === "toggle") rm.command(pausedRef.current ? "play" : "pause");
+        else if (c.cmd === "seekBy") rm.command("seek", positionRef.current + c.deltaSec);
+        else rm.command(c.cmd);
+      },
     }),
     [scheduleHide],
   );
@@ -485,6 +559,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         controlsVisible: controlsVisibleRef.current,
         seekZone: seekZoneRef.current,
         focusOwned: tvPanelRef.current !== null || upNextShowingRef.current,
+        room: inRoomRef.current ? { hasControl: roomRef.current.mode === "room_control" } : null,
       });
       for (const a of actions) runRemoteAction(a, remoteIO);
     },
@@ -561,6 +636,20 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
   // (src/video/tvPlayerModel.ts). The phone's stub does nothing and leaves Back to the navigator.
   const upNextVisible = upNext.show && !upNextDismissed && !!next;
   upNextShowingRef.current = IS_TV && upNextVisible;
+  // Skip intro / Skip credits (phone and TV): local outside a room, a room command with control, not
+  // rendered without control (roomPlayerGate.ts).
+  const skip = skipButton(marker, roomGate, {
+    hasNext: !!next,
+    canAdvanceLocally: !!next && !!onPlayNext,
+    upNextShowing: upNextVisible,
+  });
+  const runSkip = (a: SkipAction): void => {
+    if (a.kind === "roomSeek") room.command("seek", a.sec);
+    else if (a.kind === "roomNext") room.command("next");
+    else if (inRoomRef.current) return;
+    else if (a.kind === "advance") advance();
+    else seekAbs(a.sec);
+  };
   useTVPlayerBack(
     playerBackLayers({
       panel: tvPanel,
@@ -666,7 +755,12 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
             const rel = positionRef.current - base;
             if (rel > 0) ref.current?.seek(rel);
           }}
-          onEnd={advance}
+          onBuffer={({ isBuffering }) => controller.emitter.emit("buffering", isBuffering)}
+          onEnd={() => {
+            controller.emitter.emit("ended", undefined);
+            // In a room the controller's Skip credits sends the room's `next`, which moves everyone.
+            if (!inRoomRef.current) advance();
+          }}
           rate={rate}
           progressUpdateInterval={1000}
           enterPictureInPictureOnLeave
@@ -683,6 +777,21 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           the Pressable above. collapsable={false} keeps Android from
           flattening it away. */}
       <View style={StyleSheet.absoluteFill} collapsable={false} />
+      {inRoom && room.snapshot && controlsVisible ? (
+        <View style={IS_TV ? styles.roomStripTv : styles.roomStrip} pointerEvents="none">
+          <RoomMemberStrip snapshot={room.snapshot} size={IS_TV ? "tv" : "phone"} />
+        </View>
+      ) : null}
+      {inRoom && room.snapshot && IS_TV && controlsVisible && roomCtx.actions ? (
+        <View style={styles.roomChatTv} pointerEvents="box-none">
+          <TVRoomChatStrip chat={roomChat} names={roomNames} onReact={(id) => void roomCtx.actions?.react(id)} />
+        </View>
+      ) : null}
+      {inRoom && !IS_TV && !chatOpen ? (
+        <View style={styles.roomBurst} pointerEvents="none">
+          <ReactionBurst chat={roomChat} names={roomNames} />
+        </View>
+      ) : null}
       {controlsVisible && IS_TV && TVPlayerControls ? (
         <TVPlayerControls
           title={stream.title ?? "Now playing"}
@@ -690,18 +799,9 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
           position={position}
           duration={duration}
           summary={trackSummary(tvPanelState)}
-          skip={
-            marker && marker.kind === "intro"
-              ? { label: "Skip intro", onPress: () => seekAbs(marker.end_sec) }
-              : marker && marker.kind === "credits" && !upNextVisible
-                ? { label: "Skip credits", onPress: () => (next && onPlayNext ? advance() : seekAbs(marker.end_sec)) }
-                : null
-          }
+          skip={skip ? { label: skip.label, onPress: () => runSkip(skip.action) } : null}
           returnFocusTo={returnFocusTo}
-          onTogglePause={() => {
-            setPaused((p) => !p);
-            scheduleHide();
-          }}
+          onTogglePause={room.mode === "room_readonly" ? null : () => { userTogglePause(); scheduleHide(); }}
           onOpenPanel={openTvPanel}
           onSeekZoneChange={(inZone) => {
             seekZoneRef.current = inZone;
@@ -715,7 +815,10 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
             <Text style={styles.title} numberOfLines={1}>
               {stream.title ?? "Now playing"}
             </Text>
-            <CastButton tintColor="#fff" />
+            {inRoom ? null : <CastButton tintColor="#fff" />}
+            {inRoom ? (
+              <IconButton icon={MessageCircle} onPress={() => setChatOpen(true)} accessibilityLabel="Chat" color="#fff" />
+            ) : null}
             <IconButton
               icon={SlidersHorizontal}
               onPress={() => setPickerOpen(true)}
@@ -723,10 +826,11 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
               color="#fff"
             />
           </View>
+          {room.mode === "room_readonly" ? null : (
           <View style={styles.centerRow}>
             <Pressable
               onPress={() => {
-                seekAbs(positionRef.current - 10);
+                userSeek(positionRef.current - 10);
                 scheduleHide();
               }}
               accessibilityRole="button"
@@ -742,7 +846,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
                 if (castingRef.current) {
                   void (pausedRef.current ? receiver.play() : receiver.pause()).catch(() => undefined);
                 }
-                setPaused((p) => !p);
+                userTogglePause();
                 scheduleHide();
               }}
               accessibilityLabel={paused ? "Play" : "Pause"}
@@ -753,7 +857,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
             />
             <Pressable
               onPress={() => {
-                seekAbs(positionRef.current + 30);
+                userSeek(positionRef.current + 30);
                 scheduleHide();
               }}
               accessibilityRole="button"
@@ -764,15 +868,19 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
               <Text style={styles.jumpTxt}>30</Text>
             </Pressable>
           </View>
+          )}
           <View style={styles.bottomBar}>
-            <Scrubber
-              position={position}
-              duration={duration}
-              onSeek={(sec) => {
-                seekAbs(sec);
-                scheduleHide();
-              }}
-            />
+            {/* Without control no seek control is rendered at all (spec 3.7); the times stay. */}
+            {room.mode === "room_readonly" ? null : (
+              <Scrubber
+                position={position}
+                duration={duration}
+                onSeek={(sec) => {
+                  userSeek(sec);
+                  scheduleHide();
+                }}
+              />
+            )}
             <View style={styles.timeRow}>
               <Text style={styles.time} accessibilityLabel={`Elapsed ${formatClock(position)}`}>
                 {formatClock(position)}
@@ -785,24 +893,14 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         </View>
       ) : null}
 
-      {!IS_TV && marker && marker.kind === "intro" ? (
+      {!IS_TV && skip ? (
         <Pressable
-          onPress={() => seekAbs(marker.end_sec)}
+          onPress={() => runSkip(skip.action)}
           accessibilityRole="button"
-          accessibilityLabel="Skip intro"
+          accessibilityLabel={skip.label}
           style={styles.skipBtn}
         >
-          <Text style={styles.skipTxt}>Skip intro</Text>
-        </Pressable>
-      ) : null}
-      {!IS_TV && marker && marker.kind === "credits" && !(upNext.show && !upNextDismissed) ? (
-        <Pressable
-          onPress={() => (next && onPlayNext ? advance() : seekAbs(marker.end_sec))}
-          accessibilityRole="button"
-          accessibilityLabel="Skip credits"
-          style={styles.skipBtn}
-        >
-          <Text style={styles.skipTxt}>Skip credits</Text>
+          <Text style={styles.skipTxt}>{skip.label}</Text>
         </Pressable>
       ) : null}
 
@@ -819,7 +917,7 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         />
       ) : null}
 
-      {!IS_TV && upNext.show && !upNextDismissed && next ? (
+      {!IS_TV && upNextVisible && next ? (
         <View style={styles.upNext} accessibilityLabel={`Up Next ${next.title}, playing in ${upNext.secondsLeft} seconds`}>
           <Text style={styles.upNextLabel}>UP NEXT</Text>
           <Text style={styles.upNextTitle} numberOfLines={2}>
@@ -843,6 +941,21 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
         </View>
       ) : null}
 
+      {!IS_TV && inRoom && room.snapshot && roomCtx.actions ? (
+        <Modal visible={chatOpen} transparent animationType="slide" onRequestClose={() => setChatOpen(false)}>
+          <View style={styles.chatBackdrop}>
+            <RoomChatSheet
+              chat={roomChat}
+              me={room.snapshot.me.user_id}
+              error={roomCtx.chatError}
+              onSend={(text) => roomCtx.actions!.sendMessage(text)}
+              onDelete={(id) => void roomCtx.actions?.deleteMessage(id)}
+              onReact={(id) => void roomCtx.actions?.react(id)}
+              onClose={() => setChatOpen(false)}
+            />
+          </View>
+        </Modal>
+      ) : null}
       <Modal visible={pickerOpen} transparent animationType="slide" onRequestClose={() => setPickerOpen(false)}>
         <View style={styles.sheetBackdrop}>
           <View style={styles.sheet}>
@@ -945,6 +1058,11 @@ export function VideoPlayer({ mediaFileId, resumeSec = 0, onClose, onPlayNext, a
 }
 
 const styles = StyleSheet.create({
+  roomStrip: { position: "absolute", left: spacing.md, right: spacing.md, top: 64 },
+  roomStripTv: { position: "absolute", left: 48, right: 48, top: 32 },
+  roomChatTv: { position: "absolute", right: 48, top: 96, width: 560 },
+  roomBurst: { position: "absolute", left: spacing.md, right: spacing.md, bottom: 140 },
+  chatBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.4)" },
   fill: { flex: 1, backgroundColor: "#000" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#000", gap: spacing.md },
   castPanel: {

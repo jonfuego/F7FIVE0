@@ -3,13 +3,13 @@
 // Hover and keyboard focus lift the tile 3 px up and left and draw the HIVE
 // offset behind it; the global :focus-visible ring is the focus cue.
 //
-// The hrefs below are the same ten as ADMIN_AREAS in lib/admin-dashboard.ts
+// The hrefs below are the same twelve as ADMIN_AREAS in lib/admin-dashboard.ts
 // (admin-dashboard.test.ts checks they match). A new admin area gets a subpage,
 // an ADMIN_AREAS entry, a row here and a hash entry.
 
 import Link from "next/link";
 import {
-  Activity, AudioLines, Download, FileWarning, FolderOpen, Globe, Plug, RefreshCw, Tags, TriangleAlert, Users, Wand2,
+  Activity, AudioLines, Clapperboard, Download, FileWarning, FolderOpen, Globe, Plug, RefreshCw, Tags, TriangleAlert, Users, Wand2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Icon } from "@/components/Icon";
@@ -31,6 +31,7 @@ const TILE: Record<AdminAreaId, { icon: LucideIcon; href: string }> = {
   "remote-access": { icon: Globe, href: "/admin/remote-access" },
   updates: { icon: Download, href: "/admin/updates" },
   activity: { icon: Activity, href: "/admin/activity" },
+  rooms: { icon: Clapperboard, href: "/admin/rooms" },
 };
 
 export function SettingsGrid({ state, now }: { state: OverviewState; now: number }) {

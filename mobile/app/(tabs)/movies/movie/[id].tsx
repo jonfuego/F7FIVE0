@@ -17,6 +17,7 @@ import { DownloadButton } from "@/ui/DownloadButton";
 import { QueryState } from "@/ui/QueryState";
 import { BackButton } from "@/ui/BackButton";
 import { Screen } from "@/ui/Screen";
+import { WatchTogetherButton } from "@/room/WatchTogetherButton";
 
 function formatTime(sec: number): string {
   const h = Math.floor(sec / 3600);
@@ -99,6 +100,7 @@ function MovieDetailScreen(): React.ReactElement {
                       {resumeAt ? `Resume from ${formatTime(resumeAt)}` : "Play"}
                     </Text>
                   </Pressable>
+                  <WatchTogetherButton mediaFileId={fileId} />
                   {resumeAt ? (
                     <Pressable
                       accessibilityRole="button"

@@ -361,6 +361,28 @@ def _client_address_is_an_address(engine, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_room_state():
+    """Rooms keep settings, per-room memory and rate windows in process memory;
+    never let one test's rooms or limits leak into the next."""
+    from app.services import live_hub, room_limits, room_settings, rooms
+
+    def _clean():
+        room_settings.reset_cache()
+        room_limits.windows.reset()
+        rooms.reset_runtime()
+        rooms.USE_INPROCESS_LOCK = True
+        rooms.USE_ROW_LOCK = True
+        rooms._race_hook = None
+        live_hub.hub = live_hub.LiveHub()
+        from tests.rooms_support import ImmediateLoop
+        live_hub.hub.bind_loop(ImmediateLoop())
+
+    _clean()
+    yield
+    _clean()
+
+
+@pytest.fixture(autouse=True)
 def _reset_tmdb_key_cache():
     """The saved TMDB key is cached per process; start each test clean."""
     from app.services import arr_settings, tmdb_key

@@ -19,6 +19,7 @@ import { apiGet, refreshSession } from "@/lib/client-api";
 import { notificationBadge } from "@/lib/requests";
 import type { RequestNotifications } from "@/lib/types";
 import { loadUpdateBadge } from "@/lib/update-badge";
+import { RoomInvitesEntry } from "@/components/RoomInvitesEntry";
 
 type Me = {
   id: string;
@@ -142,6 +143,7 @@ export function GearMenu() {
               </span>
             ) : null}
           </Link>
+          <RoomInvitesEntry onNavigate={() => setOpen(false)} />
           {hasApp ? (
             <a
               href="/download/android"

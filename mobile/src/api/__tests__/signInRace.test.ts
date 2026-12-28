@@ -17,6 +17,9 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 interface Sim {
   client: ApiClient;
+  /** The model server and token store, so a second client can be started the way a reopened app starts. */
+  server: typeof fetch;
+  tokenStore: TokenStore;
   events: string[];
   store: { value: string | null };
   stop: () => Promise<void>;
@@ -121,6 +124,8 @@ function build(seed: number): Sim {
   let afterSignIn = "";
   return {
     client,
+    server: server as unknown as typeof fetch,
+    tokenStore,
     events,
     store,
     stop: async () => {
@@ -156,6 +161,16 @@ describe("signing in again after a sign-out, with background requests running", 
       if (last !== "signedIn" || sim.store.value === null) {
         failures.push(`seed ${seed}: events=${sim.events.join(",")} store=${sim.store.value}`);
       }
+      // Closing and reopening the app: a new client reads only what is on disk. The saved token must still
+      // be one the server accepts, or the person is signed in on screen but logged out the next time.
+      const reopened = new ApiClient({
+        baseUrl: "http://x",
+        tokenStore: sim.tokenStore,
+        fetchImpl: sim.server,
+        sleepImpl: async () => {},
+      });
+      const restored = await reopened.bootstrap().catch(() => false);
+      if (!restored) failures.push(`seed ${seed}: reopening the app would sign out; events=${sim.events.join(",")}`);
     }
     expect(failures).toEqual([]);
   }, 120000);

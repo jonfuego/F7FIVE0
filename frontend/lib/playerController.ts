@@ -18,6 +18,9 @@ export type PlayerEventMap = {
   buffering: boolean;
   // Playback reached the end of the media.
   ended: void;
+  // The browser refused play() (autoplay policy: NotAllowedError); false once the
+  // element is playing again. Lets a room show a local Play control.
+  blocked: boolean;
 };
 
 export type PlayerEvent = keyof PlayerEventMap;
@@ -51,6 +54,7 @@ export class PlayerEmitter {
     position: new Set(),
     buffering: new Set(),
     ended: new Set(),
+    blocked: new Set(),
   };
 
   on<E extends PlayerEvent>(
@@ -86,7 +90,10 @@ export function videoElementController(
     if (v) emitter.emit("position", offsetSec() + (v.currentTime || 0));
   };
   const onWaiting = () => emitter.emit("buffering", true);
-  const onPlaying = () => emitter.emit("buffering", false);
+  const onPlaying = () => {
+    emitter.emit("buffering", false);
+    emitter.emit("blocked", false);
+  };
   const onEnded = () => emitter.emit("ended", undefined);
 
   function ensureBound() {
@@ -111,7 +118,13 @@ export function videoElementController(
     play() {
       ensureBound();
       const p = bound?.play();
-      if (p && typeof p.catch === "function") p.catch(() => {});
+      if (p && typeof p.catch === "function") {
+        p.catch((err: unknown) => {
+          // Only the autoplay policy is a "needs a click" case; an AbortError is a
+          // load or pause that interrupted the call.
+          if ((err as { name?: string } | null)?.name === "NotAllowedError") emitter.emit("blocked", true);
+        });
+      }
     },
     pause() {
       ensureBound();

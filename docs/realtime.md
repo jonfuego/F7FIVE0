@@ -7,8 +7,10 @@ local test, and what still needs checking on the VM.
 ## Transport chosen: Server-Sent Events (SSE) + POST
 
 The live channel is a long-lived `text/event-stream` HTTP response from the API
-(`GET /api/live`), with client-to-server commands sent as ordinary
-`POST /api/live/command`. WebSockets also work through the proxy (see the local
+(`GET /api/live`). There is no generic client-to-server publish route
+(`POST /api/live/command` was removed: it let any signed-in user push any
+event type to every client); features with client messages get their own typed
+routes, such as `/api/rooms/{id}/commands`. WebSockets also work through the proxy (see the local
 test below); SSE was kept for the auth model, not because WebSockets fail.
 
 ### Why SSE and not WebSockets
@@ -31,8 +33,8 @@ not the deciding factor. These are:
   already sends through Cloudflare Tunnel, Tailscale Funnel and Caddy.
   WebSocket passthrough is per-front-door behavior that still needs checking
   on each one.
-- What the channel needs today is mostly server-to-client push; client
-  commands are rare and fit ordinary POSTs.
+- What the channel needs is server-to-client push; client messages are rare
+  and go over ordinary typed POSTs.
 
 Decision (Jon, 2026-10-04): keep SSE + POST.
 
@@ -47,14 +49,27 @@ both send it; do not remove it.
 
 ### Shape of what was built
 
-- Backend: `backend/app/api/live.py` - `GET /api/live` (SSE), `POST
-  /api/live/command`, `GET /api/time` (server clock). In-process hub in
+- Backend: `backend/app/api/live.py` - `GET /api/live?client_id=<uuid>` (SSE), `GET /api/time` (server clock). In-process hub in
   `backend/app/services/live_hub.py` with a typed `LiveEvent` envelope
   (`type`, `data`, `ts`, `id`) and a `publish()` API other server code calls.
 - The library folder scan publishes a real `library.scan_finished` event
   (`backend/app/scheduler.py`) to prove the hub end to end.
 - Web client: `frontend/lib/live.ts` (EventSource + reconnect backoff +
   heartbeat watchdog; `fetchServerClock`). BFF: `frontend/app/api/live/`.
+  - The server names every frame (`event: <type>`) and an EventSource hands a named
+    event only to a listener for that name, so the channel registers a listener per
+    type in `LIVE_EVENT_TYPES` (`onmessage` alone sees nothing).
+  - It opens `/api/live?client_id=<uuid>` (random per page load, kept in memory). The
+    BFF forwards a FIXED upstream URL and only `client_id`, and only when it is a UUID
+    (`frontend/lib/live-bff.ts`); the raw query string never goes upstream.
+  - Before every reconnect it runs `GET /api/session/me` (client-api.ts refreshes an
+    expired cookie), so a reconnect after the 15 minute token expiry does not loop on 401.
+  - `hub.bye {reason}`: `token_expired` refreshes and reconnects at once;
+    `session_ended`, `user_inactive` and `replaced` do not reconnect; `overflow` (the
+    stream fell 256 events behind and was dropped) reconnects with backoff, then the
+    room store fetches a snapshot on `hub.hello`.
+  - One channel per tab (`liveManager`), opened while something listens and rooms are
+    on and the visitor is past the login page.
 - App client: `mobile/src/live/liveChannel.ts` (XMLHttpRequest SSE transport,
   incremental frame parsing, reconnect backoff, heartbeat watchdog).
 
@@ -121,7 +136,7 @@ TestClient normally.
 Run these on the VM, where the real front doors are configured. For each,
 confirm a `GET /api/live` SSE stream stays open, flushes `hub.ping` heartbeats
 (~every 20s), and delivers a published event (trigger a library scan and watch
-for `library.scan_finished`), and that `POST /api/live/command` returns 200.
+for `library.scan_finished`), and that `POST /api/live/command` answers 404.
 
 - [ ] **Cloudflare Tunnel**: confirm the named tunnel (`F7FIVE0-Tunnel`) passes
       the SSE stream without buffering or idle-timing it out. Cloudflare buffers

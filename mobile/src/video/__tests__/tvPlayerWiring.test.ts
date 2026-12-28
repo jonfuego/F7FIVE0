@@ -29,9 +29,10 @@ describe("the player on a TV", () => {
 
   it("the phone keeps its overlay, its Skip buttons and its Up Next card", () => {
     expect(src).toContain(") : controlsVisible ? ( <View style={styles.overlay} pointerEvents=\"box-none\">");
-    expect(src).toContain('{!IS_TV && marker && marker.kind === "intro" ? (');
-    expect(src).toContain('{!IS_TV && marker && marker.kind === "credits"');
-    expect(src).toContain("{!IS_TV && upNext.show && !upNextDismissed && next ? (");
+    // One Skip button for both markers, its label and action from roomPlayerGate.skipButton.
+    expect(src).toContain("{!IS_TV && skip ? (");
+    expect(src).toContain("accessibilityLabel={skip.label}");
+    expect(src).toContain("{!IS_TV && upNextVisible && next ? (");
     expect(src).toContain("<Modal visible={pickerOpen}");
   });
 

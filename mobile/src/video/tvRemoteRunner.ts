@@ -1,6 +1,6 @@
 // Carrying out the remote's actions, and the held-key seek repeat, apart from React so jest can drive a
 // whole key sequence with fake timers.
-import { REMOTE_HOLD_INTERVAL_MS, type RemoteAction } from "./tvRemote";
+import { REMOTE_HOLD_INTERVAL_MS, type RemoteAction, type RoomRemoteCommand } from "./tvRemote";
 
 /** What the player lets the remote do. */
 export interface RemoteIO {
@@ -14,6 +14,8 @@ export interface RemoteIO {
   seekBy(deltaSec: number): void;
   startHold(deltaSec: number): void;
   stopHold(): void;
+  /** In a room: send the command (the player follows the room state that comes back). */
+  roomCommand?(command: RoomRemoteCommand): void;
 }
 
 export function runRemoteAction(a: RemoteAction, io: RemoteIO): void {
@@ -41,6 +43,9 @@ export function runRemoteAction(a: RemoteAction, io: RemoteIO): void {
       break;
     case "seekStop":
       io.stopHold();
+      break;
+    case "room":
+      io.roomCommand?.(a.command);
       break;
   }
 }

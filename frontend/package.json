@@ -7,7 +7,7 @@
     "build": "next build --webpack",
     "start": "next start -p 3001",
     "lint": "eslint .",
-    "test": "node --test \"lib/*.test.ts\" \"*.test.js\"",
+    "test": "node --import ./scripts/register-ts-loader.mjs --test \"lib/*.test.ts\" \"*.test.js\"",
     "icons": "node scripts/generate-icons.mjs",
     "screenshots": "node scripts/generate-screenshots.mjs"
   },

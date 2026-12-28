@@ -47,6 +47,7 @@ JOB_BULK_ACTION = "bulk_action"
 JOB_ORGANIZER_PREVIEW = "organizer_preview"
 JOB_ORGANIZER_APPLY = "organizer_apply"
 JOB_ORGANIZER_UNDO = "organizer_undo"
+JOB_ROOM_TICK = "room_tick"
 
 # Once a day, give or take an hour, so a fleet of servers doesn't hit GitHub
 # at the same second. Checking never installs anything.
@@ -577,6 +578,17 @@ def _run_duckdns_refresh() -> None:
         log.warning("scheduled DuckDNS refresh failed")
 
 
+def _run_room_tick() -> None:
+    """Watch Together ticker (every 2 s): presence, holds, access, idle rooms. One
+    pass at a time; never raises (a failed pass is logged and the next one runs)."""
+    try:
+        from app.services import rooms as rooms_service
+        with db_session() as db:
+            rooms_service.tick_all(db)
+    except Exception:
+        log.exception("room tick failed")
+
+
 def _run_art_copies_backfill() -> None:
     """One-shot after boot: build the 300 / 600 px copies for art saved before
     they existed. Batched and paced, own session, never raises; a rerun creates
@@ -920,6 +932,17 @@ def start() -> BackgroundScheduler:
             # First look a few minutes after boot (spread out a little), then daily.
             next_run_time=datetime.now(timezone.utc) + timedelta(seconds=300 + random.randint(0, 300)),
         )
+    # Watch Together ticker: one 2 s job, one instance at a time. Cheap when no
+    # room is open (one indexed query).
+    sched.add_job(
+        _run_room_tick,
+        trigger=IntervalTrigger(seconds=2),
+        id=JOB_ROOM_TICK,
+        name="watch together ticker",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
     # Runs once, a minute after boot, so startup is not delayed. Cheap on every
     # later boot (it only stats files that already have their copies).
     sched.add_job(

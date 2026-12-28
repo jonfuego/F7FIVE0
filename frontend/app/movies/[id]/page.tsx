@@ -25,6 +25,7 @@ import {
   joinMeta,
 } from "@/lib/format";
 import { movieActivityLine } from "@/lib/movie-activity";
+import { WatchTogetherButton } from "@/components/WatchTogetherButton";
 import { chosenVersion, readyVersions, versionLabels } from "@/lib/movie-versions";
 import { useProgressMap } from "@/lib/progress";
 import { invalidateLists } from "@/lib/list-cache";
@@ -279,6 +280,9 @@ function MovieHero({
                 Not on disk
               </button>
             )}
+            {primary ? (
+              <WatchTogetherButton mediaFileId={primary.id} kind="movie" />
+            ) : null}
             {primary ? (
               <FileWatchedButton fileId={primary.id} />
             ) : null}
