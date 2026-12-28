@@ -199,6 +199,16 @@ test("the host sees Can control, Make host and Remove for another member; a memb
   assert.ok(guest.includes("Leave"));
 });
 
+test("the member menu opens up (the bar is at the bottom of the page), before any JS measures it", () => {
+  const html = renderToStaticMarkup(h(RoomBar, { snapshot: snapshot(), actions }));
+  const panel = html.match(/<div[^>]*data-testid="room-member-menu"[^>]*>/);
+  assert.ok(panel, "member menu panel is marked");
+  assert.match(panel[0], /data-placement="up"/);
+  // anchored above the ⋯ button, not below it
+  assert.match(panel[0], /\bbottom-full\b/);
+  assert.doesNotMatch(panel[0], /\btop-full\b/);
+});
+
 test("status icons: buffering and away members are marked, ready ones are not", () => {
   const html = renderToStaticMarkup(
     h(RoomBar, {
