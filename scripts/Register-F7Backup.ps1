@@ -18,6 +18,8 @@
        the install folder can be changed by a non-admin (SYSTEM would run it).
     2. Create the backup folder (default C:/F7FIVE0-backups) and make it
        SYSTEM + Administrators only. Stray extra entries are removed and named.
+       A folder that already exists and is owned by the account running this
+       script is refused (nothing changed).
     3. If BACKUP_DEST is unset or empty in the env file, set it to the default
        by rewriting that one line in place (the file keeps its ACL; no other
        byte changes; no value is printed). If it is already the default, leave
@@ -54,6 +56,19 @@ param(
     [string] $LogFile        = ''
 )
 
+# Module loading: this script can run elevated or as SYSTEM, and Windows PowerShell 5.1 searches a per-user module
+# folder (Documents/WindowsPowerShell/Modules) before System32. Any non-elevated process of that user can write there,
+# so a planted module with the name of a cmdlet module would run as admin. Autoloading is therefore switched off and
+# the modules this script uses are imported from System32 by full path, before anything else runs.
+# Windows PowerShell only: pwsh 7 is not what the task or the go window runs this script with.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $PSModuleAutoLoadingPreference = 'None'
+    $f7ModDir = [System.IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
+    foreach ($f7Mod in @('Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'ScheduledTasks')) {
+        Import-Module -Name ([System.IO.Path]::Combine($f7ModDir, $f7Mod, ($f7Mod + '.psd1'))) -ErrorAction Stop
+    }
+}
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
@@ -77,6 +92,11 @@ function Get-Sha256Hex([string]$Path) {
         try { return ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() }
         finally { $sha.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+# A program from System32 by full path, never found through PATH (this runs elevated).
+function Get-System32Exe([string]$Name) {
+    return [System.IO.Path]::Combine([Environment]::SystemDirectory, $Name)
 }
 
 function Test-IsElevated {
@@ -104,7 +124,8 @@ function Get-SidString($identity) {
 # -TrustedSids), or an Allow entry with any write-class right for another SID. @() when it is admin-only.
 function Get-WriteFindings([string]$Path, [string[]]$TrustedSids = @()) {
     $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') + @($TrustedSids)
-    $writeMask = 2 + 4 + 16 + 64 + 256 + 65536 + 262144 + 524288
+    # Generic bits (GENERIC_WRITE 0x40000000, GENERIC_ALL 0x10000000) stay unmapped on inherit-only entries; they count too.
+    $writeMask = 2 + 4 + 16 + 64 + 256 + 65536 + 262144 + 524288 + 1073741824 + 268435456
     $found = @()
     $acl = Get-Acl -LiteralPath $Path
     $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
@@ -116,6 +137,15 @@ function Get-WriteFindings([string]$Path, [string[]]$TrustedSids = @()) {
         if (([int]$ace.FileSystemRights -band $writeMask) -ne 0) { $found += ('write ' + $sid) }
     }
     return $found
+}
+
+# S3: '' when $Path is not owned by the account running this script. A folder that already exists and is owned by that
+# account was made, or can still be changed, by something running as that account without elevation: refuse it.
+function Get-OwnedByRunnerFinding([string]$Path, [string]$RunnerSid) {
+    $acl = Get-Acl -LiteralPath $Path
+    $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($ownerSid -eq $RunnerSid) { return ('owned by ' + $RunnerSid + ', the account running this script') }
+    return ''
 }
 
 function Get-AclSummary([string]$Path) {
@@ -132,14 +162,14 @@ function Set-AdminOnlyAcl([string]$Path, [string[]]$AlsoFullSids = @()) {
     $keepSids = @('S-1-5-18', 'S-1-5-32-544') + @($AlsoFullSids)
     $a = @($Path, '/inheritance:r')
     foreach ($s in $keepSids) { $a += '/grant:r'; $a += ('*' + $s + ':(OI)(CI)F') }
-    $r = Invoke-Native 'icacls.exe' $a
+    $r = Invoke-Native (Get-System32Exe 'icacls.exe') $a
     if ($r.Code -ne 0) { throw ('icacls could not set the ACL on ' + $Path + ' (exit ' + $r.Code + ')') }
     $removed = @()
     $acl = Get-Acl -LiteralPath $Path
     foreach ($ace in $acl.Access) {
         $sid = Get-SidString $ace.IdentityReference
         if (($keepSids -contains $sid) -or $sid -eq 'S-1-3-0') { continue }
-        $r2 = Invoke-Native 'icacls.exe' @($Path, '/remove', ('*' + $sid))
+        $r2 = Invoke-Native (Get-System32Exe 'icacls.exe') @($Path, '/remove', ('*' + $sid))
         if ($r2.Code -ne 0) { throw ('icacls could not remove ' + $sid + ' from ' + $Path + ' (exit ' + $r2.Code + ')') }
         $removed += $sid
     }
@@ -390,13 +420,18 @@ function Invoke-F7BackupRegistration {
 
         # 2. the backup folder
         $dest = [IO.Path]::GetFullPath($DefaultDest)
-        if (-not (Test-Path -LiteralPath $dest)) { [void](New-Item -ItemType Directory -Path $dest); Say ('2. created ' + $dest) }
+        $existed = Test-Path -LiteralPath $dest
+        if ($existed) {
+            if (([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw ('REFUSED: ' + $dest + ' is a reparse point. Nothing was changed.') }
+            $mine = Get-OwnedByRunnerFinding $dest ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+            if ($mine) { throw ('REFUSED: ' + $dest + ' already exists and is ' + $mine + '; something that is not elevated may still be able to change its ACL. Nothing was changed. Rename the folder as an administrator and run this again.') }
+        } else { [void](New-Item -ItemType Directory -Path $dest); Say ('2. created ' + $dest) }
         if (([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw ('REFUSED: ' + $dest + ' is a reparse point') }
         $removed = @(Set-AdminOnlyAcl $dest)
         if ($removed.Count -gt 0) { Say ('   removed these entries from the folder ACL: ' + ($removed -join ', ')) }
         $f = @(Get-WriteFindings $dest)
         if ($f -contains ('owner ' + ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))) {
-            $r = Invoke-Native 'icacls.exe' @($dest, '/setowner', '*S-1-5-32-544')
+            $r = Invoke-Native (Get-System32Exe 'icacls.exe') @($dest, '/setowner', '*S-1-5-32-544')
             if ($r.Code -ne 0) { throw ('could not set the owner of ' + $dest + ' to Administrators (exit ' + $r.Code + ')') }
             $f = @(Get-WriteFindings $dest)
         }

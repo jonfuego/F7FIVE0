@@ -54,6 +54,19 @@ param(
     [string] $PgRoot        = 'C:\Program Files\PostgreSQL'
 )
 
+# Module loading: this script can run elevated or as SYSTEM, and Windows PowerShell 5.1 searches a per-user module
+# folder (Documents/WindowsPowerShell/Modules) before System32. Any non-elevated process of that user can write there,
+# so a planted module with the name of a cmdlet module would run as admin. Autoloading is therefore switched off and
+# the modules this script uses are imported from System32 by full path, before anything else runs.
+# Windows PowerShell only: pwsh 7 is not what the task or the go window runs this script with.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $PSModuleAutoLoadingPreference = 'None'
+    $f7ModDir = [System.IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
+    foreach ($f7Mod in @('Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security')) {
+        Import-Module -Name ([System.IO.Path]::Combine($f7ModDir, $f7Mod, ($f7Mod + '.psd1'))) -ErrorAction Stop
+    }
+}
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
@@ -224,13 +237,14 @@ try {
     $metaSrc = Get-EnvValue $envText 'METADATA_CACHE_ROOT'
     if ([string]::IsNullOrWhiteSpace($metaSrc)) { $metaSrc = Join-Path $dataRoot 'metadata-cache' }
 
+    $robocopyExe = [System.IO.Path]::Combine([Environment]::SystemDirectory, 'robocopy.exe')
     foreach ($pair in @(
         @{ Src = $artSrc;  Dst = (Join-Path $dest 'art') },
         @{ Src = $metaSrc; Dst = (Join-Path $dest 'metadata-cache') }
     )) {
         if (Test-Path -LiteralPath $pair.Src) {
             # /MT parallelizes the copy: the art tree is thousands of small files. /MIR still mirrors deletes.
-            robocopy $pair.Src $pair.Dst /MIR /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+            & $robocopyExe $pair.Src $pair.Dst /MIR /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
             # robocopy exit codes below 8 are success (0-7 = copied/extra/mismatch, not failure).
             if ($LASTEXITCODE -ge 8) { throw ('robocopy of ' + $pair.Src + ' failed (' + $LASTEXITCODE + ')') }
             Log ('mirrored ' + $pair.Src + ' -> ' + $pair.Dst)
