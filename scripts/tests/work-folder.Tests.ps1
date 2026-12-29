@@ -81,9 +81,24 @@ Write-Output ('KEPTENV ' + $env:F7KEEP + '.' + [string][Environment]::GetEnviron
         $call = [regex]::Match($t, 'Invoke-Native \$psExe @\(.-NoProfile.+')
         if (-not $call.Success) { throw "ASSERT FAILED: the lockdown call was not found" }
         if (-not $call.Value.Contains("TEMP = `$lockTmp; TMP = `$lockTmp")) { throw ("ASSERT FAILED: the lockdown child gets TEMP and TMP from the private folder: " + $call.Value) }
-        $i1 = $t.IndexOf("Get-WriteFindings `$lockTmp")
+        $i1 = $t.IndexOf("`$lockTmp = Get-AdminOnlyWorkDir (Join-Path (Join-Path `$InstallDir 'logs') 'lockdown-tmp')")
         $i2 = $t.IndexOf($call.Value)
-        if ($i1 -lt 0 -or $i1 -gt $i2) { throw "ASSERT FAILED: the private TEMP folder is checked admin-only before the check runs" }
-        if (-not $t.Contains("'lockdown-tmp'")) { throw "ASSERT FAILED: the private TEMP folder is lockdown-tmp under the logs folder" }
+        if ($i1 -lt 0 -or $i1 -gt $i2) { throw "ASSERT FAILED: the private TEMP folder (lockdown-tmp under the logs folder) is checked admin-only before the check runs" }
+    }
+
+    It "Get-AdminOnlyWorkDir refuses a folder a normal user can write, one it just made and one that already exists (red on a056951)" {
+        . (Join-Path $PSScriptRoot "backup.helpers.ps1")
+        $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        . (Join-Path (Join-Path $repo "scripts") "Register-F7Backup.ps1")
+        $root = New-TempRoot "f7cwd-"
+        try {
+            $new = Join-Path $root "made-now"
+            $msg = ""
+            try { [void](Get-AdminOnlyWorkDir $new); $msg = "NO THROW" } catch { $msg = [string]$_.Exception.Message }
+            Assert-That ($msg -match "REFUSED|could not set the owner") ("a folder made under a user-writable parent is refused (this run is not elevated): " + $msg)
+            $msg2 = ""
+            try { [void](Get-AdminOnlyWorkDir $root); $msg2 = "NO THROW" } catch { $msg2 = [string]$_.Exception.Message }
+            Assert-That ($msg2 -match "REFUSED") ("an existing folder owned by the running account is refused: " + $msg2)
+        } finally { Remove-TempRoot $root }
     }
 }

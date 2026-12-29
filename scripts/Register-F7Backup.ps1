@@ -165,6 +165,29 @@ function Get-OwnedByRunnerFinding([string]$Path, [string]$RunnerSid) {
     return ''
 }
 
+# A scratch folder for a child that compiles or writes temp files while elevated: it lives under an admin-only parent and
+# must itself be admin-only. Made if absent (a new folder gets the Administrators owner when this account would own it,
+# like the backup folder); a link, a folder that already exists and is owned by the running account (S3), or anything
+# a normal user could write to is refused. Returns the path.
+function Get-AdminOnlyWorkDir([string]$Path) {
+    $existed = Test-Path -LiteralPath $Path
+    if (-not $existed) { [void](New-Item -ItemType Directory -Path $Path -Force) }
+    if (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw ('REFUSED: ' + $Path + ' is a reparse point. Nothing was changed.') }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($existed) {
+        $mine = Get-OwnedByRunnerFinding $Path $me
+        if ($mine) { throw ('REFUSED: ' + $Path + ' already exists and is ' + $mine + '. Nothing was changed.') }
+    }
+    $f = @(Get-WriteFindings $Path)
+    if (-not $existed -and ($f -contains ('owner ' + $me))) {
+        $r = Invoke-Native (Get-System32Exe 'icacls.exe') @($Path, '/setowner', '*S-1-5-32-544')
+        if ($r.Code -ne 0) { throw ('could not set the owner of ' + $Path + ' to Administrators (exit ' + $r.Code + ')') }
+        $f = @(Get-WriteFindings $Path)
+    }
+    if ($f.Count -gt 0) { throw ('REFUSED: ' + $Path + ' is not admin-only (' + ($f -join ', ') + '). Nothing was changed.') }
+    return $Path
+}
+
 function Get-AclSummary([string]$Path) {
     $acl = Get-Acl -LiteralPath $Path
     $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
@@ -473,11 +496,7 @@ function Invoke-F7BackupRegistration {
             # Add-Type in the check compiles C# with csc.exe and loads the result into this elevated run. Its temp files must
             # not sit in the signed-in user's TEMP (a normal process of that user could swap them), so the child gets a
             # TEMP inside the install folder's admin-only logs folder, checked here the same way as the folders above.
-            $lockTmp = Join-Path (Join-Path $InstallDir 'logs') 'lockdown-tmp'
-            if (-not (Test-Path -LiteralPath $lockTmp)) { [void](New-Item -ItemType Directory -Path $lockTmp -Force) }
-            if (([IO.File]::GetAttributes($lockTmp) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw ('REFUSED: ' + $lockTmp + ' is a reparse point. Nothing was changed.') }
-            $tf = @(Get-WriteFindings $lockTmp)
-            if ($tf.Count -gt 0) { throw ('REFUSED: ' + $lockTmp + ' is not admin-only (' + ($tf -join ', ') + '); the lockdown check would compile into a folder a normal user can change. Nothing was changed.') }
+            $lockTmp = Get-AdminOnlyWorkDir (Join-Path (Join-Path $InstallDir 'logs') 'lockdown-tmp')
             $lr = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $LockdownScript, '-InstallDir', $InstallDir) @{ TEMP = $lockTmp; TMP = $lockTmp }
             foreach ($l in $lr.Output) { Say ('   lockdown: ' + $l) }
             if ($lr.Code -ne 0) { throw ('Test-EnvLockdown exit ' + $lr.Code) }
