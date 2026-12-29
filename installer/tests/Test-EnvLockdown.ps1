@@ -55,6 +55,19 @@ if (-not (Get-Command Get-CaddyDataProblems -ErrorAction SilentlyContinue)) {
     # installed copy has everything and this block does not run.
     . (Join-Path (Split-Path -Parent $PSScriptRoot) "common.ps1")
 }
+# Compile the ACL helper (Add-Type, csc.exe) from the System32 folder, whatever folder this run was started in. A pwsh 7
+# window's folder holds a PowerShell 7 System.dll, csc.exe looks in the current folder first for the unqualified System.dll
+# Add-Type references, and the compile then fails ("forwarded to System.Private.CoreLib", "Unable to find type [F7Acl]").
+# Initialize-F7Acl does nothing when the type already exists, so the checks below use the compiled copy.
+if ($PSVersionTable.PSEdition -eq 'Desktop' -and (Get-Command Initialize-F7Acl -ErrorAction SilentlyContinue)) {
+    $f7OldDir = [Environment]::CurrentDirectory
+    try {
+        [Environment]::CurrentDirectory = [Environment]::SystemDirectory
+        Initialize-F7Acl
+    } catch {
+        Write-Host ("INFO the ACL helper did not compile: " + $_.Exception.Message)
+    } finally { [Environment]::CurrentDirectory = $f7OldDir }
+}
 
 # Which account does each service run as? SYSTEM needs no extra reader.
 $readers = @()

@@ -104,13 +104,30 @@ function Test-IsElevated {
 }
 
 # Runs a native program; its stderr never becomes a terminating error (Windows PowerShell 5.1 under 'Stop').
-function Invoke-Native([string]$exe, [string[]]$argList) {
+# The child always starts in the System32 folder, whatever folder this process was started in: the go window is a
+# pwsh 7 window whose folder holds a PowerShell 7 System.dll, and Add-Type's csc.exe looks in the current folder first
+# for the unqualified System.dll it is asked to reference (so the F7Acl compile failed there). $childEnv names
+# environment variables to set for this one child (restored after); a $null value removes the variable.
+function Invoke-Native([string]$exe, [string[]]$argList, [hashtable]$childEnv = @{}) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    $oldDir = [Environment]::CurrentDirectory
+    $savedEnv = @{}
     try {
+        Push-Location -LiteralPath ([Environment]::SystemDirectory)
+        [Environment]::CurrentDirectory = [Environment]::SystemDirectory
+        foreach ($k in @($childEnv.Keys)) {
+            $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+            [Environment]::SetEnvironmentVariable($k, $childEnv[$k], 'Process')
+        }
         $o = & $exe @argList 2>&1
         $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prev }
+    } finally {
+        foreach ($k in @($savedEnv.Keys)) { [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process') }
+        [Environment]::CurrentDirectory = $oldDir
+        Pop-Location
+        $ErrorActionPreference = $prev
+    }
     return [pscustomobject]@{ Code = $code; Output = @($o | ForEach-Object { [string]$_ }) }
 }
 
@@ -453,7 +470,15 @@ function Invoke-F7BackupRegistration {
         $psExe = Join-Path (Join-Path (Join-Path (Join-Path $env:SystemRoot 'System32') 'WindowsPowerShell') 'v1.0') 'powershell.exe'
         if ($LockdownScript) {
             if (-not (Test-Path -LiteralPath $LockdownScript)) { throw ('the lockdown check script is missing: ' + $LockdownScript) }
-            $lr = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $LockdownScript, '-InstallDir', $InstallDir)
+            # Add-Type in the check compiles C# with csc.exe and loads the result into this elevated run. Its temp files must
+            # not sit in the signed-in user's TEMP (a normal process of that user could swap them), so the child gets a
+            # TEMP inside the install folder's admin-only logs folder, checked here the same way as the folders above.
+            $lockTmp = Join-Path (Join-Path $InstallDir 'logs') 'lockdown-tmp'
+            if (-not (Test-Path -LiteralPath $lockTmp)) { [void](New-Item -ItemType Directory -Path $lockTmp -Force) }
+            if (([IO.File]::GetAttributes($lockTmp) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw ('REFUSED: ' + $lockTmp + ' is a reparse point. Nothing was changed.') }
+            $tf = @(Get-WriteFindings $lockTmp)
+            if ($tf.Count -gt 0) { throw ('REFUSED: ' + $lockTmp + ' is not admin-only (' + ($tf -join ', ') + '); the lockdown check would compile into a folder a normal user can change. Nothing was changed.') }
+            $lr = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $LockdownScript, '-InstallDir', $InstallDir) @{ TEMP = $lockTmp; TMP = $lockTmp }
             foreach ($l in $lr.Output) { Say ('   lockdown: ' + $l) }
             if ($lr.Code -ne 0) { throw ('Test-EnvLockdown exit ' + $lr.Code) }
             Say '3. Test-EnvLockdown passed'
@@ -506,6 +531,15 @@ function Invoke-F7BackupRegistration {
 
 # Dot-sourcing (the tests) loads the functions only.
 if ($MyInvocation.InvocationName -eq '.') { return }
+
+# Start in System32, not in the folder of whatever window launched this script (see Invoke-Native). Paths given on the
+# command line are made absolute first, against the folder this process was started in.
+foreach ($f7p in @('InstallDir', 'LockdownScript', 'LogFile')) {
+    $f7v = [string](Get-Variable -Name $f7p -ValueOnly)
+    if ($f7v) { Set-Variable -Name $f7p -Value ([string]$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($f7v)) }
+}
+Set-Location -LiteralPath ([Environment]::SystemDirectory)
+[Environment]::CurrentDirectory = [Environment]::SystemDirectory
 
 if (-not (Test-IsElevated)) {
     Write-Host 'REFUSED: run this from an elevated (administrator) PowerShell window. Nothing was changed.'
