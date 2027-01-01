@@ -40,6 +40,9 @@ param(
     [string] $RedistCache = (Join-Path $env:LOCALAPPDATA "F7FIVE0-build-cache")
 )
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 draws a progress bar for Invoke-WebRequest that slows a
+# 378 MB download to a crawl (the bundle step downloads the pinned runtimes).
+$ProgressPreference = "SilentlyContinue"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 # common.ps1 holds the Download helper (pinned URL, SHA-256, Authenticode) the bundle is built with.
 . (Join-Path $PSScriptRoot "common.ps1")
