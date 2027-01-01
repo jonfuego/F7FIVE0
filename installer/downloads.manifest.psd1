@@ -92,6 +92,13 @@
         # checked. install.ps1 unpacks the same folders from either zip.
         BundleFile    = "postgresql-16.16-2-windows-x64-binaries.subset.zip"
         BundleMembers = @("pgsql/bin", "pgsql/lib", "pgsql/share")
+        # Bundled as exact files next to the folders above: the licence notices
+        # EnterpriseDB keeps at the zip root (PostgreSQL's, and those of OpenSSL,
+        # ICU, libxml2, curl, zstd, lz4, gettext, iconv, wxWidgets). Setup.exe
+        # conveys these binaries, so their licences must travel with them.
+        # install.ps1 does not unpack them; THIRD-PARTY-NOTICES.txt keeps them
+        # after the bundle is removed.
+        BundleFiles   = @("pgsql/server_license.txt", "pgsql/commandlinetools_3rd_party_licenses.txt")
     }
     # The Visual C++ runtime the PostgreSQL binaries need (msvcp140,
     # vcruntime140, vcruntime140_1); the EnterpriseDB installer used to install

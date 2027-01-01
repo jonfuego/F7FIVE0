@@ -90,15 +90,20 @@ function Get-Payload($spec, [string]$dest, [string]$redistDir, [string]$anchorSh
     Download $spec.Url $dest $spec.Sha256 $spec.Publisher
 }
 
-# Copies only the entries under $prefixes (for example "pgsql/bin") from
-# $srcZip into a new $destZip, names and contents unchanged. Never overwrites,
-# and refuses a source with nothing under the prefixes (a layout change
-# upstream). Returns the number of files written.
-function New-SubsetZip([string]$srcZip, [string]$destZip, [string[]]$prefixes) {
+# Copies only the entries under $prefixes (for example "pgsql/bin") plus the
+# exact files in $files (for example "pgsql/server_license.txt", the licence
+# notices the prefixes would drop) from $srcZip into a new $destZip, names and
+# contents unchanged. Never overwrites, refuses a source with nothing under the
+# prefixes (a layout change upstream), and refuses one that lacks any of
+# $files (a licence that must travel with the binaries went missing). Returns
+# the number of files written.
+function New-SubsetZip([string]$srcZip, [string]$destZip, [string[]]$prefixes, [string[]]$files = @()) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     if (Test-Path -LiteralPath $destZip) { throw "refusing to overwrite $destZip" }
     $roots = @($prefixes | ForEach-Object { ("$_".TrimEnd("/") + "/") })
+    $exact = @{}
+    foreach ($f in @($files)) { if ("$f") { $exact["$f"] = $false } }
     $tmp = "$destZip.partial"
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
     $written = 0
@@ -112,6 +117,7 @@ function New-SubsetZip([string]$srcZip, [string]$destZip, [string[]]$prefixes) {
                     $n = $e.FullName
                     $keep = $false
                     foreach ($r in $roots) { if ($n.StartsWith($r, [StringComparison]::Ordinal)) { $keep = $true; break } }
+                    if ($exact.ContainsKey($n) -and -not $n.EndsWith("/")) { $keep = $true; $exact[$n] = $true }
                     if (-not $keep) { continue }
                     if ($n.EndsWith("/")) { $null = $dst.CreateEntry($n); continue }
                     $ne = $dst.CreateEntry($n, [IO.Compression.CompressionLevel]::Optimal)
@@ -134,6 +140,11 @@ function New-SubsetZip([string]$srcZip, [string]$destZip, [string[]]$prefixes) {
     if ($written -eq 0) {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
         throw "nothing under $($roots -join ', ') in $srcZip"
+    }
+    $missing = @($exact.Keys | Where-Object { -not $exact[$_] } | Sort-Object)
+    if ($missing.Count -gt 0) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "$srcZip has no $($missing -join ', '); it must be bundled with the files it licenses"
     }
     Move-Item -LiteralPath $tmp -Destination $destZip
     return $written
@@ -164,7 +175,7 @@ function New-RedistFolder([hashtable]$manifest, [string[]]$keys, [string]$outDir
             }
             if ($spec.BundleFile) {
                 $dest = Join-Path $stage $spec.BundleFile
-                $n = New-SubsetZip $cached $dest @($spec.BundleMembers)
+                $n = New-SubsetZip $cached $dest @($spec.BundleMembers) @($spec.BundleFiles)
                 $anchors[$k] = Get-FileSha256 $dest
                 Info ("bundled {0}: {1} files, {2:N1} MB" -f $spec.BundleFile, $n, ((Get-Item -LiteralPath $dest).Length / 1MB))
                 $files.Add($spec.BundleFile)

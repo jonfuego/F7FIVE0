@@ -32,7 +32,11 @@ function New-FakePgZip([string]$zipPath, [string]$work) {
     $null = New-TestFile (Join-Path $root "pgsql\lib\libpq.dll") "fake libpq"
     $null = New-TestFile (Join-Path $root "pgsql\share\postgres.bki") "fake bki"
     $null = New-TestFile (Join-Path $root "pgsql\share\timezone\UTC") "fake tz"
-    $null = New-TestFile (Join-Path $root "pgsql\doc\big.html") "docs nobody needs"
+    $null = New-TestFile (Join-Path $root "pgsql/doc/big.html") "docs nobody needs"
+    # The zip root, where EnterpriseDB keeps its licence notices (the prefixes bin, lib and share drop them).
+    $null = New-TestFile (Join-Path $root "pgsql/server_license.txt") "fake PostgreSQL License"
+    $null = New-TestFile (Join-Path $root "pgsql/commandlinetools_3rd_party_licenses.txt") "fake third-party licences"
+    $null = New-TestFile (Join-Path $root "pgsql/pgAdmin_license.txt") "pgadmin licence, not bundled"
     $null = New-TestFile (Join-Path $root "pgsql\pgAdmin 4\pgadmin.exe") "pgadmin"
     $null = New-TestFile (Join-Path $root "pgsql\StackBuilder\sb.exe") "stackbuilder"
     # Entry names with "/" like a real zip (Windows PowerShell 5.1's CreateFromDirectory writes backslashes).
