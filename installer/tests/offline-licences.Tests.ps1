@@ -296,7 +296,37 @@ Describe "Round 2: source links, library versions, the offer block" {
         $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")
         $why = Test-OfferBlock $text
         Assert-That ($null -eq $why) "THIRD-PARTY-NOTICES.txt: $why"
-        Assert-That ($text -match 'F7FIVE0 will point you to, or provide, the source') "the offer line is still there (Jon has not decided yet)"
+        # Jon's answer (2027-01-01): the source is attached to every release and the block says where.
+        $m = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot "../downloads.manifest.psd1")
+        $why2 = Test-OfferBlockSource $text $m.ffmpeg
+        Assert-That ($null -eq $why2) "THIRD-PARTY-NOTICES.txt: $why2"
+        Assert-That ($text -notmatch 'will point you to, or provide, the source') "the old offer in Jon's name is gone"
+    }
+    It "offer block NEGATIVE CONTROLS (attached source): the old offer wording, a wrong file name, a wrong hash, a missing link and a missing block are each reported" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")) -replace "`r", ""
+        $m = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot "../downloads.manifest.psd1")
+        $spec = $m.ffmpeg
+        Assert-That ($null -eq (Test-OfferBlockSource $text $spec)) "the real notices pass before any mutation"
+        $inner = Get-OfferBlockText $text
+        Assert-That ($null -ne $inner) "found the block to mutate"
+        $old = "   If a link above no longer works, ask at https://github.com/jonfuego/F7FIVE0`n   (Issues) and F7FIVE0 will point you to, or provide, the source.`n"
+        $offer = $text.Replace($inner, $old)
+        Assert-That ($null -ne (Test-OfferBlockSource $offer $spec)) "the old written offer must be reported"
+        $plusOffer = $text.Replace($inner, $inner + "   Ask us and we will provide it.`n")
+        Assert-That ($null -ne (Test-OfferBlockSource $plusOffer $spec)) "an offer added next to the pointer must be reported"
+        $wrongFile = $text.Replace($inner, $inner.Replace($spec.SourceFile, "ffmpeg-8.1.0.tar.xz"))
+        Assert-That ($null -ne (Test-OfferBlockSource $wrongFile $spec)) "a block naming another file must be reported"
+        $wrongHash = $text.Replace($inner, $inner.Replace($spec.SourceSha256.Substring(0, 8), "00000000"))
+        Assert-That ($null -ne (Test-OfferBlockSource $wrongHash $spec)) "a block with another hash must be reported"
+        $noLink = $text.Replace($inner, $inner.Replace("https://github.com/jonfuego/F7FIVE0/releases", "the releases page"))
+        Assert-That ($null -ne (Test-OfferBlockSource $noLink $spec)) "a block without the releases link must be reported"
+        $noBlock = $text.Replace($inner, "")
+        $noBlock = $noBlock.Replace("[BEGIN GPL-SOURCE-OFFER]", "").Replace("[END GPL-SOURCE-OFFER]", "")
+        Assert-That ($null -ne (Test-OfferBlockSource $noBlock $spec)) "no block must be reported"
+        $bumped = @{ SourceFile = "ffmpeg-8.1.2.tar.xz"; SourceSha256 = $spec.SourceSha256 }
+        Assert-That ($null -ne (Test-OfferBlockSource $text $bumped)) "a manifest bump the block does not know must be reported"
     }
     It "offer block NEGATIVE CONTROLS: a second block, an offer sentence outside the block, and an empty block are reported; dropping the block is clean and keeps the source links" {
         . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
@@ -311,6 +341,6 @@ Describe "Round 2: source links, library versions, the offer block" {
         Assert-That ($null -ne (Test-OfferBlock $empty)) "an empty block must be reported"
         $none = $text.Replace($blk.Value, "")
         Assert-That ($null -ne (Test-OfferBlock $none)) "no block at all is reported (when Jon drops the offer, the test's rule changes with it)"
-        Assert-That (($none -notmatch 'will point you to') -and ($none -match 'https://github\.com/FFmpeg/FFmpeg/commit/') -and ($none -match 'https://www\.gnu\.org/licenses/gpl-3\.0')) "without the block the source links are all still there"
+        Assert-That (($none -notmatch 'attached to') -and ($none -match 'https://github\.com/FFmpeg/FFmpeg/commit/') -and ($none -match 'https://www\.gnu\.org/licenses/gpl-3\.0')) "without the block the source links are all still there"
     }
 }

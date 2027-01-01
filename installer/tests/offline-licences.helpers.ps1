@@ -85,3 +85,25 @@ function Test-OfferBlock([string]$text) {
     if ($outside -match '(?i)will point you to|or provide, the source|written offer') { return "offer wording outside the marked block" }
     return $null
 }
+
+# The text between the offer block's markers, or $null when there is not exactly one block.
+function Get-OfferBlockText([string]$text) {
+    $t = $text -replace "`r", ""
+    $rx = '(?ms)^[ \t]*\[BEGIN GPL-SOURCE-OFFER\][^\n]*\n(.*?)^[ \t]*\[END GPL-SOURCE-OFFER\]'
+    $found = @([regex]::Matches($t, $rx))
+    if ($found.Count -ne 1) { return $null }
+    return $found[0].Groups[1].Value
+}
+
+# Jon's answer on the ffmpeg source (HQ f7-gpl-offer-line, 2027-01-01): the matching source is an
+# asset of every release and the block points at it, with no offer made in his name. Returns $null
+# when the block does that for the ffmpeg entry of the manifest, else what is wrong.
+function Test-OfferBlockSource([string]$text, $ffmpegSpec) {
+    $inner = Get-OfferBlockText $text
+    if ($null -eq $inner) { return "no single offer block" }
+    if ($inner.IndexOf("$($ffmpegSpec.SourceFile)", [StringComparison]::Ordinal) -lt 0) { return "the block does not name the attached file $($ffmpegSpec.SourceFile)" }
+    if ($inner.ToUpperInvariant().IndexOf("$($ffmpegSpec.SourceSha256)".ToUpperInvariant(), [StringComparison]::Ordinal) -lt 0) { return "the block does not give the SHA-256 of $($ffmpegSpec.SourceFile) from the manifest" }
+    if ($inner -notmatch 'https://github\.com/jonfuego/F7FIVE0/releases') { return "the block does not link the F7FIVE0 releases page" }
+    if ($inner -match "(?i)\bask\b|\bwill\b|\bwe'll\b|on request|upon request|written offer|\bprovide\b|point you") { return "the block makes a promise in Jon's name; it may only say where the attached source is" }
+    return $null
+}

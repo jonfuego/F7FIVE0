@@ -50,8 +50,9 @@ The programs Setup carries (versions as pinned in installer\downloads.manifest.p
        the pinned zip comes from:
        https://github.com/GyanD/codexffmpeg/releases/tag/8.1.1
    [BEGIN GPL-SOURCE-OFFER]
-   If a link above no longer works, ask at https://github.com/jonfuego/F7FIVE0
-   (Issues) and F7FIVE0 will point you to, or provide, the source.
+   The matching FFmpeg 8.1.1 source code, ffmpeg-8.1.1.tar.xz, is attached to
+   every F7FIVE0 release on GitHub: https://github.com/jonfuego/F7FIVE0/releases
+   SHA-256 of that file: B6863ADDE98898F42602017462871B5F6333E65AEC803FDD7A6308639C52EDF3
    [END GPL-SOURCE-OFFER]
 
 4. NSSM 2.24-101-g897c7ad (the Windows service wrapper, nssm.exe)

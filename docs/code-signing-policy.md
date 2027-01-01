@@ -71,6 +71,11 @@ verified independently of any signature:
 - CycloneDX software bills of materials: `sbom-backend.cdx.json` (from the
   hash-pinned backend lock), `sbom-web.cdx.json` (web app), and
   `sbom-mobile.cdx.json` (mobile app).
+- The matching source of the ffmpeg that Setup carries (GPLv3):
+  `ffmpeg-<version>.tar.xz`, the official FFmpeg release archive pinned in
+  `installer/downloads.manifest.psd1`. The build checks that its own version is
+  the version of the bundled `ffmpeg.exe` before anything is signed or
+  published, and the release is not published without it.
 
 ## How builds are produced
 
@@ -99,17 +104,23 @@ Order of operations:
 2. `build`: build the web bundle and assemble the install payload
    (`installer/build-dist.ps1`), compile `F7FIVE0-Setup-<version>.exe` with
    Inno Setup, and upload that file as a workflow artifact before anything
-   else runs. Then create the release zip and the three CycloneDX SBOMs. Inno
-   Setup and the SBOM tools are pinned to exact versions.
+   else runs. Then check the ffmpeg source archive against the bundled
+   `ffmpeg.exe` (hash, the archive's own version, the version `ffmpeg.exe`
+   prints), create the release zip, and upload Setup.exe, the zip, the source
+   archive and the checksums as the release artifact. Only after that do the
+   three CycloneDX SBOMs get made (their tools pull unpinned packages, so they
+   run last) and go up as an artifact of their own. Inno Setup and the SBOM
+   tools are pinned to exact versions.
 3. `sign` (release tags, or a manual run with "sign" ticked): submit that
    artifact to SignPath with SignPath's own GitHub action, which proves to
    SignPath that this workflow built the file. The signing request is approved
    by hand in SignPath. The job then checks that the file that came back has a
    valid signature from the pinned signer (`SIGNPATH_EXPECTED_SUBJECT`); any
    failure stops the run and nothing is published.
-4. `publish` (release tags only): check the signature again, put the signed
-   Setup.exe in place, write `SHA256SUMS.txt` over the Setup.exe and the zip,
-   and upload everything to the release.
+4. `publish` (release tags only): check the signature again, check that the
+   ffmpeg source archive is in the release set, put the signed Setup.exe in
+   place, write `SHA256SUMS.txt` over the Setup.exe and the zip, and upload
+   everything to the release.
 
 When no `SIGNPATH_API_TOKEN` secret is configured, step 3 is skipped and the
 release ships an unsigned installer, unless the repository variable
@@ -147,16 +158,25 @@ hash-pinned backend lock and the pinned downloads manifest. The payload sums in
 
 When SignPath Foundation approves the project, the maintainer:
 
-1. Adds the `SIGNPATH_API_TOKEN` secret (the token of a SignPath CI user that
-   can only submit requests on this project) and the `SIGNPATH_ORGANIZATION_ID`,
+1. Creates the GitHub environment `signing` with a deployment rule that lets
+   tags `v*` only, adds the `SIGNPATH_API_TOKEN` secret to that environment
+   (not to the repository: a repository secret reaches a workflow edited on any
+   branch; the token is that of a SignPath CI user that can only submit
+   requests on this project), and adds the `SIGNPATH_ORGANIZATION_ID`,
    `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` and
    `SIGNPATH_EXPECTED_SUBJECT` variables to the repository. The subject is the
    certificate subject SignPath shows for the project; the release fails if a
    file comes back signed by anyone else, and signing does not start without it.
+   Every release request waits for the maintainer's approval in SignPath: approve
+   only a request whose origin shows this repository, the `refs/tags/v<version>`
+   ref and the release commit; deny any request nobody started.
 2. Sets the repository variable `SIGNING_REQUIRED` to `true`, so a release tag
    can never publish an unsigned installer if the secret is later removed.
-3. Optionally runs a manual (test) release build with "sign" ticked, against a
-   test signing policy, to watch the whole path before the first real tag.
+3. Optionally, to watch the whole path before the first real tag: allow the
+   branch for the `signing` environment and point the
+   `SIGNPATH_SIGNING_POLICY_SLUG` variable at a test signing policy first, then
+   run a manual build with "sign" ticked. The tag rule refuses that run, by
+   design, until the branch is allowed.
 4. Puts the subject where both update checks read it. The API reads
    `update_signer_subject` (`backend/app/config.py`), but `installer/update.ps1`
    reads only `UPDATE_SIGNER_SUBJECT` from the installed `.env`, and an existing

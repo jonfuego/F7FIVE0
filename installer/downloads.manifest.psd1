@@ -47,6 +47,16 @@
         Url       = "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip"
         Sha256    = "6F58CE889F59C311410F7D2B18895B33C03456463486F3B1EBC93D97A0F54541"
         Publisher = ""
+        # The matching source (GPLv3 section 6). The release workflow downloads
+        # this, checks the hash, checks that its version is the bundled ffmpeg's
+        # and attaches it to every GitHub release. Official FFmpeg release
+        # tarball: the GPG signature checked against the FFmpeg release signing
+        # key FCF986EA15E6E293A5644F10B4322F04D67658D8 on 2027-01-01, and its
+        # RELEASE file says 8.1.1 (tag n8.1.1 is commit 239f2c733d, the commit
+        # named in gyan.dev's README). Bump these three with Version.
+        SourceFile   = "ffmpeg-8.1.1.tar.xz"
+        SourceUrl    = "https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz"
+        SourceSha256 = "B6863ADDE98898F42602017462871B5F6333E65AEC803FDD7A6308639C52EDF3"
     }
     cloudflared = @{
         Name      = "cloudflared (windows amd64)"
