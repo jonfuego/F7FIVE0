@@ -60,6 +60,22 @@ Describe "Resolve-BundledFile and Get-Payload" {
         Assert-That $threw "Get-Payload must fail when the bundle is bad and the network is off"
         Assert-That (-not (Test-Path -LiteralPath $dest)) "no file may land at the destination"
     }
+    It "NEGATIVE: a bundled file swapped between the check and the copy is caught and removed" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "..\common.ps1")
+        . (Join-Path $PSScriptRoot "..\redist-logic.ps1")
+        $work = New-TestWork
+        function Download([string]$url, [string]$dest, [string]$sha, [string]$pub = "") { throw "network used" }
+        $sha = New-TestFile (Join-Path $work "redist\node-v1-win-x64.zip") "node payload"
+        $spec = @{ Url = "https://example.invalid/dist/node-v1-win-x64.zip"; Sha256 = $sha; Publisher = "" }
+        # The copy step writes other bytes, as if the file changed after Resolve-BundledFile hashed it.
+        function Copy-Item { param($LiteralPath, $Destination, [switch]$Force) [IO.File]::WriteAllText($Destination, "swapped after the check") }
+        $dest = Join-Path $work "out.zip"
+        $threw = $false
+        try { Get-Payload $spec $dest (Join-Path $work "redist") } catch { $threw = $true }
+        Assert-That $threw "Get-Payload must fail when the copy differs from what was checked"
+        Assert-That (-not (Test-Path -LiteralPath $dest)) "the swapped copy must be removed"
+    }
     It "downloads when there is no bundle (source zip, or a rerun after the bundle was cleaned up)" {
         . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
         . (Join-Path $PSScriptRoot "..\common.ps1")
