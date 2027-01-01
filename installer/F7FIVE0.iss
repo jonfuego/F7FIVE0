@@ -13,6 +13,11 @@
 #ifndef AppVersionNumeric
   #define AppVersionNumeric "0.0.0"
 #endif
+; SHA-256 of the PostgreSQL subset zip in redist\ (build-dist.ps1 passes it).
+; install.ps1 uses the bundled subset only when it matches this value.
+#ifndef PgBundleSha256
+  #define PgBundleSha256 ""
+#endif
 
 [Setup]
 ; Never change AppId: upgrades find the existing install by it.
@@ -63,6 +68,10 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "dist\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; The runtimes install.ps1 used to download (Python, Node, ffmpeg, NSSM, PostgreSQL),
+; so a first install needs no internet. install.ps1 checks each against its pinned
+; hash and removes this folder after a finished install. Absent in -SkipRedist builds.
+Source: "redist\*"; DestDir: "{app}\redist"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
 ; Setup keeps a copy of itself. A self-update from Admin (installer\update.ps1)
 ; runs the copy of the version that was installed if the new version fails its
 ; health check, so a rollback needs no download. install.ps1 trims the folder to
@@ -79,6 +88,7 @@ Type: filesandordirs; Name: "{app}\backend\app"
 Type: filesandordirs; Name: "{app}\backend\alembic"
 ; The offline Python wheelhouse is replaced with the new version's, not added to.
 Type: filesandordirs; Name: "{app}\wheels"
+Type: filesandordirs; Name: "{app}\redist"
 
 [INI]
 Filename: "{app}\F7FIVE0.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:{code:GetPort}"
@@ -455,7 +465,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Cfg, CfgPath, Params, Lan, Upd: String;
-  ResultCode: Integer;
+  ResultCode, ShowCmd: Integer;
 begin
   if CurStep <> ssPostInstall then
     Exit;
@@ -484,13 +494,19 @@ begin
   // it in version.json. The rest above is sent only on a new install, so an
   // upgrade (including a silent one from Admin > Updates, where no wizard page
   // is shown) never overwrites what is already set.
-  Cfg := Cfg + JsonPair('appVersion', '{#AppVersion}', False) + JsonPair('contactEmail', Trim(OptionsPage.Values[1]), True) + '}';
+  Cfg := Cfg + JsonPair('pgBundleSha256', '{#PgBundleSha256}', False) + JsonPair('appVersion', '{#AppVersion}', False) + JsonPair('contactEmail', Trim(OptionsPage.Values[1]), True) + '}';
   SaveStringToFile(CfgPath, Cfg, False);
 
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\installer\install.ps1') +
     '" -InstallDir "' + ExpandConstant('{app}') + '" -ConfigFile "' + CfgPath + '" -NonInteractive';
-  WizardForm.StatusLabel.Caption := 'Setting up F7FIVE0. A console window shows progress; this can take 10 minutes on a new PC...';
-  if not Exec('powershell.exe', Params, ExpandConstant('{app}'), SW_SHOW, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+  WizardForm.StatusLabel.Caption := 'Setting up F7FIVE0. A console window shows progress; this usually takes a few minutes...';
+  // A silent install (winget, Admin > Updates) has nobody to read the console, and a
+  // visible window there can look like a hang to an install monitor: hide it.
+  if WizardSilent then
+    ShowCmd := SW_HIDE
+  else
+    ShowCmd := SW_SHOW;
+  if not Exec('powershell.exe', Params, ExpandConstant('{app}'), ShowCmd, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
   begin
     InstallFailed := True;
     // SuppressibleMsgBox, never MsgBox: Admin > Updates runs Setup silently as

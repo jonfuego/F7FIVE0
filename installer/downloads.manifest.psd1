@@ -87,6 +87,11 @@
         Url       = "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip"
         Sha256    = "ADD1DE261B150E6923266ABEE293F05050795E73F5356158AEE4221A2170C073"
         Publisher = ""
+        # Setup bundles a subset of this zip (the full one is 378 MB): only these
+        # folders, built by build-dist.ps1 from the file above after its hash is
+        # checked. install.ps1 unpacks the same folders from either zip.
+        BundleFile    = "postgresql-16.16-2-windows-x64-binaries.subset.zip"
+        BundleMembers = @("pgsql/bin", "pgsql/lib", "pgsql/share")
     }
     # The Visual C++ runtime the PostgreSQL binaries need (msvcp140,
     # vcruntime140, vcruntime140_1); the EnterpriseDB installer used to install

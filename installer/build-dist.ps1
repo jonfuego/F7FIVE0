@@ -31,10 +31,20 @@ param(
     # their .sha256 files. Release builds pass it (the workflow downloads them
     # from the draft release); -RequireApk makes a missing APK fatal.
     [string] $ApkDir = "",
-    [switch] $RequireApk
+    [switch] $RequireApk,
+    # Leave the bundled runtimes (installer\redist: Python, Node, ffmpeg, NSSM, a
+    # PostgreSQL subset) out of Setup, which then downloads them at install time
+    # like before. Local builds only; a release carries them.
+    [switch] $SkipRedist,
+    # Where the pinned upstream files are kept between builds (hash-checked on every use).
+    [string] $RedistCache = (Join-Path $env:LOCALAPPDATA "F7FIVE0-build-cache")
 )
 $ErrorActionPreference = "Stop"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+# common.ps1 holds the Download helper (pinned URL, SHA-256, Authenticode) the bundle is built with.
+. (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "redist-logic.ps1")
+$script:FailPrefix = "F7FIVE0 build stopped"
 $Dist = Join-Path $PSScriptRoot "dist"
 $Frontend = Join-Path $Repo "frontend"
 
@@ -85,7 +95,7 @@ if (-not $SkipWheels) {
 }
 Mirror (Join-Path $Repo "scripts") (Join-Path $Dist "scripts") @() @("dev-*.ps1", "publish.ps1")
 New-Item -ItemType Directory -Path (Join-Path $Dist "installer") | Out-Null
-foreach ($f in @("install.ps1", "uninstall.ps1", "common.ps1", "tunnel-logic.ps1", "pathmap-logic.ps1", "remote-access.ps1", "update.ps1", "downloads.manifest.psd1")) {
+foreach ($f in @("install.ps1", "uninstall.ps1", "common.ps1", "tunnel-logic.ps1", "pathmap-logic.ps1", "redist-logic.ps1", "remote-access.ps1", "update.ps1", "downloads.manifest.psd1")) {
     Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $Dist "installer\$f")
 }
 # The Apps list icon (UninstallDisplayIcon in F7FIVE0.iss) points at the
@@ -127,6 +137,25 @@ if ($RequireApk -and -not (Test-Path (Join-Path $Dist "android\F7FIVE0-$Version.
 }
 if (-not $hasPhone) { Write-Host "android: no APK bundled; the server will not offer the Android app." }
 
+# The runtimes Setup used to download, bundled so a first install needs no
+# internet. installer\redist is NOT under dist\: the release .zip is made from
+# dist\ and stays small; Setup.exe picks redist\ up through F7FIVE0.iss. Every
+# file is fetched through Download (pinned URL, SHA-256, publisher), so a file
+# that does not match its pin stops the build. The PostgreSQL subset's hash goes
+# into Setup.exe (ISCC /DPgBundleSha256) for install.ps1 to check it against.
+$RedistDir = Join-Path $PSScriptRoot "redist"
+$PgBundleSha256 = ""
+if ($SkipRedist) {
+    if (Test-Path $RedistDir) { Remove-Item -Recurse -Force $RedistDir }
+    Write-Host "redist: skipped (-SkipRedist); this Setup downloads its runtimes at install time."
+} else {
+    $downloadManifest = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot "downloads.manifest.psd1")
+    $redist = New-RedistFolder $downloadManifest @("python", "node", "ffmpeg", "nssm", "postgresql") $RedistDir $RedistCache
+    $PgBundleSha256 = $redist.Anchors["postgresql"]
+    $redistMb = [math]::Round(((Get-ChildItem $RedistDir -File | Measure-Object Length -Sum).Sum) / 1MB)
+    Write-Host "redist ready: $RedistDir ($redistMb MB, $($redist.Files.Count) files)"
+}
+
 # Checksums for the assembled payload. SHA256SUMS.txt lists every file under
 # dist\ in the usual "<hash>  <relative-path>" form (sha256sum -c and certutil
 # both verify it). We skip a pre-existing SHA256SUMS.txt so re-runs stay stable.
@@ -155,7 +184,9 @@ $iscc = @(
 if ($iscc) {
     $numeric = ($Version -replace '[^0-9.].*$', '')
     if (-not $numeric) { $numeric = "0.0.0" }
-    & $iscc "/DAppVersion=$Version" "/DAppVersionNumeric=$numeric" (Join-Path $PSScriptRoot "F7FIVE0.iss")
+    $isccArgs = @("/DAppVersion=$Version", "/DAppVersionNumeric=$numeric")
+    if ($PgBundleSha256) { $isccArgs += "/DPgBundleSha256=$PgBundleSha256" }
+    & $iscc @isccArgs (Join-Path $PSScriptRoot "F7FIVE0.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed" }
     # Checksum for the compiled Setup.exe, next to it in installer\Output.
     $outDir = Join-Path $PSScriptRoot "Output"

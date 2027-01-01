@@ -7,7 +7,11 @@
 - About 2 GB of free disk for F7FIVE0 and its tools, plus room for the
   transcode cache (it trims itself to 200 GB by default; change
   `TRANSCODE_CACHE_MAX_GB` in `.env`).
-- An internet connection during setup.
+- Setup itself works with no internet connection: Python, PostgreSQL, Node.js,
+  ffmpeg and NSSM are inside Setup.exe. The one exception is the Microsoft
+  Visual C++ runtime, which Setup downloads from Microsoft only when the PC
+  does not have it. Metadata, updates and remote access need the internet
+  later.
 - An administrator account on that PC (Setup asks to run as administrator).
 - Optional: an NVIDIA graphics card. Setup turns on hardware transcoding
   when it finds one. Without one, the CPU handles it, which is fine for a
@@ -32,8 +36,9 @@
 7. Ports: keep the defaults unless another program already uses port 3001.
 
 When you click Install, a console window shows progress while Setup
-downloads Python 3.12, PostgreSQL 16, Node.js, ffmpeg, and NSSM, creates the
-database, and starts the three F7FIVE0 services. Every step prints how long
+unpacks Python 3.12, PostgreSQL 16, Node.js, ffmpeg, and NSSM (copies inside
+Setup.exe, checked against pinned hashes; nothing is downloaded), creates the
+database, and starts the F7FIVE0 services. A silent install shows no window. Every step prints how long
 it took. Python and PostgreSQL are F7FIVE0's own copies, unpacked into
 `C:\F7FIVE0\runtime`; nothing is installed for the whole PC except the
 Microsoft Visual C++ runtime, and only when it is missing. The last page shows your addresses, whether home network access is

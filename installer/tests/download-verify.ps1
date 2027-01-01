@@ -99,7 +99,12 @@ try {
     Check "python is the NuGet package, with python.exe's signer named" ("$($manifest.python.Url)" -match 'api\.nuget\.org/.*/python\.[\d.]+\.nupkg$' -and "$($manifest.python.InnerPublisher)" -match "Python Software Foundation")
     $installCode = @(Get-Content (Join-Path $here "..\install.ps1") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
     Check "install.ps1 runs no winget command" ($installCode -notmatch '(?i)Invoke-Winget|Start-Process\s+(-FilePath\s+)?"?winget|&\s*winget\b')
-    Check "install.ps1 downloads PostgreSQL and NSSM from the manifest" ($installCode -match 'Get-DownloadSpec "postgresql"' -and $installCode -match 'Get-DownloadSpec "nssm"' -and $installCode -match 'Download \$PostgresSpec\.Url' -and $installCode -match 'Download \$NssmSpec\.Url')
+    # Setup bundles these files now: Get-Payload uses the bundled copy when it matches the manifest pin
+    # and calls Download with the manifest's Url, Sha256 and Publisher otherwise (redist-logic.ps1,
+    # tests\offline-setup.Tests.ps1).
+    Check "install.ps1 gets PostgreSQL and NSSM from the manifest (bundled copy or pinned download)" ($installCode -match 'Get-DownloadSpec "postgresql"' -and $installCode -match 'Get-DownloadSpec "nssm"' -and $installCode -match 'Get-Payload \$PostgresSpec ' -and $installCode -match 'Get-Payload \$NssmSpec ')
+    $redistCode = @(Get-Content (Join-Path $here "..\redist-logic.ps1") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+    Check "Get-Payload falls back to Download with the manifest's Url, Sha256 and Publisher" ($redistCode -match 'Download \$spec\.Url \$dest \$spec\.Sha256 \$spec\.Publisher')
     Check "install.ps1 unzips with Expand-Zip (tar.exe), not Expand-Archive" ($installCode -notmatch 'Expand-Archive' -and $installCode -match 'Expand-Zip')
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
