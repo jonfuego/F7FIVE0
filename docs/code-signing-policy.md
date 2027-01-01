@@ -77,8 +77,11 @@ verified independently of any signature:
 Builds are produced by a GitHub Actions workflow, not on a developer machine,
 so the path from public source to signed binary is auditable:
 
-- Workflow: `.github/workflows/release.yml`, job `windows-installer`, running on
-  the GitHub-hosted `windows-latest` runner.
+- Workflow: `.github/workflows/release.yml`, four jobs (`prepare`, `build`,
+  `sign`, `publish`), all running on the GitHub-hosted `windows-latest` runner.
+  Only the `sign` job can read the SignPath token, and it runs no build tool;
+  the `build` job runs the build tools and cannot read the token or write to
+  the repository.
 - Trigger: pushing a `v*` tag (a real release) or a manual `workflow_dispatch`
   (a test build that is never published).
 - Every `uses:` action in the workflow is pinned to a full 40-character commit
@@ -89,20 +92,28 @@ so the path from public source to signed binary is auditable:
   version, an immutable URL, and a SHA-256 in
   `installer/downloads.manifest.psd1`.
 
-Order of operations in the release job:
+Order of operations:
 
-1. Build the web bundle and assemble the install payload
-   (`installer/build-dist.ps1`).
-2. Compile `F7FIVE0-Setup-<version>.exe` with Inno Setup.
-3. Submit the Setup.exe to SignPath for Authenticode signing and replace it with
-   the signed copy. This step runs only when a `SIGNPATH_API_TOKEN` secret is
-   configured; when it is absent the step is skipped and the release ships an
-   unsigned installer.
-4. Create the release zip.
-5. Generate the three CycloneDX SBOMs.
-6. Write `SHA256SUMS.txt` over the Setup.exe and the zip.
-7. Upload the Setup.exe, the zip, the SBOMs, and `SHA256SUMS.txt` to the
+1. `prepare`: work out the version and copy the phone APK(s) out of the draft
    release.
+2. `build`: build the web bundle and assemble the install payload
+   (`installer/build-dist.ps1`), compile `F7FIVE0-Setup-<version>.exe` with
+   Inno Setup, and upload that file as a workflow artifact before anything
+   else runs. Then create the release zip and the three CycloneDX SBOMs. Inno
+   Setup and the SBOM tools are pinned to exact versions.
+3. `sign` (release tags, or a manual run with "sign" ticked): submit that
+   artifact to SignPath with SignPath's own GitHub action, which proves to
+   SignPath that this workflow built the file. The signing request is approved
+   by hand in SignPath. The job then checks that the file that came back has a
+   valid signature from the pinned signer (`SIGNPATH_EXPECTED_SUBJECT`); any
+   failure stops the run and nothing is published.
+4. `publish` (release tags only): check the signature again, put the signed
+   Setup.exe in place, write `SHA256SUMS.txt` over the Setup.exe and the zip,
+   and upload everything to the release.
+
+When no `SIGNPATH_API_TOKEN` secret is configured, step 3 is skipped and the
+release ships an unsigned installer, unless the repository variable
+`SIGNING_REQUIRED` is `true`: then a tag build without the token stops instead.
 
 ## How to reproduce a build
 
@@ -136,13 +147,16 @@ hash-pinned backend lock and the pinned downloads manifest. The payload sums in
 
 When SignPath Foundation approves the project, the maintainer:
 
-1. Adds the `SIGNPATH_API_TOKEN` secret and the `SIGNPATH_ORGANIZATION_ID`,
-   `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` variables to the
-   repository.
-2. Runs a manual (test) release build and reads the signer subject the
-   "Sign Setup.exe" step prints.
-3. Sets that subject as the `SIGNPATH_EXPECTED_SUBJECT` repository variable,
-   so the release fails if a file comes back signed by anyone else.
+1. Adds the `SIGNPATH_API_TOKEN` secret (the token of a SignPath CI user that
+   can only submit requests on this project) and the `SIGNPATH_ORGANIZATION_ID`,
+   `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` and
+   `SIGNPATH_EXPECTED_SUBJECT` variables to the repository. The subject is the
+   certificate subject SignPath shows for the project; the release fails if a
+   file comes back signed by anyone else, and signing does not start without it.
+2. Sets the repository variable `SIGNING_REQUIRED` to `true`, so a release tag
+   can never publish an unsigned installer if the secret is later removed.
+3. Optionally runs a manual (test) release build with "sign" ticked, against a
+   test signing policy, to watch the whole path before the first real tag.
 4. Puts the subject where both update checks read it. The API reads
    `update_signer_subject` (`backend/app/config.py`), but `installer/update.ps1`
    reads only `UPDATE_SIGNER_SUBJECT` from the installed `.env`, and an existing
