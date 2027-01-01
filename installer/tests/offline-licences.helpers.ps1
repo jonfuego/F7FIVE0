@@ -53,3 +53,35 @@ function Test-RedistCleanupGuard([string]$text) {
     if ($stop.Count -gt 0) { return "the catch stops Setup (throw, Fail or exit)" }
     return $null
 }
+
+# One numbered entry of THIRD-PARTY-NOTICES.txt ("5. PostgreSQL ..."): from its number to the next
+# numbered entry, or to "Not carried by Setup". Returns "" when there is no such entry.
+function Get-NoticeItem([string]$text, [int]$n) {
+    $t = $text -replace "`r", ""
+    $m = [regex]::Match($t, ('(?ms)^' + $n + '\. .*?(?=^\d+\. |^Not carried by Setup|\z)'))
+    if ($m.Success) { return $m.Value }
+    return ""
+}
+
+# Which of the needles the text does not contain (case-sensitive, plain substring).
+function Get-MissingIn([string]$text, [string[]]$needles) {
+    $missing = @()
+    foreach ($n in $needles) { if ($text.IndexOf($n, [StringComparison]::Ordinal) -lt 0) { $missing += $n } }
+    return $missing
+}
+
+# The ffmpeg written-offer block in the notices: one block between [BEGIN GPL-SOURCE-OFFER] and
+# [END GPL-SOURCE-OFFER], so Jon's answer (keep, reword, drop) is a change inside that block only.
+# Returns $null when the rule holds, else what is wrong.
+function Test-OfferBlock([string]$text) {
+    $t = $text -replace "`r", ""
+    $rx = '(?ms)^[ \t]*\[BEGIN GPL-SOURCE-OFFER\][^\n]*\n(.*?)^[ \t]*\[END GPL-SOURCE-OFFER\][^\n]*(\n|\z)'
+    $found = @([regex]::Matches($t, $rx))
+    if ($found.Count -ne 1) { return "expected one marked offer block, found $($found.Count)" }
+    $inner = @($found[0].Groups[1].Value -split "`n" | Where-Object { $_.Trim() })
+    if ($inner.Count -lt 1) { return "the offer block is empty (drop the markers too when there is no offer)" }
+    if ($inner.Count -gt 4) { return "the offer block holds $($inner.Count) lines; keep it to the offer itself" }
+    $outside = $t.Remove($found[0].Index, $found[0].Length)
+    if ($outside -match '(?i)will point you to|or provide, the source|written offer') { return "offer wording outside the marked block" }
+    return $null
+}

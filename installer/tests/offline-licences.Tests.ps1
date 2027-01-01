@@ -3,6 +3,9 @@
 #      THIRD-PARTY-NOTICES.txt covers every bundled runtime;
 #  S1  that notices file gives the ffmpeg GPLv3 source pointers;
 #  S2  install.ps1 removes the bundle only after Write-InstallComplete, in its own try/Warn.
+#  Round 2 (offline-setup_v1_checker_v2.md): S4 gettext/libiconv source links, S5 exact ffmpeg
+#      library versions, N6 the library check looks inside the PostgreSQL entry only; plus the
+#      ffmpeg offer line stays one marked block (Jon's call, HQ f7-gpl-offer-line).
 # No network, no admin rights, no services. Written for Pester 3.4 and 5 alike: no Should.
 # Every It loads its own helpers. Paths use "/" on purpose.
 # Run: scripts\tests\run-pester.ps1 -Path installer/tests/offline-licences.Tests.ps1
@@ -113,7 +116,7 @@ Describe "B1c and S1: THIRD-PARTY-NOTICES.txt" {
         $missing = @(Get-MissingNotices $text $m @("python", "node", "ffmpeg", "nssm", "postgresql"))
         Assert-That ($missing.Count -eq 0) "the notices do not cover: $($missing -join ', ')"
         foreach ($name in @("Python", "Node.js", "FFmpeg", "NSSM", "PostgreSQL")) { Assert-That ($text -match $name) "the notices name $name" }
-        foreach ($lic in @("Python Software Foundation", "MIT", "GNU General Public License", "public domain", "PostgreSQL License", "OpenSSL", "ICU")) {
+        foreach ($lic in @("Python Software Foundation", "MIT", "GNU General Public License", "public domain", "PostgreSQL License")) {
             Assert-That ($text -match $lic) "the notices state the licence: $lic"
         }
         Assert-That ($text -match 'https://www\.python\.org/') "a Python source link"
@@ -206,5 +209,108 @@ Describe "S2: install.ps1 removes the bundle only after a finished install" {
 
         # and the untouched text passes, so the reports above are not a parse accident
         Assert-That ($null -eq (Test-RedistCleanupGuard ($lines -join "`n"))) "the unmodified install.ps1 text is clean"
+    }
+}
+
+Describe "Round 2: source links, library versions, the offer block" {
+    It "N6: the PostgreSQL entry itself lists the libraries EnterpriseDB bundles" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")
+        $item5 = Get-NoticeItem $text 5
+        Assert-That ($item5 -match '^5\. PostgreSQL') "found the PostgreSQL entry (item 5)"
+        Assert-That ($item5 -notmatch 'Node\.js') "the entry ends before the next one"
+        $missing = @(Get-MissingIn $item5 @("OpenSSL", "ICU", "libxml2", "libxslt", "curl", "zstd", "lz4", "gettext", "libiconv", "zlib", "wxWidgets"))
+        Assert-That ($missing.Count -eq 0) "the PostgreSQL entry does not name: $($missing -join ', ')"
+    }
+    It "N6 NEGATIVE CONTROL: without the library list in the PostgreSQL entry the check fails, although the Node.js entry still names OpenSSL and ICU" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")) -replace "`r", ""
+        $item5 = Get-NoticeItem $text 5
+        $cut = [regex]::Replace($item5, '(?s)The EnterpriseDB build.*?Library Licence 3\.1\)\.', "")
+        Assert-That ($cut.Length -lt $item5.Length) "the mutant removed the library list"
+        $mutant = $text.Replace($item5, $cut)
+        Assert-That (($mutant -match "OpenSSL") -and ($mutant -match "ICU")) "the whole file still names both (what the old check looked at)"
+        $missing = @(Get-MissingIn (Get-NoticeItem $mutant 5) @("OpenSSL", "ICU"))
+        Assert-That ($missing.Count -eq 2) "the entry-level check must report both, got: $($missing -join ', ')"
+    }
+    It "S4: the LGPL libraries in bin (gettext 0.19.8, libiconv 1.15) have source links" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")
+        $item5 = Get-NoticeItem $text 5
+        Assert-That ($item5 -match 'https://ftp\.gnu\.org/gnu/gettext/gettext-0\.19\.8\.tar\.gz') "the PostgreSQL entry links the gettext 0.19.8 source"
+        Assert-That ($item5 -match 'https://ftp\.gnu\.org/gnu/libiconv/libiconv-1\.15\.tar\.gz') "the PostgreSQL entry links the libiconv 1.15 source"
+        # The versions come from the DLLs themselves, when this PC has the pinned zip from a build.
+        $m = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot "../downloads.manifest.psd1")
+        $cached = Join-Path $env:LOCALAPPDATA ("F7FIVE0-build-cache/" + (("$($m.postgresql.Url)").Split("/") | Select-Object -Last 1))
+        if (Test-Path -LiteralPath $cached) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $z = [IO.Compression.ZipFile]::OpenRead($cached)
+            $dir = Join-Path ([IO.Path]::GetTempPath()) ("f7-lgpl-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            try {
+                $want = @{ "libintl-9.dll" = "0.19.8"; "libiconv-2.dll" = "1.15" }
+                foreach ($k in $want.Keys) {
+                    $e = $z.Entries | Where-Object { $_.FullName -eq ("pgsql/bin/" + $k) } | Select-Object -First 1
+                    Assert-That ($null -ne $e) "$k is in the pinned PostgreSQL zip"
+                    $dest = Join-Path $dir $k
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
+                    $fv = (Get-Item -LiteralPath $dest).VersionInfo.FileVersion
+                    Assert-That ($fv -eq $want[$k]) "$k is version $fv but the notices link $($want[$k])"
+                }
+            } finally { $z.Dispose(); Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    It "S5: the ffmpeg entry points at the exact library versions for 8.1.1, not at a page that lists names only" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")
+        $item3 = Get-NoticeItem $text 3
+        Assert-That ($item3 -match '^3\. FFmpeg') "found the FFmpeg entry (item 3)"
+        Assert-That ($item3 -match "external libraries' versions") "names the README.txt section that carries the versions"
+        Assert-That ($item3 -match 'https://web\.archive\.org/web/[0-9]{14}/https://www\.gyan\.dev/ffmpeg/builds/') "links the archived gyan.dev page from when 8.1.1 was current"
+        Assert-That ($item3 -match 'https://github\.com/GyanD/codexffmpeg/releases/download/8\.1\.1/ffmpeg-8\.1\.1-essentials_build\.zip') "links the zip that holds that README"
+        Assert-That ($item3 -notmatch 'and the version of each:\s+https://www\.gyan\.dev') "the live page lists names only, so it is not offered as the source of versions"
+        # The claim is checked against the real zip when this PC has it from a build.
+        $m = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot "../downloads.manifest.psd1")
+        $cached = Join-Path $env:LOCALAPPDATA ("F7FIVE0-build-cache/" + (("$($m.ffmpeg.Url)").Split("/") | Select-Object -Last 1))
+        if (Test-Path -LiteralPath $cached) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $z = [IO.Compression.ZipFile]::OpenRead($cached)
+            try {
+                $e = $z.Entries | Where-Object { $_.FullName -match '^[^/]+/README\.txt$' } | Select-Object -First 1
+                Assert-That ($null -ne $e) "the ffmpeg zip has a README.txt"
+                $r = New-Object IO.StreamReader($e.Open())
+                try { $readme = $r.ReadToEnd() } finally { $r.Dispose() }
+                Assert-That ($readme -match "external libraries' versions") "README.txt has the versions section"
+                Assert-That ($readme -match 'x264 v[0-9]') "and it gives x264's version"
+                Assert-That ($readme -match "Source Code: https://github\.com/FFmpeg/FFmpeg/commit/239f2c733d") "and the commit the notices link"
+            } finally { $z.Dispose() }
+        }
+    }
+    It "offer block: the ffmpeg written offer is one marked block, so Jon's answer is a change inside it" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")
+        $why = Test-OfferBlock $text
+        Assert-That ($null -eq $why) "THIRD-PARTY-NOTICES.txt: $why"
+        Assert-That ($text -match 'F7FIVE0 will point you to, or provide, the source') "the offer line is still there (Jon has not decided yet)"
+    }
+    It "offer block NEGATIVE CONTROLS: a second block, an offer sentence outside the block, and an empty block are reported; dropping the block is clean and keeps the source links" {
+        . (Join-Path $PSScriptRoot "offline-setup.helpers.ps1")
+        . (Join-Path $PSScriptRoot "offline-licences.helpers.ps1")
+        $text = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../THIRD-PARTY-NOTICES.txt")) -replace "`r", ""
+        $rx = '(?ms)^[ \t]*\[BEGIN GPL-SOURCE-OFFER\].*?^[ \t]*\[END GPL-SOURCE-OFFER\][^\n]*\n'
+        $blk = [regex]::Match($text, $rx)
+        Assert-That $blk.Success "found the block to mutate"
+        Assert-That ($null -ne (Test-OfferBlock ($text + $blk.Value))) "a second block must be reported"
+        Assert-That ($null -ne (Test-OfferBlock ($text + "`nF7FIVE0 will point you to the source.`n"))) "an offer sentence outside the block must be reported"
+        $empty = $text.Replace($blk.Value, "   [BEGIN GPL-SOURCE-OFFER]`n   [END GPL-SOURCE-OFFER]`n")
+        Assert-That ($null -ne (Test-OfferBlock $empty)) "an empty block must be reported"
+        $none = $text.Replace($blk.Value, "")
+        Assert-That ($null -ne (Test-OfferBlock $none)) "no block at all is reported (when Jon drops the offer, the test's rule changes with it)"
+        Assert-That (($none -notmatch 'will point you to') -and ($none -match 'https://github\.com/FFmpeg/FFmpeg/commit/') -and ($none -match 'https://www\.gnu\.org/licenses/gpl-3\.0')) "without the block the source links are all still there"
     }
 }

@@ -35,15 +35,24 @@ The programs Setup carries (versions as pinned in installer\downloads.manifest.p
    Corresponding source (GPLv3 section 6):
      - FFmpeg at the commit this build was made from:
        https://github.com/FFmpeg/FFmpeg/commit/239f2c733d
-     - The libraries built into it (the list is in the README.txt inside the
-       zip, under "External libraries": libx264, libx265, libvpx, libopus,
-       libaom, libass, libvorbis, libwebp and others) and the version of each:
-       https://www.gyan.dev/ffmpeg/builds/#libraries
+     - The libraries built into it (libx264, libx265, libvpx, libopus, libaom,
+       libass, libvorbis, libwebp and others): README.txt inside the zip lists
+       them under "External libraries". Its closing section, headed
+       "release-essentials external libraries' versions", gives the version of
+       most of them (libx264 v0.165.3223 and libx265 4.2-4-g3f4120d among
+       them). The zip is the GitHub release file
+       https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip
+       The library names alone are at https://www.gyan.dev/ffmpeg/builds/#libraries
+       (no versions there); that page as it stood while 8.1.1 was the current
+       release:
+       https://web.archive.org/web/20260509134254/https://www.gyan.dev/ffmpeg/builds/#libraries
      - The build itself: https://www.gyan.dev/ffmpeg/builds/ and the release
        the pinned zip comes from:
        https://github.com/GyanD/codexffmpeg/releases/tag/8.1.1
+   [BEGIN GPL-SOURCE-OFFER]
    If a link above no longer works, ask at https://github.com/jonfuego/F7FIVE0
    (Issues) and F7FIVE0 will point you to, or provide, the source.
+   [END GPL-SOURCE-OFFER]
 
 4. NSSM 2.24-101-g897c7ad (the Windows service wrapper, nssm.exe)
    Licence:  Public domain. Its README says "NSSM is public domain. You may
@@ -62,6 +71,10 @@ The programs Setup carries (versions as pinned in installer\downloads.manifest.p
    (LGPL-3.0), zlib (zlib licence), libpq (PostgreSQL License), wxWidgets
    (wxWindows Library Licence 3.1).
    Source:   https://ftp.postgresql.org/pub/source/v16.16/
+   Source of the two LGPL libraries in bin, carried as EnterpriseDB ships them
+   (libintl-9.dll is gettext 0.19.8, libiconv-2.dll is libiconv 1.15):
+             https://ftp.gnu.org/gnu/gettext/gettext-0.19.8.tar.gz
+             https://ftp.gnu.org/gnu/libiconv/libiconv-1.15.tar.gz
    Binaries: https://www.enterprisedb.com/download-postgresql-binaries
    Licence files: Setup carries server_license.txt and
    commandlinetools_3rd_party_licenses.txt exactly as EnterpriseDB publishes
