@@ -61,6 +61,7 @@ $guide = @'
 | `F7FIVE0-X.Y.Z.zip` | The same server files without the wizard, for installing from PowerShell. See "Installing without the wizard" in INSTALL.md. |
 | `SHA256SUMS.txt` | Checksums for the installer and the zip. |
 | `sbom-*.cdx.json` | Software bill of materials. |
+| `ffmpeg-*.tar.xz` | The source code of the ffmpeg program inside Setup (its GPL licence asks for it). You do not need it to install. |
 
 Setup needs a 64-bit Windows 10 (1809 or newer) or Windows 11 PC, an administrator account, and an internet connection. {SIGNING} Full guide: [INSTALL.md](https://github.com/{REPO}/blob/vX.Y.Z/INSTALL.md).
 

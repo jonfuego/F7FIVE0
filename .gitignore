@@ -23,6 +23,9 @@ yarn-error.log*
 # Build
 dist/
 build/
+# Runtimes bundled into Setup by installer/build-dist.ps1
+installer/redist/
+installer/redist.new/
 
 # Env / secrets
 .env

@@ -207,6 +207,9 @@ function Step([string]$msg) {
 . (Join-Path $PSScriptRoot "common.ps1")
 # Pure decisions for the drive-letter mapping step (installer\tests\pathmap-logic.Tests.ps1).
 . (Join-Path $PSScriptRoot "pathmap-logic.ps1")
+# Bundled runtimes: Python, Node, ffmpeg, NSSM and PostgreSQL ship inside Setup, so
+# step 6 needs no internet (installer\tests\offline-setup.Tests.ps1).
+. (Join-Path $PSScriptRoot "redist-logic.ps1")
 # A click in the Setup console must not pause the install (QuickEdit).
 $null = Disable-ConsoleQuickEdit
 # Every Warn during this run, repeated in the summary at the end.
@@ -334,6 +337,8 @@ $ServiceUser    = Answer "serviceUser" $ServiceUser
 $AppVersion     = Answer "appVersion" ""
 $ServicePassword = Answer "servicePassword" ""
 $PgSuperPassword = Answer "postgresPassword" ""
+# SHA-256 of the PostgreSQL subset zip bundled in Setup, compiled into Setup.exe.
+$PgBundleSha256 = Answer "pgBundleSha256" ""
 if (-not $WebPort) { $p = Answer "webPort" ""; $WebPort = if ($p) { [int]$p } else { 0 } }
 if (-not $ApiPort) { $p = Answer "apiPort" ""; $ApiPort = if ($p) { [int]$p } else { 0 } }
 if (-not $StreamPort) { $p = Answer "streamPort" ""; $StreamPort = if ($p) { [int]$p } else { 0 } }
@@ -346,6 +351,7 @@ $StreamPortPinned = [bool]$StreamPort
 # Paths
 # ---------------------------------------------------------------------------
 $SourceDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$RedistDir = Join-Path $SourceDir "redist"
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 $BinDir     = Join-Path $InstallDir "bin"
 $RuntimeDir = Join-Path $InstallDir "runtime"
@@ -550,7 +556,7 @@ if ((Test-Path $VenvPy) -and -not (Test-Path $PyPrivate)) {
 } else {
     if (-not (Test-Path $PyPrivate) -or $havePyVersion -ne $PythonSpec.Version) {
         $pkg = Join-Path $env:TEMP ("f7five0-python-{0}.nupkg" -f $PythonSpec.Version)
-        Download $PythonSpec.Url $pkg $PythonSpec.Sha256 $PythonSpec.Publisher
+        Get-Payload $PythonSpec $pkg $RedistDir
         # Unpack inside the install folder so the files inherit its rights.
         $stage = Join-Path $RuntimeDir "python.new"
         if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
@@ -579,7 +585,7 @@ $Node = Join-Path $NodeDir "node.exe"
 $nodeOk = (Test-Path $Node) -and ((& $Node --version) -eq "v$NodeVersion")
 if (-not $nodeOk) {
     $zip = Join-Path $env:TEMP "f7five0-node.zip"
-    Download $NodeSpec.Url $zip $NodeSpec.Sha256 $NodeSpec.Publisher
+    Get-Payload $NodeSpec $zip $RedistDir
     $unz = Join-Path $env:TEMP "f7five0-node"
     if (Test-Path $unz) { Remove-Item -Recurse -Force $unz }
     Expand-Zip $zip $unz
@@ -610,7 +616,7 @@ if (-not ((Test-Path $Ffmpeg) -and (Test-Path $Ffprobe)) -or $haveFfmpegVersion 
         Info "replacing ffmpeg $(if ($haveFfmpegVersion) { $haveFfmpegVersion } else { '(unknown version)' }) with the pinned $($FfmpegSpec.Version)"
     }
     $zip = Join-Path $env:TEMP "f7five0-ffmpeg.zip"
-    Download $FfmpegSpec.Url $zip $FfmpegSpec.Sha256 $FfmpegSpec.Publisher
+    Get-Payload $FfmpegSpec $zip $RedistDir
     $unz = Join-Path $env:TEMP "f7five0-ffmpeg"
     if (Test-Path $unz) { Remove-Item -Recurse -Force $unz }
     Expand-Zip $zip $unz
@@ -645,7 +651,7 @@ if (-not (Test-Path $Nssm)) {
         Copy-Item $found.Source $Nssm -Force
     } else {
         $zip = Join-Path $env:TEMP "f7five0-nssm.zip"
-        Download $NssmSpec.Url $zip $NssmSpec.Sha256 $NssmSpec.Publisher
+        Get-Payload $NssmSpec $zip $RedistDir
         $unz = Join-Path $env:TEMP "f7five0-nssm"
         if (Test-Path $unz) { Remove-Item -Recurse -Force $unz }
         Expand-Zip $zip $unz
@@ -698,7 +704,10 @@ if (-not $PgPrivate) {
     $vc = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64" -ErrorAction SilentlyContinue
     if (Test-VcRuntimeNeeded "$($vc.Installed)" "$($vc.Version)" $VcRedistSpec.MinVersion) {
         $vcExe = Join-Path $env:TEMP ("f7five0-vc_redist-{0}.x64.exe" -f $VcRedistSpec.Version)
-        Download $VcRedistSpec.Url $vcExe $VcRedistSpec.Sha256 $VcRedistSpec.Publisher
+        # The one download Setup still makes on a normal install, and only when the runtime
+        # is missing: Microsoft's own redistributable, fetched from Microsoft.
+        try { Download $VcRedistSpec.Url $vcExe $VcRedistSpec.Sha256 $VcRedistSpec.Publisher }
+        catch { Fail "The Microsoft Visual C++ runtime is missing on this PC and could not be downloaded ($($_.Exception.Message)). Connect to the internet, or install 'Visual C++ Redistributable for Visual Studio 2015-2022 (x64)' from microsoft.com, then run Setup again." }
         Info "installing the Microsoft Visual C++ runtime that PostgreSQL needs"
         $vcProc = Start-Process -FilePath $vcExe -ArgumentList "/install /quiet /norestart" -Wait -PassThru -WindowStyle Hidden
         $vcRc = $vcProc.ExitCode
@@ -717,10 +726,10 @@ if (-not $PgPrivate) {
         $pgSvc = Get-Service -Name $PgService -ErrorAction SilentlyContinue
         if ($pgSvc -and $pgSvc.Status -ne "Stopped") { Info "stop $PgService"; Stop-Service -Name $PgService -Force }
         $zip = Join-Path $env:TEMP ("f7five0-postgresql-{0}.zip" -f $PostgresSpec.Version)
-        Download $PostgresSpec.Url $zip $PostgresSpec.Sha256 $PostgresSpec.Publisher
+        Get-Payload $PostgresSpec $zip $RedistDir $PgBundleSha256
         $stage = Join-Path $RuntimeDir "pgsql.new"
         if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-        Expand-Zip $zip $stage @("pgsql/bin", "pgsql/lib", "pgsql/share")
+        Expand-Zip $zip $stage @($PostgresSpec.BundleMembers)
         if (-not (Test-Path (Join-Path $stage "pgsql\bin\postgres.exe"))) { Fail "the PostgreSQL download has no pgsql\bin\postgres.exe" }
         if (Test-Path $PgHome) { Remove-Item -Recurse -Force $PgHome }
         Move-Item (Join-Path $stage "pgsql") $PgHome
@@ -1552,6 +1561,9 @@ Grant-SetupLogRead $summaryFile
 # Last: this install is complete, so the next Setup is an upgrade (see
 # Test-CompletedInstall). A run that stopped before here never writes it.
 try { Write-InstallComplete $InstallDir $VersionNow } catch { Warn "could not write $InstallCompleteMarker ($($_.Exception.Message)); the next Setup still sees the services and upgrades" }
+# The bundled runtimes (redist\) only fed step 6; drop that copy now the install is complete.
+# A rerun after a failed install still finds it; a rerun after this one downloads the pinned files.
+try { if (Remove-RedistFolder $RedistDir $InstallDir) { Info "removed the bundled setup files (redist)" } } catch { Warn "could not remove $RedistDir ($($_.Exception.Message)); it can be deleted by hand" }
 } catch {
     Write-Host ""
     Write-Host $_.Exception.Message -ForegroundColor Red

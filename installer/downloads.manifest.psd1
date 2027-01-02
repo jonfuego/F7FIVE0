@@ -47,6 +47,16 @@
         Url       = "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip"
         Sha256    = "6F58CE889F59C311410F7D2B18895B33C03456463486F3B1EBC93D97A0F54541"
         Publisher = ""
+        # The matching source (GPLv3 section 6). The release workflow downloads
+        # this, checks the hash, checks that its version is the bundled ffmpeg's
+        # and attaches it to every GitHub release. Official FFmpeg release
+        # tarball: the GPG signature checked against the FFmpeg release signing
+        # key FCF986EA15E6E293A5644F10B4322F04D67658D8 on 2027-01-01, and its
+        # RELEASE file says 8.1.1 (tag n8.1.1 is commit 239f2c733d, the commit
+        # named in gyan.dev's README). Bump these three with Version.
+        SourceFile   = "ffmpeg-8.1.1.tar.xz"
+        SourceUrl    = "https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz"
+        SourceSha256 = "B6863ADDE98898F42602017462871B5F6333E65AEC803FDD7A6308639C52EDF3"
     }
     cloudflared = @{
         Name      = "cloudflared (windows amd64)"
@@ -87,6 +97,18 @@
         Url       = "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip"
         Sha256    = "ADD1DE261B150E6923266ABEE293F05050795E73F5356158AEE4221A2170C073"
         Publisher = ""
+        # Setup bundles a subset of this zip (the full one is 378 MB): only these
+        # folders, built by build-dist.ps1 from the file above after its hash is
+        # checked. install.ps1 unpacks the same folders from either zip.
+        BundleFile    = "postgresql-16.16-2-windows-x64-binaries.subset.zip"
+        BundleMembers = @("pgsql/bin", "pgsql/lib", "pgsql/share")
+        # Bundled as exact files next to the folders above: the licence notices
+        # EnterpriseDB keeps at the zip root (PostgreSQL's, and those of OpenSSL,
+        # ICU, libxml2, curl, zstd, lz4, gettext, iconv, wxWidgets). Setup.exe
+        # conveys these binaries, so their licences must travel with them.
+        # install.ps1 does not unpack them; THIRD-PARTY-NOTICES.txt keeps them
+        # after the bundle is removed.
+        BundleFiles   = @("pgsql/server_license.txt", "pgsql/commandlinetools_3rd_party_licenses.txt")
     }
     # The Visual C++ runtime the PostgreSQL binaries need (msvcp140,
     # vcruntime140, vcruntime140_1); the EnterpriseDB installer used to install

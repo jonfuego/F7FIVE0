@@ -1,7 +1,7 @@
 name: Release
 
 # Release order (the server and its Android app ship as one version):
-#   1. scripts\release-apk.ps1 -Version 1.0.0 (locally). Builds and signs the
+#   1. scripts/release-apk.ps1 -Version 1.0.0 (locally). Builds and signs the
 #      phone APK and uploads it to a DRAFT release for v1.0.0.
 #   2. git push origin v1.0.0. This workflow downloads the APK from the draft,
 #      checks its .sha256, bundles it into F7FIVE0-Setup-1.0.0.exe and the
@@ -10,12 +10,29 @@ name: Release
 # The Android APK is NOT built or signed here. The Android RELEASE KEY never
 # goes to GitHub: do not add the Android signing keystore, its password, or any
 # Play/upload key secret to this repo. (This rule is about the Android release
-# key only. The Setup.exe Authenticode step below is different: it signs through
-# SignPath using a SIGNPATH_API_TOKEN secret, no private key ever lands here,
-# and the step no-ops when that secret is absent.)
+# key only. The Setup.exe Authenticode step is different: it signs through
+# SignPath using a SIGNPATH_API_TOKEN secret, and no private key ever lands here.)
 #
+# Jobs (each one holds only what it needs):
+#   prepare  contents: write. Works out the version and copies the APKs out of
+#            the draft release. Runs no third-party tool.
+#   build    contents: read, no secret. Builds Setup.exe and the zip, checks the
+#            ffmpeg source archive against the bundled ffmpeg, uploads the
+#            release files, and only then makes the SBOMs (this is where choco,
+#            pipx and npx run, all pinned to a version).
+#   sign     contents: read, the only job that can read SIGNPATH_API_TOKEN (an
+#            environment secret of "signing", open to tags v* only).
+#            Submits Setup.exe to SignPath and checks what comes back. Every
+#            failure ends the job, so nothing is published.
+#   publish  contents: write, tag builds only, no secret. Checks the signature
+#            again, writes SHA256SUMS.txt last and publishes the release, with
+#            the matching ffmpeg source archive attached (GPLv3 section 6).
+#
+# Signing, tag builds: with the secret set, Setup.exe is signed. With it unset
+# the release is published unsigned, unless the repository variable
+# SIGNING_REQUIRED is "true": then a missing secret stops the run.
 # Manual runs (test builds) take an optional release tag to borrow APKs from;
-# without one the build has no Android app.
+# without one the build has no Android app. They sign only when "sign" is ticked.
 on:
   push:
     tags: ["v*"]
@@ -29,48 +46,52 @@ on:
         description: "Release tag to take the phone APK(s) from (optional)"
         required: false
         default: ""
+      sign:
+        description: "Also send Setup.exe to SignPath (never published from a manual run)"
+        type: boolean
+        required: false
+        default: false
 
-# Least privilege at the top: read only. The publishing job below elevates
-# itself to contents: write because it uploads release assets and flips the
-# draft. Test builds (workflow_dispatch) never reach the publish step.
+# Least privilege at the top: read only. Only prepare and publish raise
+# themselves to contents: write (prepare reads the draft release, which a
+# read-only token cannot list; publish uploads assets and flips the draft).
 permissions:
   contents: read
 
 jobs:
-  windows-installer:
+  prepare:
     runs-on: windows-latest
-    # Only this job touches a GitHub release (the "Attach and publish" step),
-    # so write is scoped here rather than at the workflow top level.
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: Version
         id: v
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "${{ inputs.version }}" }
+          $v = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME.TrimStart("v") } else { $env:INPUT_VERSION }
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') { Write-Error "Not a version number: '$v'"; exit 1 }
           "version=$v" >> $env:GITHUB_OUTPUT
-      - name: Inno Setup
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Android APK from the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ steps.v.outputs.version }}
           APK_FROM: ${{ inputs.apk_from }}
         run: |
           $dir = "installer/apk"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $tag = "${{ github.ref_name }}"
-            $v = "${{ steps.v.outputs.version }}"
+          if ($env:REF_TYPE -eq "tag") {
+            $tag = $env:REF_NAME
+            $v = $env:VERSION
             gh release download $tag --dir $dir --pattern "F7FIVE0-$v.apk" --pattern "F7FIVE0-$v.apk.sha256" --pattern "F7FIVE0-$v-armv7.apk" --pattern "F7FIVE0-$v-armv7.apk.sha256"
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$dir/F7FIVE0-$v.apk")) {
               Write-Error "No F7FIVE0-$v.apk on release $tag. Run scripts\release-apk.ps1 -Version $v before pushing the tag."
@@ -82,106 +103,123 @@ jobs:
           } else {
             Write-Host "::warning::No apk_from given; this build has no Android app."
           }
-          Get-ChildItem $dir | Format-Table Name, Length
+          $list = Get-ChildItem $dir -File | Format-Table Name, Length | Out-String
+          Write-Host $list
+          # A small list file keeps the artifact non-empty for builds without an APK.
+          Set-Content -Path "$dir/apk-list.txt" -Value "APK files in this build:`n$list" -Encoding ascii
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: apk-files
+          path: installer/apk/*
+          if-no-files-found: error
+
+  build:
+    needs: prepare
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      unsigned_artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe")) {
+            choco install innosetup --version 6.7.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-files
+          path: installer/apk
       - name: Build dist + Setup.exe
         shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           # Tag builds must bundle the matching APK; manual test builds may skip it.
-          $isTag = "${{ github.ref_type }}" -eq "tag"
-          ./installer/build-dist.ps1 -Version "${{ steps.v.outputs.version }}" -Compile -ApkDir installer/apk -RequireApk:$isTag
-      # Authenticode signing for the Setup.exe, done through SignPath Foundation.
-      # No private key ever lands in this repo: SignPath holds the certificate and
-      # we hand it the artifact over its API. The step is gated on a boolean that
-      # the "SignPath available?" step derives from the SIGNPATH_API_TOKEN secret,
-      # because an if: cannot read a secret directly. With no secret configured the
-      # gate is false and signing is skipped cleanly, so the build still succeeds
-      # and ships an unsigned Setup.exe (Jon will enrol with SignPath and add the
-      # secret later).
-      - name: SignPath available?
-        id: signpath
+          $isTag = $env:REF_TYPE -eq "tag"
+          ./installer/build-dist.ps1 -Version $env:VERSION -Compile -ApkDir installer/apk -RequireApk:$isTag
+      # The file SignPath signs is uploaded right after the build, before any
+      # third-party tool (Zip, SBOMs) runs in this job.
+      - name: Upload the unsigned Setup.exe for signing
+        id: upload_unsigned
+        if: github.ref_type == 'tag' || inputs.sign == true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unsigned-setup
+          path: installer/Output/F7FIVE0-Setup-*.exe
+          if-no-files-found: error
+      - name: FFmpeg source archive matches the bundled ffmpeg
         shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
         run: |
-          $available = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
-          "available=$($available.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          if (-not $available) {
-            Write-Host "::notice::SIGNPATH_API_TOKEN not configured; skipping Authenticode signing of Setup.exe."
+          # GPLv3 section 6: the release carries the source of the ffmpeg in
+          # Setup. The archive is pinned in installer/downloads.manifest.psd1
+          # (ffmpeg.SourceFile, SourceUrl, SourceSha256). It must be the archive
+          # that was pinned, its own RELEASE file must name the manifest's
+          # version, and the ffmpeg.exe inside the bundled zip must report that
+          # same version. Any mismatch stops the build: nothing is signed or
+          # published. Only the PowerShell, tar and curl that come with Windows run.
+          $ErrorActionPreference = "Stop"
+          $spec = (Import-PowerShellDataFile -Path "installer/downloads.manifest.psd1").ffmpeg
+          foreach ($k in "Version", "Url", "SourceFile", "SourceUrl", "SourceSha256") {
+            if ([string]::IsNullOrWhiteSpace("$($spec[$k])")) { Write-Error "installer/downloads.manifest.psd1: ffmpeg.$k is not set"; exit 1 }
           }
-      - name: Sign Setup.exe (SignPath)
-        id: sign
-        if: steps.signpath.outputs.available == 'true'
-        shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
-        run: |
-          $exe = Get-ChildItem installer/Output -Filter "F7FIVE0-Setup-*.exe" -File | Select-Object -First 1
-          if (-not $exe) { Write-Error "No Setup.exe found to sign in installer/Output"; exit 1 }
-          $org = if ($env:SIGNPATH_ORGANIZATION_ID) { $env:SIGNPATH_ORGANIZATION_ID } else { "f7five0" }
-          $project = if ($env:SIGNPATH_PROJECT_SLUG) { $env:SIGNPATH_PROJECT_SLUG } else { "f7five0" }
-          $policy = if ($env:SIGNPATH_SIGNING_POLICY_SLUG) { $env:SIGNPATH_SIGNING_POLICY_SLUG } else { "release-signing" }
-          $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
-          $base = "https://app.signpath.io/api/v1/$org"
-          Write-Host "Submitting $($exe.Name) to SignPath (project=$project, policy=$policy)"
-          $form = @{
-            ProjectSlug         = $project
-            SigningPolicySlug   = $policy
-            Artifact            = $exe
+          if ($spec.SourceUrl -notmatch '^https://') { Write-Error "ffmpeg.SourceUrl is not an https URL"; exit 1 }
+          if ($spec.SourceFile -ne "ffmpeg-$($spec.Version).tar.xz") { Write-Error "ffmpeg.SourceFile '$($spec.SourceFile)' is not ffmpeg-$($spec.Version).tar.xz"; exit 1 }
+          $out = "installer/Output"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $src = Join-Path $out $spec.SourceFile
+          if (-not (Test-Path -LiteralPath $src)) {
+            $curl = Join-Path $env:SystemRoot "System32/curl.exe"
+            & $curl --fail --silent --show-error --location --proto "=https" --proto-redir "=https" --retry 3 --output $src $spec.SourceUrl
+            if ($LASTEXITCODE -ne 0) { Write-Error "Could not download $($spec.SourceUrl)"; exit 1 }
           }
-          $submit = Invoke-RestMethod -Method Post -Uri "$base/SigningRequests" -Headers $headers -Form $form
-          $id = $submit.signingRequestId
-          if (-not $id) { Write-Error "SignPath did not return a signing request id"; exit 1 }
-          Write-Host "SignPath signing request $id submitted; waiting for the signed artifact."
-          $deadline = (Get-Date).AddMinutes(20)
-          do {
-            Start-Sleep -Seconds 15
-            $status = Invoke-RestMethod -Method Get -Uri "$base/SigningRequests/$id" -Headers $headers
-            Write-Host "  status: $($status.status)"
-            if ($status.status -eq "Failed" -or $status.status -eq "Denied" -or $status.status -eq "Canceled") {
-              Write-Error "SignPath signing request $id ended as $($status.status)"; exit 1
-            }
-          } while ($status.status -ne "Completed" -and (Get-Date) -lt $deadline)
-          if ($status.status -ne "Completed") { Write-Error "SignPath signing request $id timed out"; exit 1 }
-          Invoke-RestMethod -Method Get -Uri "$base/SigningRequests/$id/SignedArtifact" -Headers $headers -OutFile $exe.FullName
-          $sig = Get-AuthenticodeSignature $exe.FullName
-          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }
-          Write-Host "Signed $($exe.Name): $($sig.Status) ($subject)"
-          # Never publish (or call "signed") a file whose signature does not check
-          # out. SIGNPATH_EXPECTED_SUBJECT, once set, also pins the signer.
-          if ($sig.Status -ne "Valid") {
-            Write-Error "The artifact SignPath returned is not validly signed (status '$($sig.Status)')"; exit 1
-          }
-          $want = $env:SIGNPATH_EXPECTED_SUBJECT
-          if ($want -and $subject -ne $want) {
-            Write-Error "Signed by '$subject', expected '$want'"; exit 1
-          }
-          "signed=true" >> $env:GITHUB_OUTPUT
+          $have = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($have -ne "$($spec.SourceSha256)".ToUpperInvariant()) { Write-Error "$($spec.SourceFile) has SHA-256 $have, the manifest pins $($spec.SourceSha256)"; exit 1 }
+          $tar = Join-Path $env:SystemRoot "System32/tar.exe"
+          $names = @(& $tar -tf $src)
+          if ($LASTEXITCODE -ne 0) { Write-Error "tar could not list $($spec.SourceFile)"; exit 1 }
+          $rel = @($names | Where-Object { $_ -match '^[^/]+/RELEASE$' })
+          if ($rel.Count -ne 1) { Write-Error "Expected one RELEASE file in $($spec.SourceFile), found $($rel.Count)"; exit 1 }
+          $srcVersion = ((& $tar -xOf $src $rel[0]) -join "").Trim()
+          if ($LASTEXITCODE -ne 0) { Write-Error "tar could not read $($rel[0])"; exit 1 }
+          if ($srcVersion -ne $spec.Version) { Write-Error "The source archive is ffmpeg $srcVersion but the manifest bundles $($spec.Version)"; exit 1 }
+          $zipName = "$($spec.Url)".Split("/")[-1]
+          $zip = Join-Path "installer/redist" $zipName
+          if (-not (Test-Path -LiteralPath $zip)) { Write-Error "The bundled ffmpeg zip $zip is not there, so its version cannot be checked"; exit 1 }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $tmp = Join-Path ([IO.Path]::GetTempPath()) ("f7-ffmpeg-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $exe = Join-Path $tmp "ffmpeg.exe"
+          $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).Path)
+          try {
+            $e = @($z.Entries | Where-Object { $_.FullName -match '^[^/]+/bin/ffmpeg\.exe$' })
+            if ($e.Count -ne 1) { Write-Error "Expected one bin/ffmpeg.exe in $zipName, found $($e.Count)"; exit 1 }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e[0], $exe, $true)
+          } finally { $z.Dispose() }
+          $first = @(& $exe -version)[0]
+          if ("$first" -notmatch '^ffmpeg version n?([0-9]+\.[0-9]+(\.[0-9]+)?)([-\s]|$)') { Write-Error "Could not read a release version from the bundled ffmpeg: '$first'"; exit 1 }
+          $binVersion = $Matches[1]
+          Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          if ($binVersion -ne $spec.Version) { Write-Error "The bundled ffmpeg.exe is $binVersion but the manifest says $($spec.Version)"; exit 1 }
+          Write-Host "FFmpeg source $($spec.SourceFile): $srcVersion = bundled ffmpeg.exe $binVersion = manifest $($spec.Version); SHA-256 $have"
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path installer/dist/* -DestinationPath "installer/Output/F7FIVE0-${{ steps.v.outputs.version }}.zip"
-      # CycloneDX SBOMs for the three shippable code trees. The tools run through
-      # pipx/npx so they are never added to requirements or package.json. The
-      # Python SBOM is built from the hash-pinned backend lock; the web and mobile
-      # SBOMs from their package-lock.json.
-      - name: SBOMs (CycloneDX)
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pipx
-          # cyclonedx-bom installs the "cyclonedx-py" console script, so run it by
-          # spec. Build the Python SBOM from the hash-pinned backend lock.
-          pipx run --spec cyclonedx-bom cyclonedx-py requirements backend/requirements.lock --output-format JSON --output-file installer/Output/sbom-backend.cdx.json
-          # --ignore-npm-errors: cyclonedx-npm runs `npm ls` under the hood, which
-          # exits non-zero on this repo's peer-dep warnings (Expo / RN use
-          # legacy-peer-deps). The flag lets the SBOM build complete anyway.
-          npx --yes @cyclonedx/cyclonedx-npm --ignore-npm-errors --package-lock-only --output-format json --output-file installer/Output/sbom-web.cdx.json frontend/package.json
-          npx --yes @cyclonedx/cyclonedx-npm --ignore-npm-errors --package-lock-only --output-format json --output-file installer/Output/sbom-mobile.cdx.json mobile/package.json
-          Get-ChildItem installer/Output -Filter "sbom-*.cdx.json" | Format-Table Name, Length
-      # SHA256SUMS over the shipped binaries (Setup.exe and the zip), written in
-      # the usual "<hash>  <name>" form so `sha256sum -c` and certutil both verify.
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: Compress-Archive -Path installer/dist/* -DestinationPath "installer/Output/F7FIVE0-$($env:VERSION).zip"
+      # SHA256SUMS over the shipped binaries for the test artifact. The publish
+      # job writes it again after the signed Setup.exe is in place.
       - name: Checksums
         shell: pwsh
         run: |
@@ -193,27 +231,244 @@ jobs:
           }
           Set-Content -Path (Join-Path $out "SHA256SUMS.txt") -Value $lines -Encoding ascii
           Get-Content (Join-Path $out "SHA256SUMS.txt")
+      # The release files (Setup.exe, the zip, the ffmpeg source, the sums) go
+      # up before any SBOM tool runs: pipx and npx pull unpinned transitive
+      # packages and could otherwise rewrite the zip that publish then vouches
+      # for. Artifacts cannot be changed once uploaded.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: F7FIVE0-${{ steps.v.outputs.version }}
+          name: F7FIVE0-${{ needs.prepare.outputs.version }}
           path: installer/Output/*
+          if-no-files-found: error
+      # CycloneDX SBOMs for the three shippable code trees. The tools run through
+      # pipx/npx so they are never added to requirements or package.json. The
+      # Python SBOM is built from the hash-pinned backend lock; the web and mobile
+      # SBOMs from their package-lock.json. Every tool is pinned to a version.
+      - name: SBOMs (CycloneDX)
+        shell: pwsh
+        run: |
+          python -m pip install pipx==1.22.0
+          # cyclonedx-bom installs the "cyclonedx-py" console script, so run it by
+          # spec. Build the Python SBOM from the hash-pinned backend lock.
+          pipx run --spec cyclonedx-bom==9.0.2 cyclonedx-py requirements backend/requirements.lock --output-format JSON --output-file installer/Output/sbom-backend.cdx.json
+          # --ignore-npm-errors: cyclonedx-npm runs `npm ls` under the hood, which
+          # exits non-zero on this repo's peer-dep warnings (Expo / RN use
+          # legacy-peer-deps). The flag lets the SBOM build complete anyway.
+          npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --ignore-npm-errors --package-lock-only --output-format json --output-file installer/Output/sbom-web.cdx.json frontend/package.json
+          npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --ignore-npm-errors --package-lock-only --output-format json --output-file installer/Output/sbom-mobile.cdx.json mobile/package.json
+          foreach ($n in "sbom-backend.cdx.json", "sbom-web.cdx.json", "sbom-mobile.cdx.json") {
+            if (-not (Test-Path "installer/Output/$n")) { Write-Error "SBOM step did not write $n"; exit 1 }
+          }
+          Get-ChildItem installer/Output -Filter "sbom-*.cdx.json" | Format-Table Name, Length
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sbom-${{ needs.prepare.outputs.version }}
+          path: installer/Output/sbom-*.cdx.json
+          if-no-files-found: error
+
+  # Authenticode signing for the Setup.exe, done through SignPath Foundation's
+  # own GitHub action (it proves to SignPath that this workflow built the file).
+  # No private key ever lands in this repo: SignPath holds the certificate. This
+  # is the only job that reads SIGNPATH_API_TOKEN. The token must belong to a CI
+  # user that can only submit requests; Jon approves every release request by
+  # hand in SignPath.
+  sign:
+    needs: build
+    if: github.ref_type == 'tag' || inputs.sign == true
+    runs-on: windows-latest
+    timeout-minutes: 75
+    environment: signing
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      signed: ${{ steps.result.outputs.signed }}
+    steps:
+      - name: SignPath available?
+        id: signpath
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+          SIGNING_REQUIRED: ${{ vars.SIGNING_REQUIRED }}
+          IS_TAG: ${{ github.ref_type == 'tag' }}
+          SIGN_REQUESTED: ${{ inputs.sign }}
+        run: |
+          $available = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          $wanted = (($env:IS_TAG -eq "true") -and ($env:SIGNING_REQUIRED -eq "true")) -or ($env:SIGN_REQUESTED -eq "true")
+          if (-not $available) {
+            if ($wanted) {
+              Write-Error "Signing is required for this run (SIGNING_REQUIRED on a tag build, or sign ticked) but SIGNPATH_API_TOKEN is not set. Nothing will be published."
+              exit 1
+            }
+            Write-Host "::notice::SIGNPATH_API_TOKEN not configured; Setup.exe stays unsigned."
+            "available=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          # No defaults: a wrong organization or project must fail here, and
+          # the signer subject pin is not optional once signing is on.
+          foreach ($n in "SIGNPATH_ORGANIZATION_ID", "SIGNPATH_PROJECT_SLUG", "SIGNPATH_SIGNING_POLICY_SLUG", "SIGNPATH_EXPECTED_SUBJECT") {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($n))) {
+              Write-Error "SIGNPATH_API_TOKEN is set but the repository variable $n is not."
+              exit 1
+            }
+          }
+          "available=true" >> $env:GITHUB_OUTPUT
+      - name: Submit Setup.exe to SignPath
+        id: submit
+        if: steps.signpath.outputs.available == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.unsigned_artifact_id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: "3600"
+          output-artifact-directory: ${{ runner.temp }}/signed
+      # The action does not cancel a request it stopped waiting for. Say so,
+      # so an approval that arrives later is not given to a build nobody ships.
+      - name: A request may still be waiting for approval
+        if: failure() && steps.signpath.outputs.available == 'true'
+        shell: pwsh
+        env:
+          REQUEST_URL: ${{ steps.submit.outputs.signing-request-web-url }}
+        run: |
+          Write-Host "::warning::Signing failed or timed out. A SignPath request may still be pending: deny or cancel it in SignPath before you approve anything for this run. $env:REQUEST_URL"
+      - name: Check the signed Setup.exe
+        id: result
+        if: steps.signpath.outputs.available == 'true'
+        shell: pwsh
+        env:
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+          SIGNED_DIR: ${{ runner.temp }}/signed
+        run: |
+          $exes = @(Get-ChildItem $env:SIGNED_DIR -Filter "F7FIVE0-Setup-*.exe" -File -Recurse)
+          if ($exes.Count -ne 1) { Write-Error "Expected one signed Setup.exe in $env:SIGNED_DIR, found $($exes.Count)"; exit 1 }
+          $sig = Get-AuthenticodeSignature $exes[0].FullName
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }
+          Write-Host "Signed $($exes[0].Name): $($sig.Status) ($subject)"
+          # Never publish (or call "signed") a file whose signature does not
+          # check out, or one signed by anyone but the pinned subject.
+          if ($sig.Status -ne "Valid") {
+            Write-Error "The artifact SignPath returned is not validly signed (status '$($sig.Status)')"; exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_EXPECTED_SUBJECT) -or $subject -ne $env:SIGNPATH_EXPECTED_SUBJECT) {
+            Write-Error "Signed by '$subject', expected '$env:SIGNPATH_EXPECTED_SUBJECT'"; exit 1
+          }
+          "signed=true" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.result.outputs.signed == 'true'
+        with:
+          name: signed-setup
+          path: ${{ runner.temp }}/signed/F7FIVE0-Setup-*.exe
+          if-no-files-found: error
+
+  # Tag builds only. No secret and no third-party tool here. It needs sign to
+  # have succeeded (no always()), so a failed signing publishes nothing and the
+  # release stays a draft with only the APKs on it.
+  publish:
+    needs: [prepare, build, sign]
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: F7FIVE0-${{ needs.prepare.outputs.version }}
+          path: installer/Output
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom-${{ needs.prepare.outputs.version }}
+          path: installer/Output
+      - name: The ffmpeg source archive is in the release set
+        shell: pwsh
+        run: |
+          # No source, no release: Setup carries a GPLv3 ffmpeg, and the release
+          # must carry the matching source (the build job checked its version
+          # against the bundled ffmpeg.exe and uploaded it with the rest).
+          $ErrorActionPreference = "Stop"
+          $spec = (Import-PowerShellDataFile -Path "installer/downloads.manifest.psd1").ffmpeg
+          foreach ($k in "SourceFile", "SourceSha256") {
+            if ([string]::IsNullOrWhiteSpace("$($spec[$k])")) { Write-Error "installer/downloads.manifest.psd1: ffmpeg.$k is not set"; exit 1 }
+          }
+          $src = Join-Path "installer/Output" $spec.SourceFile
+          if (-not (Test-Path -LiteralPath $src)) { Write-Error "The release set has no $($spec.SourceFile); the release would ship ffmpeg without its source"; exit 1 }
+          $have = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($have -ne "$($spec.SourceSha256)".ToUpperInvariant()) { Write-Error "$($spec.SourceFile) has SHA-256 $have, the manifest pins $($spec.SourceSha256)"; exit 1 }
+          Write-Host "Release set carries $($spec.SourceFile) ($have)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sign.outputs.signed == 'true'
+        with:
+          name: signed-setup
+          path: ${{ runner.temp }}/signed-setup
+      - name: Put the signed Setup.exe in place
+        if: needs.sign.outputs.signed == 'true'
+        shell: pwsh
+        env:
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+          SIGNED_DIR: ${{ runner.temp }}/signed-setup
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $name = "F7FIVE0-Setup-$($env:VERSION).exe"
+          $signed = Join-Path $env:SIGNED_DIR $name
+          if (-not (Test-Path $signed)) { Write-Error "No $name in the signed artifact"; exit 1 }
+          $sig = Get-AuthenticodeSignature $signed
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }
+          Write-Host "Signed $($name): $($sig.Status) ($subject)"
+          if ($sig.Status -ne "Valid") { Write-Error "The signed Setup.exe is not validly signed (status '$($sig.Status)')"; exit 1 }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_EXPECTED_SUBJECT) -or $subject -ne $env:SIGNPATH_EXPECTED_SUBJECT) {
+            Write-Error "Signed by '$subject', expected '$env:SIGNPATH_EXPECTED_SUBJECT'"; exit 1
+          }
+          Copy-Item -LiteralPath $signed -Destination (Join-Path "installer/Output" $name) -Force
+          $have = (Get-FileHash (Join-Path "installer/Output" $name) -Algorithm SHA256).Hash
+          if ($have -ne (Get-FileHash $signed -Algorithm SHA256).Hash) { Write-Error "The Setup.exe in installer/Output is not the signed file"; exit 1 }
+      - name: Setup.exe is not signed in this run
+        if: needs.sign.outputs.signed != 'true'
+        shell: pwsh
+        run: |
+          Write-Host "::notice::Publishing an unsigned Setup.exe (no SignPath token, and SIGNING_REQUIRED is not set)."
+      # SHA256SUMS over the shipped binaries (Setup.exe and the zip), written in
+      # the usual "<hash>  <name>" form so `sha256sum -c` and certutil both
+      # verify. Last step before the upload, so it matches the files published.
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $out = "installer/Output"
+          $files = Get-ChildItem $out -File | Where-Object { $_.Extension -in ".exe", ".zip" } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          Set-Content -Path (Join-Path $out "SHA256SUMS.txt") -Value $lines -Encoding ascii
+          Get-Content (Join-Path $out "SHA256SUMS.txt")
       - name: Attach and publish
-        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNED: ${{ steps.sign.outputs.signed }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           gh release upload $tag (Get-ChildItem installer/Output -File).FullName --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $generated = gh api "repos/${{ github.repository }}/releases/generate-notes" -f tag_name=$tag --jq .body
+          $generated = gh api "repos/$($env:GH_REPO)/releases/generate-notes" -f tag_name=$tag --jq .body
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # The page text: release-notes/<ver>.md first (Admin > Updates shows
           # only that part), a marker line, then the "Which file do I need?"
           # guide and GitHub's change list. A missing notes file gets a fallback
           # line, never a failed release. See scripts/release-body.ps1.
-          ./scripts/release-body.ps1 -Version "${{ steps.v.outputs.version }}" -Repo "${{ github.repository }}" -Signed "$env:SIGNED" -Generated (($generated | Out-String).Trim()) -OutFile notes.md
+          ./scripts/release-body.ps1 -Version $env:VERSION -Repo $env:GH_REPO -Signed "$env:SIGNED" -Generated (($generated | Out-String).Trim()) -OutFile notes.md
           if (-not $?) { exit 1 }
           gh release edit $tag --draft=false --notes-file notes.md
           if ($LASTEXITCODE -ne 0) { exit 1 }

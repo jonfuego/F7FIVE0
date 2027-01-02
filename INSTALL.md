@@ -7,7 +7,11 @@
 - About 2 GB of free disk for F7FIVE0 and its tools, plus room for the
   transcode cache (it trims itself to 200 GB by default; change
   `TRANSCODE_CACHE_MAX_GB` in `.env`).
-- An internet connection during setup.
+- Setup itself works with no internet connection: Python, PostgreSQL, Node.js,
+  ffmpeg and NSSM are inside Setup.exe. The one exception is the Microsoft
+  Visual C++ runtime, which Setup downloads from Microsoft only when the PC
+  does not have it. Metadata, updates and remote access need the internet
+  later.
 - An administrator account on that PC (Setup asks to run as administrator).
 - Optional: an NVIDIA graphics card. Setup turns on hardware transcoding
   when it finds one. Without one, the CPU handles it, which is fine for a
@@ -32,8 +36,9 @@
 7. Ports: keep the defaults unless another program already uses port 3001.
 
 When you click Install, a console window shows progress while Setup
-downloads Python 3.12, PostgreSQL 16, Node.js, ffmpeg, and NSSM, creates the
-database, and starts the three F7FIVE0 services. Every step prints how long
+unpacks Python 3.12, PostgreSQL 16, Node.js, ffmpeg, and NSSM (copies inside
+Setup.exe, checked against pinned hashes; nothing is downloaded), creates the
+database, and starts the F7FIVE0 services. A silent install shows no window. Every step prints how long
 it took. Python and PostgreSQL are F7FIVE0's own copies, unpacked into
 `C:\F7FIVE0\runtime`; nothing is installed for the whole PC except the
 Microsoft Visual C++ runtime, and only when it is missing. The last page shows your addresses, whether home network access is
@@ -348,14 +353,30 @@ Sign in as admin, open the gear menu, then **Admin** to create accounts. There's
 ## Backups
 
 F7FIVE0's own data is the database plus `C:\F7FIVE0\data\art` and
-`C:\F7FIVE0\data\metadata-cache`. To back those up nightly, set
-`BACKUP_DEST` in `.env` (a folder or `\\nas\share` path), then from an
-elevated PowerShell in the install folder:
+`C:\F7FIVE0\data\metadata-cache`. A new install does not schedule the nightly
+backup. To turn it on, run this once from an elevated PowerShell window (Run
+as administrator), from the installed copy of the script:
 
 ```powershell
-cd C:\F7FIVE0
-.\scripts\register-backup-task.ps1
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File C:\F7FIVE0\scripts\Register-F7Backup.ps1
 ```
+
+It prints what it finds first (nothing is changed until it has), makes
+`C:\F7FIVE0-backups` readable by administrators and SYSTEM only, sets
+`BACKUP_DEST` in `.env` to that folder when it is empty (it never overwrites a
+value you set), registers the `F7FIVE0-Backup` task (SYSTEM, daily at 03:30,
+no stored password), runs one backup right away and checks the result. Running
+it again is safe.
+
+Each night the database goes to `<BACKUP_DEST>\db\f7five0-<stamp>.dump` with a
+`.sha256` next to it, checked with `pg_restore -l` before it is kept. Dumps
+older than 14 days are deleted, but the newest 3 always stay.
+`<BACKUP_DEST>\backup-status.txt` says whether the last run worked and when
+the last good one was; the log is `C:\F7FIVE0\logs\f7five0-backup.log`.
+
+To back up to a network share instead, set `BACKUP_DEST` to the share path and
+run `register-backup-task.ps1` (it asks for the account password the task
+needs to reach the share).
 
 ## Updating
 
