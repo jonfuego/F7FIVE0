@@ -50,7 +50,7 @@ jobs:
       # frontend/npm-audit-exceptions.json. The gate's own tests run first.
       - name: npm audit gate (web)
         run: |
-          node --test scripts/npm_audit_gate.test.mjs
+          node --test scripts/npm_audit_gate.test.mjs scripts/npm_audit_gate_scope.test.mjs
           node scripts/npm_audit_gate.mjs frontend
       - run: npm run build
         working-directory: frontend

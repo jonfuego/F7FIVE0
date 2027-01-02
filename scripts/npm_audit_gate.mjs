@@ -8,10 +8,12 @@
 //
 // Exceptions file shape:
 //   { "exceptions": [
-//       { "advisory": "GHSA-xxxx-xxxx-xxxx",   // or "package": "name" for every advisory in a package
-//         "package": "name",                     // optional label when "advisory" is given
-//         "advisories": ["GHSA-..."],            // optional, with "package": only these ids of that package
-//                                                // (a new advisory in the same package still fails)
+//       { "package": "name",                     // required: the package the advisory is reported against
+//         "advisory": "GHSA-xxxx-xxxx-xxxx",     // one id, and/or
+//         "advisories": ["GHSA-..."],            // a list of ids of that package (at least one id in all;
+//                                                // a new advisory in the same package still fails)
+//         "versions": ["1.2.3"],                 // required: the exact installed version(s), read from
+//                                                // <app>/package-lock.json at each install path; no ranges
 //         "reason": "why it is accepted for now",
 //         "nodes": ["node_modules/a/node_modules/name"], // optional: only these install paths are covered;
 //                                                        // a copy anywhere else fails the gate
@@ -19,8 +21,12 @@
 //         "expires": "YYYY-MM-DD" } ] }          // on or before 2027-01-06
 //
 // Rules, enforced here:
-//   - every entry needs a reason, a scope, a real date, and an expiry no later
-//     than HARD_EXPIRY;
+//   - every entry needs a package, advisory ids, exact installed versions, a reason,
+//     a scope, a real date, and an expiry no later than HARD_EXPIRY;
+//   - an entry covers a finding only when the package, the advisory id, the installed
+//     version (from the lock, at every place npm audit says the package is installed)
+//     and the date all match; a version bump, another package carrying the same id, or
+//     another advisory in the same package fails the gate;
 //   - an expired entry stops matching, so the advisory fails the gate again and
 //     forces a re-review;
 //   - moderate and low advisories are counted, not gated;
@@ -41,14 +47,19 @@ export const GATED = new Set(["high", "critical"]);
 export const APPS = ["frontend", "mobile"];
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// An exact release (1.2.3, 7.5.24, 5.0.0-beta.1); never a range, a wildcard or a tag.
+const EXACT_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
 /** Pull the distinct advisories out of `npm audit --json` output (report
  * version 2). A vulnerability's `via` holds advisory objects (the real findings)
  * and strings (packages that are only affected through another package); only
- * the objects are advisories. */
-export function parseAdvisories(report) {
+ * the objects are advisories. `lock` is the parsed package-lock.json: each install
+ * path's version is read from it into `versions` (null when the lock has none), in
+ * the same order as `nodes`. */
+export function parseAdvisories(report, lock = null) {
   const found = new Map();
   const vulnerabilities = (report && report.vulnerabilities) || {};
+  const locked = (lock && lock.packages && typeof lock.packages === "object" && lock.packages) || {};
   for (const [pkg, vuln] of Object.entries(vulnerabilities)) {
     for (const via of vuln.via || []) {
       if (!via || typeof via !== "object") continue;
@@ -73,7 +84,14 @@ export function parseAdvisories(report) {
     }
   }
   return [...found.values()]
-    .map((a) => ({ ...a, nodes: [...a.nodes].sort() }))
+    .map((a) => {
+      const nodes = [...a.nodes].sort();
+      const versions = nodes.map((n) => {
+        const v = locked[n] && locked[n].version;
+        return typeof v === "string" && v ? v : null;
+      });
+      return { ...a, nodes, versions };
+    })
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -86,16 +104,23 @@ export function loadExceptions(doc) {
   list.forEach((e, i) => {
     const label = `exceptions[${i}] (${(e && (e.advisory || e.package)) || "?"})`;
     if (!e || typeof e !== "object") return errors.push(`${label}: not an object`);
-    if (!e.advisory && !e.package) errors.push(`${label}: needs an "advisory" id or a "package"`);
+    if (typeof e.package !== "string" || !e.package.trim()) errors.push(`${label}: needs the "package" the advisory is reported against`);
     let advisories = null;
     if (e.advisories !== undefined) {
       if (!Array.isArray(e.advisories) || e.advisories.length === 0 || !e.advisories.every((a) => typeof a === "string" && a.trim())) {
         errors.push(`${label}: advisories must be a non-empty array of advisory ids`);
-      } else if (!e.package) {
-        errors.push(`${label}: advisories needs the "package" they belong to`);
       } else {
         advisories = [...new Set(e.advisories.map((a) => a.trim().toUpperCase()))];
       }
+    }
+    if (!e.advisory && e.advisories === undefined) errors.push(`${label}: needs an "advisory" id or an "advisories" list`);
+    let versions = null;
+    if (!Array.isArray(e.versions) || e.versions.length === 0 || !e.versions.every((v) => typeof v === "string")) {
+      errors.push(`${label}: versions must be a non-empty array of the exact installed versions`);
+    } else if (!e.versions.every((v) => EXACT_VERSION.test(v))) {
+      errors.push(`${label}: versions must be exact (1.2.3), not a range`);
+    } else {
+      versions = [...new Set(e.versions)];
     }
     if (!e.reason || !String(e.reason).trim()) errors.push(`${label}: needs a reason`);
     if (e.scope !== "runtime" && e.scope !== "build") errors.push(`${label}: scope must be "runtime" or "build"`);
@@ -116,6 +141,7 @@ export function loadExceptions(doc) {
       advisory: e.advisory ? String(e.advisory).toUpperCase() : null,
       package: e.package ? String(e.package) : null,
       advisories,
+      versions,
       reason: String(e.reason || ""),
       scope: e.scope,
       expires: String(e.expires || ""),
@@ -125,18 +151,36 @@ export function loadExceptions(doc) {
   return { exceptions, errors };
 }
 
-// An exception with `nodes` covers an advisory only while every place that advisory's package
-// is installed (npm audit's `nodes`) is on the list. A second copy somewhere else, or a report
-// that names no location, is not covered and fails the gate until it is reviewed on its own.
-function matches(exception, advisory) {
-  let same;
-  if (exception.advisories) same = exception.package === advisory.package && exception.advisories.includes(advisory.id);
-  else if (exception.advisory) same = exception.advisory === advisory.id;
-  else same = exception.package === advisory.package;
-  if (!same) return false;
-  if (!exception.nodes) return true;
+// An entry covers an advisory only when the package, the advisory id and the installed
+// version all match. The version is the lock's version at every place npm audit says the
+// package is installed: one copy at a version the entry does not list, an install path the
+// lock has no version for, or a report that names no location is not covered, and fails the
+// gate until it is reviewed on its own. An entry with `nodes` also needs every install path
+// to be on that list.
+function sameFinding(exception, advisory) {
+  if (!exception.package || exception.package !== advisory.package) return false;
+  const ids = [...(exception.advisories || []), ...(exception.advisory ? [exception.advisory] : [])];
+  return ids.includes(advisory.id);
+}
+
+function scopeProblem(exception, advisory) {
   const where = advisory.nodes || [];
-  return where.length > 0 && where.every((n) => exception.nodes.includes(n));
+  if (where.length === 0) return "the report names no install path, so the installed version cannot be checked";
+  if (exception.nodes) {
+    const off = where.filter((n) => !exception.nodes.includes(n));
+    if (off.length) return `installed at ${off.join(", ")}, which the exception does not cover`;
+  }
+  const have = advisory.versions || [];
+  const bad = where.filter((n, i) => !have[i] || !(exception.versions || []).includes(have[i]));
+  if (bad.length) {
+    const seen = bad.map((n) => `${n}@${have[where.indexOf(n)] || "unknown"}`).join(", ");
+    return `installed ${seen}, but the exception covers only ${(exception.versions || []).join(", ")}`;
+  }
+  return null;
+}
+
+function matches(exception, advisory) {
+  return sameFinding(exception, advisory) && scopeProblem(exception, advisory) === null;
 }
 
 /** Decide the gate. `today` is YYYY-MM-DD. */
@@ -159,7 +203,11 @@ export function evaluate(advisories, exceptions, today) {
       hits.forEach((h) => used.add(h));
       failures.push({ advisory: adv, why: `its exception expired on ${hits[0].expires}; re-review it` });
     } else {
-      failures.push({ advisory: adv, why: "no exception listed" });
+      const near = exceptions.find((e) => sameFinding(e, adv));
+      failures.push({
+        advisory: adv,
+        why: near ? `an exception names it, but ${scopeProblem(near, adv)}; re-review it` : "no exception listed",
+      });
     }
   }
   const unused = exceptions.filter((e) => !used.has(e) && !advisories.some((a) => matches(e, a)));
@@ -194,7 +242,7 @@ function today() {
 export function main(argv) {
   const app = argv[0];
   if (!APPS.includes(app)) {
-    console.error(`usage: node scripts/npm_audit_gate.mjs <${APPS.join("|")}> [--audit-json file] [--today YYYY-MM-DD]`);
+    console.error(`usage: node scripts/npm_audit_gate.mjs <${APPS.join("|")}> [--audit-json file] [--lock package-lock.json] [--today YYYY-MM-DD]`);
     return 2;
   }
   const flag = (name) => {
@@ -219,6 +267,16 @@ export function main(argv) {
     return 1;
   }
 
+  // The lock is where installed versions come from; a gate that cannot read it cannot check scope.
+  let lock;
+  const lockPath = flag("--lock") || path.join(appDir, "package-lock.json");
+  try {
+    lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  } catch (err) {
+    console.error(`${app}: cannot read ${lockPath}: ${err.message}`);
+    return 1;
+  }
+
   let report;
   try {
     const file = flag("--audit-json");
@@ -228,7 +286,7 @@ export function main(argv) {
     return 1;
   }
 
-  const advisories = parseAdvisories(report);
+  const advisories = parseAdvisories(report, lock);
   const verdict = evaluate(advisories, exceptions, flag("--today") || today());
 
   for (const { advisory: a, exception: e } of verdict.accepted) {
