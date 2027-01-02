@@ -196,3 +196,44 @@ test("loadExceptions: an exception must carry a package, advisory ids and an exa
 test("the dead plist exception is gone from the shipped exceptions", () => {
   assert.deepEqual(shipped.exceptions.filter((e) => e.package === "plist" || idsOf(e).includes("GHSA-RWWR-MCMF-WHXP")), []);
 });
+
+// Release 1.0.29 (record v5): nine high advisories landed after 1.0.28 and turned the live mobile gate
+// red: js-yaml GHSA-2XRW-5P2Q-H55J (3.x below 3.15.3, 4.x below 4.3.3) and eight node-forge ones
+// (the newest range is <1.5.0). They are fixed with npm overrides, not excepted. This reads the lock
+// and package.json, so it runs offline and does not depend on today's advisory database: it fails
+// when the lock goes back to a hit version, when an override is dropped, or when an exception is
+// added to cover either package instead of the fix.
+const lockPackages = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile", "package-lock.json"), "utf8")).packages;
+const mobilePkg = JSON.parse(fs.readFileSync(path.join(ROOT, "mobile", "package.json"), "utf8"));
+const installed = (name) =>
+  Object.entries(lockPackages)
+    .filter(([p]) => p === `node_modules/${name}` || p.endsWith(`/node_modules/${name}`))
+    .map(([p, v]) => ({ path: p, version: v.version }));
+const semverParts = (v) => v.split("-")[0].split(".").map(Number);
+const atLeast = (v, floor) => {
+  const a = semverParts(v);
+  const b = semverParts(floor);
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return true;
+};
+
+test("mobile lock: js-yaml and node-forge are at a patched version everywhere", () => {
+  const forge = installed("node-forge");
+  const yaml = installed("js-yaml");
+  assert.ok(forge.length >= 1, "node-forge should still be installed (expo's CLI needs it)");
+  assert.ok(yaml.length >= 1, "js-yaml should still be installed");
+  for (const f of forge) assert.ok(atLeast(f.version, "1.5.0"), `${f.path} is ${f.version}; node-forge needs 1.5.0 or later`);
+  for (const y of yaml) {
+    const floor = y.version.startsWith("3.") ? "3.15.3" : "4.3.3";
+    assert.ok(y.version.startsWith("3.") || y.version.startsWith("4."), `${y.path} is ${y.version}: a new major needs a look`);
+    assert.ok(atLeast(y.version, floor), `${y.path} is ${y.version}; js-yaml needs ${floor} or later`);
+  }
+});
+
+test("mobile overrides keep js-yaml (both lines) and node-forge on fixed versions, and no exception hides them", () => {
+  const o = mobilePkg.overrides;
+  assert.ok(atLeast(o["node-forge"], "1.5.0"), `node-forge override ${o["node-forge"]}`);
+  assert.ok(atLeast(o["js-yaml@^3.0.0"], "3.15.3") && o["js-yaml@^3.0.0"].startsWith("3."), `js-yaml 3 override ${o["js-yaml@^3.0.0"]}`);
+  assert.ok(atLeast(o["js-yaml@^4.0.0"], "4.3.3") && o["js-yaml@^4.0.0"].startsWith("4."), `js-yaml 4 override ${o["js-yaml@^4.0.0"]}`);
+  assert.deepEqual(shipped.exceptions.filter((e) => e.package === "js-yaml" || e.package === "node-forge"), []);
+});
