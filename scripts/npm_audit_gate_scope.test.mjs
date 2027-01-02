@@ -68,7 +68,6 @@ const LOCKED = {
   uuid: "7.0.3",
   tar: "7.5.24",
   domutils: "3.2.2",
-  plist: "3.1.1",
 };
 const idsOf = (e) => [...(e.advisories || []), ...(e.advisory ? [e.advisory] : [])];
 const nodeOf = (e) => (e.nodes && e.nodes[0]) || `node_modules/${e.package}`;
@@ -120,22 +119,22 @@ test("version drift on the two exceptions the Checker named", () => {
   assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "3.2.2" })), 0);
   assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "3.2.3" })), 1);
   assert.equal(gate(report("domutils", ["GHSA-42H4-GPJH-8XHF"], ["node_modules/domutils"]), lock({ "node_modules/domutils": "4.1.0" })), 1);
-  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "3.1.1" })), 0);
-  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "3.1.2" })), 1);
-  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lock({ "node_modules/plist": "5.0.1" })), 1);
+  assert.equal(gate(report("uuid", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]), lock({ "node_modules/uuid": "7.0.3" })), 0);
+  assert.equal(gate(report("uuid", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]), lock({ "node_modules/uuid": "7.0.4" })), 1);
+  assert.equal(gate(report("uuid", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]), lock({ "node_modules/uuid": "13.0.0" })), 1);
 });
 
 test("a version the lock does not know (no lock entry, or an unreadable lock) is not covered", () => {
-  const rep = report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]);
+  const rep = report("uuid", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]);
   assert.equal(gate(rep, lock({})), 1, "no lock entry for the install path");
   assert.equal(gate(rep, { lockfileVersion: 3 }), 1, "a lock with no packages");
-  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], []), lock({ "node_modules/plist": "3.1.1" })), 1, "a report that names no install path");
+  assert.equal(gate(report("uuid", ["GHSA-w5hq-g745-h8pq"], []), lock({ "node_modules/uuid": "7.0.3" })), 1, "a report that names no install path");
 });
 
-test("wrong package: the plist advisory id reported against another package is not excepted", () => {
-  const lk = lock({ "node_modules/plist": "3.1.1" });
-  assert.equal(gate(report("plist", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lk), 0);
-  assert.equal(gate(report("some-runtime-lib", ["GHSA-RWWR-MCMF-WHXP"], ["node_modules/plist"]), lk), 1);
+test("wrong package: the uuid advisory id reported against another package is not excepted", () => {
+  const lk = lock({ "node_modules/uuid": "7.0.3" });
+  assert.equal(gate(report("uuid", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]), lk), 0);
+  assert.equal(gate(report("some-runtime-lib", ["GHSA-w5hq-g745-h8pq"], ["node_modules/uuid"]), lk), 1);
 });
 
 test("wrong package: a domutils advisory id reported against another package is not excepted", () => {
@@ -188,4 +187,12 @@ test("loadExceptions: an exception must carry a package, advisory ids and an exa
     const { errors } = loadExceptions({ exceptions: [e] });
     assert.ok(errors.some((m) => pattern.test(m)), `${JSON.stringify(e)} should fail on ${pattern}: ${errors}`);
   }
+});
+
+// HQ f7-audit-scope: "drop the dead plist exception". The plist advisory (GHSA-RWWR-MCMF-WHXP) was
+// a spent exception that main dropped in 1.0.28 (e73e559); the version-bound branch was cut before
+// that and still carried it. It must not come back: a listed exception for a finding the audit no
+// longer reports is dead weight that would cover the advisory if it ever returned on another chain.
+test("the dead plist exception is gone from the shipped exceptions", () => {
+  assert.deepEqual(shipped.exceptions.filter((e) => e.package === "plist" || idsOf(e).includes("GHSA-RWWR-MCMF-WHXP")), []);
 });
