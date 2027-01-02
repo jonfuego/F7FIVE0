@@ -18,6 +18,7 @@
 # -Hive, -ServicesPath, -ServiceNames, -ExtraReaders and -KeepOwner exist for the Pester tests (a
 # scratch key under HKCU, a non-elevated token); leave them alone on a real install.
 # ASCII only, Windows PowerShell 5.1 compatible. Never prints a secret value.
+# Module autoloading is off in Windows PowerShell 5.1 and the modules come from System32 by full path (header below).
 param(
     [string]$InstallDir = "C:\F7FIVE0",
     [string]$Hive = "LocalMachine",
@@ -26,6 +27,18 @@ param(
     [string[]]$ExtraReaders = @(),
     [switch]$KeepOwner
 )
+# Module loading: this script can run elevated or as SYSTEM, and Windows PowerShell 5.1 searches a per-user module
+# folder (Documents/WindowsPowerShell/Modules) before System32. Any non-elevated process of that user can write there,
+# so a planted module with the name of a cmdlet module would run as admin. Autoloading is therefore switched off and
+# the modules this script uses are imported from System32 by full path, before anything else runs.
+# Windows PowerShell only: pwsh 7 is not what the task or the go window runs this script with.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $PSModuleAutoLoadingPreference = 'None'
+    $f7ModDir = [System.IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')
+    foreach ($f7Mod in @('Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'CimCmdlets')) {
+        Import-Module -Name ([System.IO.Path]::Combine($f7ModDir, $f7Mod, ($f7Mod + '.psd1'))) -ErrorAction Stop
+    }
+}
 $ErrorActionPreference = "Continue"
 $fail = 0
 function Line([bool]$ok, [string]$what) {
@@ -41,6 +54,19 @@ if (-not (Get-Command Get-CaddyDataProblems -ErrorAction SilentlyContinue)) {
     # settings or Caddy's data folder, so use the one next to this script. After a good 1.0.26 Setup the
     # installed copy has everything and this block does not run.
     . (Join-Path (Split-Path -Parent $PSScriptRoot) "common.ps1")
+}
+# Compile the ACL helper (Add-Type, csc.exe) from the System32 folder, whatever folder this run was started in. A pwsh 7
+# window's folder holds a PowerShell 7 System.dll, csc.exe looks in the current folder first for the unqualified System.dll
+# Add-Type references, and the compile then fails ("forwarded to System.Private.CoreLib", "Unable to find type [F7Acl]").
+# Initialize-F7Acl does nothing when the type already exists, so the checks below use the compiled copy.
+if ($PSVersionTable.PSEdition -eq 'Desktop' -and (Get-Command Initialize-F7Acl -ErrorAction SilentlyContinue)) {
+    $f7OldDir = [Environment]::CurrentDirectory
+    try {
+        [Environment]::CurrentDirectory = [Environment]::SystemDirectory
+        Initialize-F7Acl
+    } catch {
+        Write-Host ("INFO the ACL helper did not compile: " + $_.Exception.Message)
+    } finally { [Environment]::CurrentDirectory = $f7OldDir }
 }
 
 # Which account does each service run as? SYSTEM needs no extra reader.
@@ -63,7 +89,7 @@ $envFile = Join-Path $InstallDir ".env"
 $p = @(Get-PrivateAclProblems $envFile $readers -KeepOwner:$KeepOwner)
 Line ($p.Count -eq 0) ".env is private (Administrators, SYSTEM, service account only)"
 foreach ($l in $p) { Write-Host "     $l" }
-$icacls = (& icacls $envFile) -join " | "
+$icacls = (& ([System.IO.Path]::Combine([Environment]::SystemDirectory, 'icacls.exe')) $envFile) -join " | "
 Write-Host "INFO icacls .env: $icacls"
 
 $cf = Join-Path $InstallDir "cloudflared"
