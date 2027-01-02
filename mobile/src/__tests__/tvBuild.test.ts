@@ -10,19 +10,19 @@ const mobile = join(__dirname, "..", "..");
 const script = readFileSync(join(mobile, "..", "scripts", "release-apk.ps1"), "utf8").replace(/\r/g, "");
 const config = readFileSync(join(mobile, "app.config.ts"), "utf8");
 
-describe("release 1.0.28 versions and notes", () => {
+describe("release 1.0.29 versions and notes", () => {
   it("aligns Android and package versions, the Setup badge and the update notes", () => {
     const pkg = JSON.parse(readFileSync(join(mobile, "package.json"), "utf8"));
     const lock = JSON.parse(readFileSync(join(mobile, "package-lock.json"), "utf8"));
     const readme = readFileSync(join(mobile, "..", "README.md"), "utf8");
-    const notes = readFileSync(join(mobile, "..", "release-notes", "1.0.28.md"), "utf8");
-    expect(config).toContain('version: "1.0.28"');
-    expect(config).toContain("versionCode: 29");
-    expect(pkg.version).toBe("1.0.28");
-    expect(lock.version).toBe("1.0.28");
-    expect(lock.packages[""].version).toBe("1.0.28");
-    expect(readme).toContain("F7FIVE0-Setup-1.0.28.exe");
-    expect(notes).toMatch(/Watch together[\s\S]*Listen together[\s\S]*on for everyone[\s\S]*Chat and backups[\s\S]*In progress[\s\S]*back up your database before you press Update/);
+    const notes = readFileSync(join(mobile, "..", "release-notes", "1.0.29.md"), "utf8");
+    expect(config).toContain('version: "1.0.29"');
+    expect(config).toContain("versionCode: 30");
+    expect(pkg.version).toBe("1.0.29");
+    expect(lock.version).toBe("1.0.29");
+    expect(lock.packages[""].version).toBe("1.0.29");
+    expect(readme).toContain("F7FIVE0-Setup-1.0.29.exe");
+    expect(notes).toMatch(/without an internet connection[\s\S]*nightly backup[\s\S]*FFmpeg[\s\S]*Security fixes[\s\S]*Back up your database before you press Update/);
     expect(notes).not.toMatch(/do not press Update/i);
   });
 });
